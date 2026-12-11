@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@theme inline {
+  /* Kubo Design System — Custom Palette (No default random hexes) */
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-500: #2563eb;
+  --color-brand-600: #1d4ed8;
+  --color-brand-700: #1e40af;
+
+  --color-amber-500: #f59e0b;
+  --color-amber-600: #d97706;
+
+  --color-emerald-500: #10b981;
+  --color-emerald-600: #059669;
+
+  --color-rose-500: #f43f5e;
+  --color-rose-600: #e11d48;
+
+  --color-surface-canvas: var(--kubo-canvas);
+  --color-surface-panel: var(--kubo-panel);
+  --color-surface-elevated: var(--kubo-elevated);
+  --color-surface-border: var(--kubo-border);
+
+  --color-ink-primary: var(--kubo-ink-primary);
+  --color-ink-secondary: var(--kubo-ink-secondary);
+  --color-ink-muted: var(--kubo-ink-muted);
+
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  /* Standard Studio Theme (Architectural Cool Slate) */
+  --kubo-canvas: #0f172a;
+  --kubo-panel: #111827;
+  --kubo-elevated: #1e293b;
+  --kubo-border: #334155;
+  --kubo-ink-primary: #f8fafc;
+  --kubo-ink-secondary: #cbd5e1;
+  --kubo-ink-muted: #94a3b8;
+  --kubo-grid-minor: rgba(148, 163, 184, 0.12);
+  --kubo-grid-major: rgba(148, 163, 184, 0.28);
+}
+
+.sunlight-mode {
+  /* High-Contrast Outdoor Field Survey Mode */
+  --kubo-canvas: #ffffff;
+  --kubo-panel: #f8fafc;
+  --kubo-elevated: #e2e8f0;
+  --kubo-border: #94a3b8;
+  --kubo-ink-primary: #09090b;
+  --kubo-ink-secondary: #1e293b;
+  --kubo-ink-muted: #475569;
+  --kubo-grid-minor: rgba(15, 23, 42, 0.08);
+  --kubo-grid-major: rgba(15, 23, 42, 0.22);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--kubo-canvas);
+  color: var(--kubo-ink-primary);
+  font-family: var(--font-sans);
+  touch-action: manipulation;
+}
+
+/* Custom subtle scrollbars for Inspector & BOQ panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--kubo-border);
+  border-radius: 9999px;
+}

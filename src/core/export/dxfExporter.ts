@@ -1,0 +1,172 @@
+import type { FloorLevel, KuboProject } from '../schema/kuboSchema';
+import { polygonArea, polygonCentroid, wallAngle, wallLength } from '../geometry/geometryEngine';
+
+function dxfLine(layer: string, x1: number, y1: number, x2: number, y2: number): string {
+  // Invert Y so AutoCAD Y-up matches 2D screen plan cleanly
+  return [
+    '0',
+    'LINE',
+    '8',
+    layer,
+    '10',
+    x1.toFixed(4),
+    '20',
+    (-y1).toFixed(4),
+    '30',
+    '0.0',
+    '11',
+    x2.toFixed(4),
+    '21',
+    (-y2).toFixed(4),
+    '31',
+    '0.0',
+  ].join('\n');
+}
+
+function dxfCircle(layer: string, cx: number, cy: number, radius: number): string {
+  return [
+    '0',
+    'CIRCLE',
+    '8',
+    layer,
+    '10',
+    cx.toFixed(4),
+    '20',
+    (-cy).toFixed(4),
+    '30',
+    '0.0',
+    '40',
+    radius.toFixed(4),
+  ].join('\n');
+}
+
+function dxfText(layer: string, x: number, y: number, height: number, text: string): string {
+  // Strip non-ASCII fallback safely or keep readable ASCII/Unicode text
+  return [
+    '0',
+    'TEXT',
+    '8',
+    layer,
+    '10',
+    x.toFixed(4),
+    '20',
+    (-y).toFixed(4),
+    '30',
+    '0.0',
+    '40',
+    height.toFixed(3),
+    '1',
+    text.replace(/[\r\n]+/g, ' '),
+  ].join('\n');
+}
+
+/**
+ * Generates an AutoCAD-compatible DXF (R12 ASCII) file in meters (or mm scaled).
+ */
+export function exportFloorToDXF(project: KuboProject, floor: FloorLevel): string {
+  const scale = project.displayUnit === 'mm' ? 1000 : 1;
+  const entities: string[] = [];
+
+  // 1. Walls as architectural double-lines + end caps
+  for (const wall of floor.walls) {
+    const angle = wallAngle(wall);
+    const nx = -Math.sin(angle) * (wall.thickness / 2);
+    const ny = Math.cos(angle) * (wall.thickness / 2);
+
+    const p1x = (wall.start.x + nx) * scale;
+    const p1y = (wall.start.y + ny) * scale;
+    const p2x = (wall.end.x + nx) * scale;
+    const p2y = (wall.end.y + ny) * scale;
+
+    const p3x = (wall.end.x - nx) * scale;
+    const p3y = (wall.end.y - ny) * scale;
+    const p4x = (wall.start.x - nx) * scale;
+    const p4y = (wall.start.y - ny) * scale;
+
+    const layer = wall.phase === 'new' ? 'KUBO_WALL_NEW' : 'KUBO_WALL_EXISTING';
+    entities.push(dxfLine(layer, p1x, p1y, p2x, p2y));
+    entities.push(dxfLine(layer, p4x, p4y, p3x, p3y));
+    entities.push(dxfLine(layer, p1x, p1y, p4x, p4y));
+    entities.push(dxfLine(layer, p2x, p2y, p3x, p3y));
+
+    // Dimension label at midpoint
+    const midX = ((wall.start.x + wall.end.x) / 2) * scale;
+    const midY = ((wall.start.y + wall.end.y) / 2) * scale;
+    const lenVal = wallLength(wall) * scale;
+    const label = project.displayUnit === 'mm' ? `${Math.round(lenVal)}mm` : `${lenVal.toFixed(2)}m`;
+    entities.push(dxfText('KUBO_DIM', midX, midY, 0.16 * scale, label));
+  }
+
+  // 2. Openings (doors & windows)
+  for (const op of floor.openings) {
+    const wall = floor.walls.find((w) => w.id === op.wallId);
+    if (!wall) continue;
+    const angle = wallAngle(wall);
+    const ux = Math.cos(angle);
+    const uy = Math.sin(angle);
+    const nx = -uy * (wall.thickness / 2);
+    const ny = ux * (wall.thickness / 2);
+
+    const cStart = op.offsetFromStart - op.width / 2;
+    const cEnd = op.offsetFromStart + op.width / 2;
+
+    const ax = (wall.start.x + ux * cStart) * scale;
+    const ay = (wall.start.y + uy * cStart) * scale;
+    const bx = (wall.start.x + ux * cEnd) * scale;
+    const by = (wall.start.y + uy * cEnd) * scale;
+
+    const layer = op.type === 'door' ? 'KUBO_DOORS' : 'KUBO_WINDOWS';
+    entities.push(dxfLine(layer, ax, ay, bx, by));
+    entities.push(
+      dxfLine(layer, ax + nx * scale, ay + ny * scale, ax - nx * scale, ay - ny * scale)
+    );
+    entities.push(
+      dxfLine(layer, bx + nx * scale, by + ny * scale, bx - nx * scale, by - ny * scale)
+    );
+  }
+
+  // 3. Room labels & area
+  for (const room of floor.rooms) {
+    const c = polygonCentroid(room.polygon);
+    const area = polygonArea(room.polygon);
+    entities.push(
+      dxfText('KUBO_ROOMS', c.x * scale, c.y * scale, 0.22 * scale, `${room.name} (${area.toFixed(2)} m2)`)
+    );
+  }
+
+  // 4. Site pins
+  for (const pin of floor.pins) {
+    entities.push(dxfCircle('KUBO_PINS', pin.position.x * scale, pin.position.y * scale, 0.15 * scale));
+    entities.push(
+      dxfText(
+        'KUBO_PINS',
+        (pin.position.x + 0.2) * scale,
+        pin.position.y * scale,
+        0.14 * scale,
+        `[${pin.category}] ${pin.title}`
+      )
+    );
+  }
+
+  return [
+    '0',
+    'SECTION',
+    '2',
+    'HEADER',
+    '9',
+    '$ACADVER',
+    '1',
+    'AC1009',
+    '0',
+    'ENDSEC',
+    '0',
+    'SECTION',
+    '2',
+    'ENTITIES',
+    ...entities,
+    '0',
+    'ENDSEC',
+    '0',
+    'EOF',
+  ].join('\n');
+}
