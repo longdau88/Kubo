@@ -34,29 +34,54 @@ export type SelectionTarget =
   | { type: 'pin'; id: string }
   | null;
 
-const STORAGE_KEY = 'kubo_studio_project_v1';
-
-function loadInitialProject(): KuboProject {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as KuboProject;
-      if (parsed && parsed.schemaVersion === '1.0.0' && Array.isArray(parsed.floors) && parsed.floors.length > 0) {
-        return parsed;
-      }
-    }
-  } catch {
-    // fallback to sample project
-  }
-  return createSampleApartmentProject();
+export interface SavedProjectEntry {
+  id: string;
+  name: string;
+  clientName: string;
+  address: string;
+  wallCount: number;
+  roomCount: number;
+  totalFloorArea: number;
+  savedAt: string;
+  project: KuboProject;
 }
 
-function persistProject(project: KuboProject): void {
+const SAVED_PROJECTS_KEY = 'kubo_saved_projects_v1';
+
+function loadSavedProjects(): SavedProjectEntry[] {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+    const raw = localStorage.getItem(SAVED_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as SavedProjectEntry[];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    // ignore quota errors in private browsing
+    return [];
   }
+}
+
+function persistSavedProjects(entries: SavedProjectEntry[]): void {
+  try {
+    localStorage.setItem(SAVED_PROJECTS_KEY, JSON.stringify(entries));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function computeTotalFloorArea(project: KuboProject): number {
+  const floor = project.floors[0];
+  if (!floor) return 0;
+  let total = 0;
+  for (const r of floor.rooms) {
+    if (r.polygon.length < 3) continue;
+    let sum = 0;
+    for (let i = 0; i < r.polygon.length; i++) {
+      const p1 = r.polygon[i];
+      const p2 = r.polygon[(i + 1) % r.polygon.length];
+      sum += p1.x * p2.y - p2.x * p1.y;
+    }
+    total += Math.abs(sum) / 2;
+  }
+  return Math.round(total * 100) / 100;
 }
 
 function cloneProject(project: KuboProject): KuboProject {
@@ -68,17 +93,18 @@ function updateActiveFloor(
   updater: (floor: FloorLevel) => FloorLevel
 ): KuboProject {
   const floors = project.floors.map((f, idx) => (idx === 0 ? updater(f) : f));
-  const next: KuboProject = {
+  return {
     ...project,
     floors,
     updatedAt: new Date().toISOString(),
   };
-  persistProject(next);
-  return next;
 }
 
 interface KuboStoreState {
   project: KuboProject;
+  savedProjects: SavedProjectEntry[];
+  isDirty: boolean;
+  toastMessage: string | null;
   activeTool: EditorTool;
   viewMode: ViewMode;
   rightTab: RightPanelTab;
@@ -88,10 +114,11 @@ interface KuboStoreState {
   gridSnap: boolean;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
+  projectModalMode: 'new' | 'open' | null;
   mobileSheetOpen: boolean;
   past: KuboProject[];
   future: KuboProject[];
-  lastSavedAt: string;
+  lastSavedAt: string | null;
 
   setActiveTool: (tool: EditorTool) => void;
   setViewMode: (mode: ViewMode) => void;
@@ -102,11 +129,20 @@ interface KuboStoreState {
   toggleGridSnap: () => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
+  setProjectModalMode: (mode: 'new' | 'open' | null) => void;
   setMobileSheetOpen: (open: boolean) => void;
+  showToast: (msg: string) => void;
+  clearToast: () => void;
+
   applyNormalizedScan: (result: NormalizedScanResult, scanLabel?: string) => void;
 
   setDisplayUnit: (unit: DisplayUnit) => void;
   updateProjectMeta: (patch: Partial<Pick<KuboProject, 'name' | 'address' | 'clientName'>>) => void;
+
+  saveCurrentProject: (customName?: string) => SavedProjectEntry;
+  openSavedProject: (projectId: string) => void;
+  deleteSavedProject: (projectId: string) => void;
+  createBlankProject: (meta?: { name?: string; clientName?: string; address?: string; ceilingHeight?: number }) => void;
 
   addWall: (start: Point2D, end: Point2D, captureSource?: CaptureSource) => WallElement | null;
   addWallByLaser: (direction: 'N' | 'E' | 'S' | 'W', lengthMeters: number) => WallElement | null;
@@ -129,7 +165,6 @@ interface KuboStoreState {
   undo: () => void;
   redo: () => void;
   loadSampleProject: () => void;
-  createBlankProject: () => void;
   importProjectJson: (rawJson: string) => { ok: boolean; error?: string };
 }
 
@@ -140,11 +175,22 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     return { past: nextPast, future: [] as KuboProject[] };
   };
 
-  const initial = loadInitialProject();
+  const initial = createEmptyProject();
+  const initialSaved = loadSavedProjects();
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const triggerToast = (msg: string) => {
+    if (toastTimer) clearTimeout(toastTimer);
+    set({ toastMessage: msg });
+    toastTimer = setTimeout(() => set({ toastMessage: null }), 3000);
+  };
 
   return {
     project: initial,
-    activeTool: 'select',
+    savedProjects: initialSaved,
+    isDirty: false,
+    toastMessage: null,
+    activeTool: 'wall',
     viewMode: typeof window !== 'undefined' && window.innerWidth < 900 ? '2d' : 'split',
     rightTab: 'boq',
     selection: null,
@@ -153,10 +199,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     gridSnap: true,
     laserPanelOpen: false,
     scanModalOpen: false,
+    projectModalMode: null,
     mobileSheetOpen: false,
     past: [],
     future: [],
-    lastSavedAt: initial.updatedAt,
+    lastSavedAt: null,
 
     setActiveTool: (tool) => set({ activeTool: tool }),
     setViewMode: (mode) => set({ viewMode: mode }),
@@ -171,14 +218,21 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     toggleGridSnap: () => set((s) => ({ gridSnap: !s.gridSnap })),
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
+    setProjectModalMode: (mode) => set({ projectModalMode: mode }),
     setMobileSheetOpen: (open) => set({ mobileSheetOpen: open }),
+    showToast: triggerToast,
+    clearToast: () => set({ toastMessage: null }),
 
     applyNormalizedScan: (result, scanLabel) => {
       const hist = pushHistory();
+      const currName = get().project.name;
+      const shouldUseScanLabel =
+        Boolean(scanLabel) &&
+        (currName === 'Công trình khảo sát mới' || currName.startsWith('Công trình khảo sát #'));
       const next = updateActiveFloor(
         {
           ...get().project,
-          name: scanLabel ? `${scanLabel}` : get().project.name,
+          name: shouldUseScanLabel && scanLabel ? scanLabel : currName,
         },
         (fl) => ({
           ...fl,
@@ -192,25 +246,83 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({
         ...hist,
         project: next,
+        isDirty: true,
         selection: result.walls[0] ? { type: 'wall', id: result.walls[0].id } : null,
         activeTool: 'select',
         rightTab: 'boq',
         scanModalOpen: false,
-        lastSavedAt: next.updatedAt,
       });
+      triggerToast(`Đã dựng mặt bằng từ quét 3D (${result.walls.length} tường, ${result.rooms.length} phòng)`);
     },
 
     setDisplayUnit: (unit) => {
       const next = { ...get().project, displayUnit: unit, updatedAt: new Date().toISOString() };
-      persistProject(next);
-      set({ project: next, lastSavedAt: next.updatedAt });
+      set({ project: next, isDirty: true });
     },
 
     updateProjectMeta: (patch) => {
       const hist = pushHistory();
       const next = { ...get().project, ...patch, updatedAt: new Date().toISOString() };
-      persistProject(next);
-      set({ ...hist, project: next, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    saveCurrentProject: (customName) => {
+      const now = new Date().toISOString();
+      const curr = get().project;
+      const updatedProject: KuboProject = {
+        ...curr,
+        name: customName?.trim() ? customName.trim() : curr.name,
+        updatedAt: now,
+      };
+      const floor = updatedProject.floors[0];
+      const entry: SavedProjectEntry = {
+        id: updatedProject.id,
+        name: updatedProject.name,
+        clientName: updatedProject.clientName,
+        address: updatedProject.address,
+        wallCount: floor?.walls.length ?? 0,
+        roomCount: floor?.rooms.length ?? 0,
+        totalFloorArea: computeTotalFloorArea(updatedProject),
+        savedAt: now,
+        project: cloneProject(updatedProject),
+      };
+
+      const existing = get().savedProjects.filter((p) => p.id !== entry.id);
+      const nextList = [entry, ...existing];
+      persistSavedProjects(nextList);
+
+      set({
+        project: updatedProject,
+        savedProjects: nextList,
+        isDirty: false,
+        lastSavedAt: now,
+      });
+      triggerToast(`Đã lưu dự án "${updatedProject.name}"`);
+      return entry;
+    },
+
+    openSavedProject: (projectId) => {
+      const found = get().savedProjects.find((p) => p.id === projectId);
+      if (!found) return;
+      const loaded = cloneProject(found.project);
+      set({
+        project: loaded,
+        isDirty: false,
+        lastSavedAt: found.savedAt,
+        past: [],
+        future: [],
+        selection: null,
+        activeTool: loaded.floors[0]?.walls.length ? 'select' : 'wall',
+        projectModalMode: null,
+      });
+      triggerToast(`Đã mở dự án "${loaded.name}"`);
+    },
+
+    deleteSavedProject: (projectId) => {
+      const nextList = get().savedProjects.filter((p) => p.id !== projectId);
+      persistSavedProjects(nextList);
+      set({ savedProjects: nextList });
+      triggerToast('Đã xóa dự án khỏi danh sách đã lưu');
     },
 
     addWall: (start, end, captureSource = 'manual') => {
@@ -239,8 +351,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({
         ...hist,
         project: next,
+        isDirty: true,
         selection: { type: 'wall', id: newWall.id },
-        lastSavedAt: next.updatedAt,
       });
       return newWall;
     },
@@ -291,7 +403,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         const rooms = detectClosedRooms(walls, fl.rooms);
         return { ...fl, walls, openings, rooms };
       });
-      set({ ...hist, project: next, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true });
     },
 
     setWallLengthExact: (id, lengthMeters) => {
@@ -315,7 +427,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         const rooms = detectClosedRooms(walls, fl.rooms);
         return { ...fl, walls, openings, rooms };
       });
-      set({ ...hist, project: next, selection: null, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true, selection: null });
     },
 
     addOpening: (wallId, type, offsetFromStart) => {
@@ -352,9 +464,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({
         ...hist,
         project: next,
+        isDirty: true,
         selection: { type: 'opening', id: newOpening.id },
         rightTab: 'inspector',
-        lastSavedAt: next.updatedAt,
       });
       return newOpening;
     },
@@ -365,7 +477,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         openings: fl.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
       }));
-      set({ ...hist, project: next, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true });
     },
 
     deleteOpening: (id) => {
@@ -374,7 +486,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         openings: fl.openings.filter((o) => o.id !== id),
       }));
-      set({ ...hist, project: next, selection: null, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true, selection: null });
     },
 
     updateRoom: (id, patch) => {
@@ -383,7 +495,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         rooms: fl.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
       }));
-      set({ ...hist, project: next, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true });
     },
 
     addPin: (position, category = 'note') => {
@@ -409,9 +521,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({
         ...hist,
         project: next,
+        isDirty: true,
         selection: { type: 'pin', id: pin.id },
         rightTab: 'inspector',
-        lastSavedAt: next.updatedAt,
       });
       return pin;
     },
@@ -422,7 +534,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         pins: fl.pins.map((p) => (p.id === id ? { ...p, ...patch } : p)),
       }));
-      set({ ...hist, project: next, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true });
     },
 
     deletePin: (id) => {
@@ -431,7 +543,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         pins: fl.pins.filter((p) => p.id !== id),
       }));
-      set({ ...hist, project: next, selection: null, lastSavedAt: next.updatedAt });
+      set({ ...hist, project: next, isDirty: true, selection: null });
     },
 
     updateMaterialPrice: (materialId, unitPrice) => {
@@ -443,21 +555,19 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ),
         updatedAt: new Date().toISOString(),
       };
-      persistProject(next);
-      set({ project: next, lastSavedAt: next.updatedAt });
+      set({ project: next, isDirty: true });
     },
 
     undo: () => {
       const { past, project, future } = get();
       if (past.length === 0) return;
       const previous = past[past.length - 1];
-      persistProject(previous);
       set({
         project: previous,
+        isDirty: true,
         past: past.slice(0, -1),
         future: [cloneProject(project), ...future.slice(0, 29)],
         selection: null,
-        lastSavedAt: previous.updatedAt,
       });
     },
 
@@ -465,34 +575,49 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const { past, project, future } = get();
       if (future.length === 0) return;
       const next = future[0];
-      persistProject(next);
       set({
         project: next,
+        isDirty: true,
         past: [...past.slice(-29), cloneProject(project)],
         future: future.slice(1),
         selection: null,
-        lastSavedAt: next.updatedAt,
       });
     },
 
     loadSampleProject: () => {
-      const hist = pushHistory();
       const sample = createSampleApartmentProject();
-      persistProject(sample);
-      set({ ...hist, project: sample, selection: null, lastSavedAt: sample.updatedAt });
+      set({
+        project: sample,
+        isDirty: true,
+        lastSavedAt: null,
+        past: [],
+        future: [],
+        selection: null,
+        activeTool: 'select',
+        projectModalMode: null,
+      });
+      triggerToast('Đã mở dự án mẫu Căn hộ 2PN');
     },
 
-    createBlankProject: () => {
-      const hist = pushHistory();
+    createBlankProject: (meta) => {
       const blank = createEmptyProject();
-      persistProject(blank);
+      if (meta?.name?.trim()) blank.name = meta.name.trim();
+      if (meta?.clientName !== undefined) blank.clientName = meta.clientName.trim();
+      if (meta?.address !== undefined) blank.address = meta.address.trim();
+      if (meta?.ceilingHeight && meta.ceilingHeight >= 1.8) {
+        blank.floors[0].defaultCeilingHeight = meta.ceilingHeight;
+      }
       set({
-        ...hist,
         project: blank,
+        isDirty: false,
+        lastSavedAt: null,
+        past: [],
+        future: [],
         selection: null,
         activeTool: 'wall',
-        lastSavedAt: blank.updatedAt,
+        projectModalMode: null,
       });
+      triggerToast(`Đã tạo dự án mới "${blank.name}"`);
     },
 
     importProjectJson: (rawJson) => {
@@ -501,9 +626,17 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         if (!parsed || parsed.schemaVersion !== '1.0.0' || !Array.isArray(parsed.floors) || parsed.floors.length === 0) {
           return { ok: false, error: 'File không đúng chuẩn Kubo BIM-lite Schema v1.0.0' };
         }
-        const hist = pushHistory();
-        persistProject(parsed);
-        set({ ...hist, project: parsed, selection: null, lastSavedAt: new Date().toISOString() });
+        set({
+          project: parsed,
+          isDirty: false,
+          lastSavedAt: parsed.updatedAt ?? new Date().toISOString(),
+          past: [],
+          future: [],
+          selection: null,
+          activeTool: parsed.floors[0]?.walls.length ? 'select' : 'wall',
+          projectModalMode: null,
+        });
+        triggerToast(`Đã mở file dự án "${parsed.name}"`);
         return { ok: true };
       } catch {
         return { ok: false, error: 'Không thể đọc dữ liệu JSON.' };

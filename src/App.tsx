@@ -1,23 +1,28 @@
 import React, { useEffect } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { ToolPalette } from './components/ToolPalette';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { CameraScanModal } from './components/CameraScanModal';
+import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { useKuboStore } from './store/useKuboStore';
 
 export const App: React.FC = () => {
-  const { viewMode, sunlightMode, undo, redo } = useKuboStore();
+  const { viewMode, sunlightMode, toastMessage, undo, redo, saveCurrentProject } = useKuboStore();
 
   useEffect(() => {
     document.documentElement.classList.toggle('sunlight-mode', sunlightMode);
   }, [sunlightMode]);
 
-  // Keyboard shortcuts for Undo / Redo (Ctrl+Z / Ctrl+Y)
+  // Global keyboard shortcuts: Ctrl+S (Save), Ctrl+Z (Undo), Ctrl+Y (Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveCurrentProject();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (e.shiftKey) {
           e.preventDefault();
           redo();
@@ -32,7 +37,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [undo, redo, saveCurrentProject]);
 
   return (
     <div
@@ -71,6 +76,15 @@ export const App: React.FC = () => {
       </div>
 
       <CameraScanModal />
+      <ProjectManagerModal />
+
+      {/* Toast Feedback */}
+      {toastMessage && (
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-2xl flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md">
+          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
     </div>
   );
 };

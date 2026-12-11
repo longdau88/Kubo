@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bluetooth,
   Compass,
   Crosshair,
+  FolderOpen,
   Magnet,
   Maximize2,
+  ScanLine,
   ZoomIn,
   ZoomOut,
   Check,
@@ -50,6 +53,9 @@ export const Canvas2D: React.FC = () => {
     addOpening,
     addPin,
     setMobileSheetOpen,
+    setScanModalOpen,
+    setProjectModalMode,
+    setLaserPanelOpen,
   } = useKuboStore();
 
   const floor = project.floors[0];
@@ -863,15 +869,45 @@ export const Canvas2D: React.FC = () => {
         )}
       </div>
 
-      {/* Empty State Onboarding Guide */}
-      {floor.walls.length === 0 && (
+      {/* Empty State Onboarding Guide with Quick Actions */}
+      {floor.walls.length === 0 && !drawStart && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-6">
-          <div className="max-w-sm rounded-2xl border border-surface-border bg-surface-panel/90 backdrop-blur-md p-6 text-center shadow-xl">
-            <Crosshair className="w-8 h-8 text-brand-500 mx-auto mb-2" />
-            <h3 className="text-sm font-bold text-ink-primary mb-1">Mặt bằng trống sẵn sàng khảo sát</h3>
-            <p className="text-xs text-ink-muted leading-relaxed">
-              Chạm lên lưới để bắt đầu vẽ tường 2D, hoặc mở công cụ <strong className="text-amber-500">Laser</strong> bên trái để nhập kích thước trực tiếp. Khi tường khép kín, Kubo tự động tạo sàn 3D và bóc tách diện tích!
-            </p>
+          <div className="pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/92 backdrop-blur-md p-5 text-center shadow-2xl space-y-4">
+            <div>
+              <Crosshair className="w-8 h-8 text-brand-500 mx-auto mb-2" />
+              <h3 className="text-sm font-bold text-ink-primary mb-1">Dự án mới sẵn sàng khảo sát</h3>
+              <p className="text-xs text-ink-muted leading-relaxed">
+                Chạm trực tiếp vào lưới xung quanh để bắt đầu vẽ tường 2D, hoặc chọn nhanh một công cụ bên dưới:
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(true)}
+                className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+              >
+                <ScanLine className="w-4 h-4" />
+                Quét Camera 3D
+              </button>
+              <button
+                type="button"
+                onClick={() => setProjectModalMode('open')}
+                className="h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <FolderOpen className="w-4 h-4 text-amber-500" />
+                Mở dự án đã lưu
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setLaserPanelOpen(true)}
+              className="w-full h-8 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Bluetooth className="w-3.5 h-3.5" />
+              Hoặc bắn kích thước bằng Thước Laser BLE
+            </button>
           </div>
         </div>
       )}

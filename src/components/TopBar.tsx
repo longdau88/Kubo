@@ -1,20 +1,19 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Box,
   CheckCircle2,
   Columns2,
   Download,
   FileCode2,
+  FilePlus2,
   FileSpreadsheet,
   FolderOpen,
   LayoutGrid,
   Moon,
   Redo2,
-  RotateCcw,
-  SquarePlus,
+  Save,
   Sun,
   Undo2,
-  Upload,
 } from 'lucide-react';
 import { KuboLogo } from './KuboLogo';
 import { useKuboStore, type ViewMode } from '../store/useKuboStore';
@@ -34,6 +33,9 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 export const TopBar: React.FC = () => {
   const {
     project,
+    savedProjects,
+    isDirty,
+    lastSavedAt,
     viewMode,
     setViewMode,
     sunlightMode,
@@ -43,21 +45,20 @@ export const TopBar: React.FC = () => {
     redo,
     past,
     future,
-    loadSampleProject,
-    createBlankProject,
-    importProjectJson,
+    saveCurrentProject,
+    setProjectModalMode,
     setMobileSheetOpen,
     setRightTab,
   } = useKuboStore();
 
   const [exportOpen, setExportOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const floor = project.floors[0];
-  const slug = project.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gi, '-')
-    .replace(/^-|-$/g, '') || 'kubo-project';
+  const slug =
+    project.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gi, '-')
+      .replace(/^-|-$/g, '') || 'kubo-project';
 
   const handleExportDXF = () => {
     const dxf = exportFloorToDXF(project, floor);
@@ -77,21 +78,6 @@ export const TopBar: React.FC = () => {
     setExportOpen(false);
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = importProjectJson(String(reader.result ?? ''));
-      if (!res.ok && res.error) {
-        alert(res.error);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-    setExportOpen(false);
-  };
-
   const viewOptions: Array<{ mode: ViewMode; label: string; icon: React.ReactNode; hideMobile?: boolean }> = [
     { mode: '2d', label: '2D', icon: <LayoutGrid className="w-4 h-4" /> },
     { mode: 'split', label: '2D/3D', icon: <Columns2 className="w-4 h-4" />, hideMobile: true },
@@ -100,29 +86,79 @@ export const TopBar: React.FC = () => {
 
   return (
     <header className="h-14 shrink-0 border-b border-surface-border bg-surface-panel px-2 sm:px-4 flex items-center justify-between gap-2 z-30 select-none">
-      {/* Left: Brand & Project Title */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+      {/* Left: Brand, Project Actions (New / Open / Save) & Status */}
+      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <KuboLogo className="w-8 h-8" />
-          <div className="leading-tight hidden xs:block">
-            <div className="font-bold text-base tracking-tight text-ink-primary flex items-center gap-1.5">
-              KUBO
-              <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-brand-500/15 text-brand-500 uppercase">
-                POC
-              </span>
-            </div>
-          </div>
+          <span className="font-bold text-base tracking-tight text-ink-primary hidden sm:inline">
+            KUBO
+          </span>
         </div>
 
         <div className="h-6 w-px bg-surface-border hidden sm:block" />
 
-        <div className="min-w-0 hidden md:flex flex-col">
-          <span className="text-sm font-semibold text-ink-primary truncate max-w-[240px]">
+        {/* Direct Project Lifecycle Buttons: Mới / Mở / Lưu */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setProjectModalMode('new')}
+            title="Tạo dự án mới trống"
+            className="h-9 px-2 sm:px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <FilePlus2 className="w-4 h-4 text-brand-500" />
+            <span className="hidden md:inline">Mới</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setProjectModalMode('open')}
+            title="Mở dự án đã lưu hoặc file .kubo.json"
+            className="h-9 px-2 sm:px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <FolderOpen className="w-4 h-4 text-amber-500" />
+            <span className="hidden md:inline">Mở</span>
+            {savedProjects.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-brand-500/15 text-brand-500 font-mono text-[10px] font-bold leading-none">
+                {savedProjects.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => saveCurrentProject()}
+            title="Lưu dự án vào máy (Ctrl+S)"
+            className={`relative h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              isDirty
+                ? 'border-emerald-500 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                : 'border-surface-border bg-surface-elevated hover:border-emerald-500 text-ink-primary'
+            }`}
+          >
+            <Save className="w-4 h-4" />
+            <span className="hidden sm:inline">Lưu</span>
+            {isDirty && (
+              <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+            )}
+          </button>
+        </div>
+
+        {/* Current Project Name & Save Status */}
+        <div className="min-w-0 hidden xl:flex flex-col pl-1">
+          <span className="text-xs font-semibold text-ink-primary truncate max-w-[200px]">
             {project.name}
           </span>
-          <span className="text-[11px] text-ink-muted flex items-center gap-1">
-            <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
-            Lưu Offline cục bộ • {floor.walls.length} tường • {floor.rooms.length} phòng
+          <span className="text-[10px] text-ink-muted flex items-center gap-1">
+            {isDirty ? (
+              <span className="text-amber-500 font-medium">Chưa lưu thay đổi</span>
+            ) : lastSavedAt ? (
+              <>
+                <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                <span>Đã lưu</span>
+              </>
+            ) : (
+              <span>Dự án mới trống</span>
+            )}
+            <span>• {floor.walls.length} tường</span>
           </span>
         </div>
       </div>
@@ -134,7 +170,7 @@ export const TopBar: React.FC = () => {
             key={opt.mode}
             type="button"
             onClick={() => setViewMode(opt.mode)}
-            className={`${opt.hideMobile ? 'hidden lg:flex' : 'flex'} items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`${opt.hideMobile ? 'hidden lg:flex' : 'flex'} items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               viewMode === opt.mode
                 ? 'bg-brand-600 text-white shadow-sm'
                 : 'text-ink-secondary hover:text-ink-primary'
@@ -147,14 +183,14 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Undo/Redo, Unit, Sunlight, Mobile BOQ, Export Menu */}
-      <div className="flex items-center gap-1 sm:gap-2">
+      <div className="flex items-center gap-1 sm:gap-1.5">
         {/* Undo / Redo */}
         <div className="hidden sm:flex items-center bg-surface-elevated rounded-lg border border-surface-border p-0.5">
           <button
             type="button"
             onClick={undo}
             disabled={past.length === 0}
-            title="Hoàn tác (Undo)"
+            title="Hoàn tác (Ctrl+Z)"
             className="p-2 rounded-md text-ink-secondary hover:text-ink-primary disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
             <Undo2 className="w-4 h-4" />
@@ -163,7 +199,7 @@ export const TopBar: React.FC = () => {
             type="button"
             onClick={redo}
             disabled={future.length === 0}
-            title="Làm lại (Redo)"
+            title="Làm lại (Ctrl+Y)"
             className="p-2 rounded-md text-ink-secondary hover:text-ink-primary disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
             <Redo2 className="w-4 h-4" />
@@ -184,7 +220,11 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={toggleSunlightMode}
-          title={sunlightMode ? 'Chuyển sang giao diện Studio tối' : 'Bật chế độ Ngoài trời tương phản cao (Sunlight Mode)'}
+          title={
+            sunlightMode
+              ? 'Chuyển sang giao diện Studio tối'
+              : 'Bật chế độ Ngoài trời tương phản cao (Sunlight Mode)'
+          }
           className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
             sunlightMode
               ? 'border-amber-500 bg-amber-500/15 text-amber-600'
@@ -202,21 +242,21 @@ export const TopBar: React.FC = () => {
             setRightTab('boq');
             setMobileSheetOpen(true);
           }}
-          className="lg:hidden h-9 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
+          className="lg:hidden h-9 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 shadow-sm cursor-pointer"
         >
           <FileSpreadsheet className="w-4 h-4" />
           <span>BOQ</span>
         </button>
 
-        {/* Export & Project Menu */}
+        {/* Export Menu */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setExportOpen((v) => !v)}
-            className="h-9 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            className="h-9 px-2.5 sm:px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Xuất / Tệp</span>
+            <span className="hidden sm:inline">Xuất</span>
           </button>
 
           {exportOpen && (
@@ -253,59 +293,16 @@ export const TopBar: React.FC = () => {
                   onClick={handleExportJSON}
                   className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
                 >
-                  <FolderOpen className="w-4 h-4 text-amber-500" />
+                  <Download className="w-4 h-4 text-amber-500" />
                   <div>
-                    <div>Lưu file BIM-lite (.kubo.json)</div>
-                    <div className="text-[10px] text-ink-muted">Schema v1.0.0 chuẩn mở</div>
+                    <div>Tải file dự án (.kubo.json)</div>
+                    <div className="text-[10px] text-ink-muted">Chia sẻ hoặc sao lưu ngoại tuyến</div>
                   </div>
-                </button>
-
-                <div className="h-px bg-surface-border my-1" />
-                <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                  Quản lý dự án
-                </div>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
-                >
-                  <Upload className="w-4 h-4 text-ink-secondary" />
-                  <span>Mở file .kubo.json...</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    createBlankProject();
-                    setExportOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
-                >
-                  <SquarePlus className="w-4 h-4 text-ink-secondary" />
-                  <span>Tạo mặt bằng trống mới</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    loadSampleProject();
-                    setExportOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
-                >
-                  <RotateCcw className="w-4 h-4 text-ink-secondary" />
-                  <span>Khôi phục căn hộ mẫu 2PN</span>
                 </button>
               </div>
             </>
           )}
         </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,.kubo.json"
-          onChange={handleImportFile}
-          className="hidden"
-        />
       </div>
     </header>
   );
