@@ -3,8 +3,14 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
 import type { CustomModelAsset, CustomModelFormat, FurnitureElement } from '../schema/kuboSchema';
 import { roundToMm } from '../geometry/geometryEngine';
+import {
+  buildThreeGroupFromDxf,
+  parseDxfText,
+  type DxfItemOrientation,
+} from './dxfImporter';
 import { dataUrlToArrayBuffer, loadModelBinary, saveModelBinary } from './customModelStorage';
 
 export interface ParsedCustomModel {
@@ -36,6 +42,8 @@ export function detectModelFormat(fileName: string): CustomModelFormat | null {
   if (lower.endsWith('.obj')) return 'obj';
   if (lower.endsWith('.stl')) return 'stl';
   if (lower.endsWith('.fbx')) return 'fbx';
+  if (lower.endsWith('.dxf')) return 'dxf';
+  if (lower.endsWith('.svg')) return 'svg';
   return null;
 }
 
@@ -52,16 +60,113 @@ export function unitToScaleFactor(unit: 'm' | 'cm' | 'mm'): number {
   return 1;
 }
 
+export interface ParseDxfAssetOptions {
+  orientation?: DxfItemOrientation;
+  selectedLayers?: string[];
+  solidFill?: boolean;
+}
+
 /**
- * Parses an ArrayBuffer of a 3D model (.glb, .gltf, .obj, .stl, .fbx),
+ * Parses an ArrayBuffer of a 3D model or CAD/Vector drawing
+ * (.glb, .gltf, .obj, .stl, .fbx, .dxf, .svg),
  * centers it on XZ, aligns its bottom flush to Y = 0, and scales to meters.
  */
 export async function parseCustomModelBuffer(
   buffer: ArrayBuffer,
   format: CustomModelFormat,
   unitOverride: 'auto' | 'm' | 'cm' | 'mm' = 'auto',
-  defaultColor = '#94A3B8'
+  defaultColor = '#94A3B8',
+  extrudeHeight = 0.85,
+  dxfOptions?: ParseDxfAssetOptions
 ): Promise<ParsedCustomModel> {
+  // AutoCAD DXF path (supports 3DFACE meshes, 2D plan extrusion, and upright front-elevation extrusion)
+  if (format === 'dxf') {
+    const text = new TextDecoder().decode(buffer);
+    const parsedDxf = parseDxfText(text);
+    return buildThreeGroupFromDxf(parsedDxf, {
+      unitOverride,
+      extrudeHeight,
+      defaultColor,
+      orientation: dxfOptions?.orientation ?? 'plan',
+      selectedLayers:
+        dxfOptions?.selectedLayers && dxfOptions.selectedLayers.length > 0
+          ? new Set(dxfOptions.selectedLayers)
+          : undefined,
+      solidFill: dxfOptions?.solidFill ?? true,
+    });
+  }
+
+  // SVG 2D Vector path -> Extruded 3D object
+  if (format === 'svg') {
+    const text = new TextDecoder().decode(buffer);
+    const loader = new SVGLoader();
+    const svgData = loader.parse(text);
+    const svgGroup = new THREE.Group();
+    const safeH = Math.max(0.05, extrudeHeight);
+
+    for (const path of svgData.paths) {
+      const shapes = SVGLoader.createShapes(path);
+      const fillColor = path.color ? path.color.clone() : new THREE.Color(defaultColor);
+      const mat = new THREE.MeshStandardMaterial({
+        color: fillColor,
+        roughness: 0.6,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      for (const shape of shapes) {
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: safeH, bevelEnabled: false });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.rotation.x = Math.PI / 2;
+        svgGroup.add(mesh);
+      }
+    }
+
+    svgGroup.updateMatrixWorld(true);
+    const rawBox = new THREE.Box3().setFromObject(svgGroup);
+    if (rawBox.isEmpty()) {
+      throw new Error('File SVG không chứa hình khối vector hợp lệ.');
+    }
+    const rawSize = new THREE.Vector3();
+    const rawCenter = new THREE.Vector3();
+    rawBox.getSize(rawSize);
+    rawBox.getCenter(rawCenter);
+
+    // Normalize SVG footprint so max horizontal dimension defaults cleanly to ~1.2m (or explicit unit)
+    const maxHoriz = Math.max(rawSize.x, rawSize.z, 1);
+    const scaleHoriz =
+      unitOverride === 'auto'
+        ? 1.2 / maxHoriz
+        : unitToScaleFactor(unitOverride);
+    const detectedUnit: 'm' | 'cm' | 'mm' = unitOverride === 'auto' ? 'm' : unitOverride;
+
+    const prototype = new THREE.Group();
+    const inner = new THREE.Group();
+    inner.add(svgGroup);
+    svgGroup.position.set(
+      svgGroup.position.x - rawCenter.x,
+      svgGroup.position.y - rawBox.min.y,
+      svgGroup.position.z - rawCenter.z
+    );
+    inner.scale.set(scaleHoriz, 1, scaleHoriz);
+    prototype.add(inner);
+
+    prototype.updateMatrixWorld(true);
+    const normBox = new THREE.Box3().setFromObject(prototype);
+    const normSize = new THREE.Vector3();
+    normBox.getSize(normSize);
+
+    return {
+      prototype,
+      naturalSize: {
+        width: Math.max(0.05, roundToMm(normSize.x)),
+        depth: Math.max(0.05, roundToMm(normSize.z)),
+        height: Math.max(0.05, roundToMm(normSize.y)),
+      },
+      detectedUnit,
+      hasEmbeddedMaterial: false,
+    };
+  }
+
   let rawObject: THREE.Object3D;
   let hasEmbeddedMaterial = false;
 
@@ -200,7 +305,15 @@ export async function ensureCustomModelLoaded(asset: CustomModelAsset): Promise<
         buffer,
         asset.format,
         asset.sourceUnit,
-        asset.defaultColor
+        asset.defaultColor,
+        asset.extrudeHeight ?? asset.height,
+        asset.format === 'dxf'
+          ? {
+              orientation: asset.dxfOrientation ?? 'plan',
+              selectedLayers: asset.dxfLayers,
+              solidFill: asset.dxfSolidFill ?? true,
+            }
+          : undefined
       );
       modelCache.set(asset.id, parsed);
       notifyModelLoaded();

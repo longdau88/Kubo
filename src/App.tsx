@@ -10,6 +10,7 @@ import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { CameraScanModal } from './components/CameraScanModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { ImportModelModal } from './components/ImportModelModal';
+import { BlueprintUnderlayPanel } from './components/BlueprintUnderlayPanel';
 import { useKuboStore } from './store/useKuboStore';
 
 export const App: React.FC = () => {
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
           else if (state.selection.type === 'opening') state.deleteOpening(state.selection.id);
           else if (state.selection.type === 'pin') state.deletePin(state.selection.id);
           else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
+          else if (state.selection.type === 'structure') state.deleteStructure(state.selection.id);
         }
         return;
       }
@@ -69,9 +71,19 @@ export const App: React.FC = () => {
           state.rotateFurniturePlacement();
           return;
         }
+        if (state.activeTool === 'structure') {
+          e.preventDefault();
+          state.rotateStructurePlacement();
+          return;
+        }
         if (state.selection?.type === 'furniture') {
           e.preventDefault();
           state.rotateFurniture(state.selection.id, Math.PI / 2);
+          return;
+        }
+        if (state.selection?.type === 'structure') {
+          e.preventDefault();
+          state.rotateStructure(state.selection.id, Math.PI / 2);
           return;
         }
       }
@@ -91,6 +103,7 @@ export const App: React.FC = () => {
         r: 'room',
         d: 'door',
         n: 'window',
+        s: 'structure',
         m: 'measure',
         p: 'pin',
       };
@@ -144,6 +157,7 @@ export const App: React.FC = () => {
       <CameraScanModal />
       <ProjectManagerModal />
       <ImportModelModal />
+      <BlueprintUnderlayPanel />
 
       {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
       {toastMessage && (

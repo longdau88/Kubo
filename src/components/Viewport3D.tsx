@@ -22,6 +22,11 @@ import {
   buildCustomModel3DGroup,
   subscribeCustomModelLoaded,
 } from '../core/models/customModelLoader';
+import {
+  getCachedMediaDataUrl,
+  loadMediaDataUrl,
+  subscribeMediaUpdated,
+} from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import type {
   CustomModelAsset,
@@ -33,6 +38,8 @@ import type {
   Point2D,
   Point3D,
   SitePin,
+  StructureElement,
+  StructureType,
 } from '../core/schema/kuboSchema';
 
 const PIN_HEX_MAP: Record<SitePin['category'], number> = {
@@ -126,6 +133,77 @@ function createPreviewWallBox(
   edges.position.copy(mesh.position);
   g.add(edges);
   return g;
+}
+
+function buildStructure3DGroup(
+  st: StructureElement,
+  options: { isSelected?: boolean; isGhost?: boolean; opacityOverride?: number } = {}
+): THREE.Group {
+  const { isSelected = false, isGhost = false, opacityOverride } = options;
+  const isDemolish = st.phase === 'demolish';
+  const group = new THREE.Group();
+
+  const baseColor = isSelected
+    ? 0x3b82f6
+    : isDemolish
+      ? 0xf43f5e
+      : st.type === 'column'
+        ? 0x64748b
+        : st.type === 'beam'
+          ? 0x94a3b8
+          : 0x0e7490;
+
+  const baseOpacity = isGhost
+    ? 0.48
+    : isDemolish
+      ? 0.45
+      : st.type === 'beam'
+        ? 0.82
+        : 1;
+  const finalOpacity = opacityOverride !== undefined ? Math.min(baseOpacity, opacityOverride) : baseOpacity;
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: st.type === 'shaft' ? 0.5 : 0.82,
+    metalness: st.type === 'shaft' ? 0.2 : 0.05,
+    transparent: finalOpacity < 0.99,
+    opacity: finalOpacity,
+    emissive: isSelected ? new THREE.Color(0x1d4ed8) : new THREE.Color(0x000000),
+    emissiveIntensity: isSelected ? 0.25 : 0,
+  });
+
+  const geo =
+    st.shape === 'round'
+      ? new THREE.CylinderGeometry(st.width / 2, st.width / 2, st.height, 24)
+      : new THREE.BoxGeometry(st.width, st.height, st.depth);
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.y = st.height / 2;
+  mesh.castShadow = !isGhost && finalOpacity > 0.6;
+  mesh.receiveShadow = !isGhost && finalOpacity > 0.6;
+  group.add(mesh);
+
+  // Subtle architectural edge accent (amber for overhead beams, cyan for MEP shafts, blue when selected)
+  if (st.type === 'beam' || st.type === 'shaft' || isSelected || isGhost) {
+    const edgeColor = isSelected
+      ? 0x60a5fa
+      : st.type === 'beam'
+        ? 0xf59e0b
+        : st.type === 'shaft'
+          ? 0x38bdf8
+          : 0x93c5fd;
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geo),
+      new THREE.LineBasicMaterial({ color: edgeColor })
+    );
+    edges.position.copy(mesh.position);
+    group.add(edges);
+  }
+
+  group.position.set(st.position.x, st.elevationOffset, st.position.y);
+  group.rotation.y = -st.rotation;
+  group.userData = { kuboType: 'structure', kuboId: st.id };
+  return group;
 }
 
 function buildFloor3DGroup(
@@ -328,6 +406,19 @@ function buildFloor3DGroup(
     group.add(furnGroup);
   }
 
+  // 4b. Structural Elements (Columns, Beams, Technical Shafts)
+  const visibleStructures = (floor.structures ?? []).filter(
+    (s) => phaseFilter === 'all' || s.phase === phaseFilter
+  );
+  for (const st of visibleStructures) {
+    const isSelected = isActiveFloor && selection?.type === 'structure' && selection.id === st.id;
+    const stGroup = buildStructure3DGroup(st, { isSelected, opacityOverride });
+    if (!isActiveFloor) {
+      stGroup.userData = {};
+    }
+    group.add(stGroup);
+  }
+
   // 5. 3D Site Pins (active floor only so multi-floor stays clean)
   if (isActiveFloor) {
     for (const pin of floor.pins) {
@@ -356,6 +447,16 @@ function buildFloor3DGroup(
       head.position.y = height;
       head.castShadow = true;
       pinGroup.add(head);
+
+      // Emerald halo ring around pin head when field photos are attached!
+      if ((pin.photos?.length ?? 0) > 0) {
+        const haloGeo = new THREE.TorusGeometry(0.24, 0.025, 10, 24);
+        const haloMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+        const halo = new THREE.Mesh(haloGeo, haloMat);
+        halo.position.y = height;
+        halo.rotation.x = Math.PI / 2;
+        pinGroup.add(halo);
+      }
 
       group.add(pinGroup);
     }
@@ -397,6 +498,15 @@ export const Viewport3D: React.FC = () => {
     addCustomModelInstance,
     updateFurniture,
     rotateFurniture,
+    activeStructureType,
+    activeStructureShape,
+    structurePlaceRotation,
+    setActiveStructureType,
+    setActiveStructureShape,
+    rotateStructurePlacement,
+    addStructure,
+    updateStructure,
+    rotateStructure,
     showToast,
     cameraFitNonce,
     setMobileSheetOpen,
@@ -413,6 +523,7 @@ export const Viewport3D: React.FC = () => {
   // Three.js persistent refs
   const sceneRef = useRef<THREE.Scene | null>(null);
   const contextFloorsGroupRef = useRef<THREE.Group | null>(null);
+  const underlayGroupRef = useRef<THREE.Group | null>(null);
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const handlesGroupRef = useRef<THREE.Group | null>(null);
   const previewGroupRef = useRef<THREE.Group | null>(null);
@@ -435,6 +546,7 @@ export const Viewport3D: React.FC = () => {
   const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
   const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
   const [customModelVersion, setCustomModelVersion] = useState(0);
+  const [mediaVersion, setMediaVersion] = useState(0);
   const [floatingBadge, setFloatingBadge] = useState<FloatingBadgeState | null>(null);
   const [hoveringHandle, setHoveringHandle] = useState(false);
   const [isDraggingCamera, setIsDraggingCamera] = useState(false);
@@ -443,6 +555,7 @@ export const Viewport3D: React.FC = () => {
   const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
   const draggingHandleRef = useRef<{ wallId: string; endpoint: 'start' | 'end' } | null>(null);
   const draggingFurnitureRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const draggingStructureRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
 
   const latestRef = useRef({
     project,
@@ -472,6 +585,11 @@ export const Viewport3D: React.FC = () => {
     addFurniture,
     addCustomModelInstance,
     updateFurniture,
+    activeStructureType,
+    activeStructureShape,
+    structurePlaceRotation,
+    addStructure,
+    updateStructure,
     showToast,
   });
 
@@ -503,14 +621,22 @@ export const Viewport3D: React.FC = () => {
     addFurniture,
     addCustomModelInstance,
     updateFurniture,
+    activeStructureType,
+    activeStructureShape,
+    structurePlaceRotation,
+    addStructure,
+    updateStructure,
     showToast,
   };
 
-  // Re-render 3D scene automatically when an async IndexedDB custom 3D model finishes loading
+  // Re-render 3D scene automatically when an async IndexedDB custom 3D model or blueprint finishes loading
   useEffect(() => {
-    return subscribeCustomModelLoaded(() => {
-      setCustomModelVersion((v) => v + 1);
-    });
+    const u1 = subscribeCustomModelLoaded(() => setCustomModelVersion((v) => v + 1));
+    const u2 = subscribeMediaUpdated(() => setMediaVersion((v) => v + 1));
+    return () => {
+      u1();
+      u2();
+    };
   }, []);
 
   const clearDrafting = useCallback(() => {
@@ -640,6 +766,10 @@ export const Viewport3D: React.FC = () => {
     const contextFloorsGroup = new THREE.Group();
     scene.add(contextFloorsGroup);
     contextFloorsGroupRef.current = contextFloorsGroup;
+
+    const underlayGroup = new THREE.Group();
+    scene.add(underlayGroup);
+    underlayGroupRef.current = underlayGroup;
 
     const modelGroup = new THREE.Group();
     scene.add(modelGroup);
@@ -820,6 +950,38 @@ export const Viewport3D: React.FC = () => {
           }
         }
 
+        // If a structure element is already selected and user grabs it, drag it across the 3D floor!
+        if (state.selection?.type === 'structure' && setRayFromClient(e.clientX, e.clientY)) {
+          const hits = raycaster.intersectObjects(modelGroup.children, true);
+          for (const hit of hits) {
+            let obj: THREE.Object3D | null = hit.object;
+            while (obj) {
+              if (obj.userData?.kuboType === 'structure' && obj.userData?.kuboId === state.selection.id) {
+                const st = (state.floor.structures ?? []).find((s) => s.id === state.selection?.id);
+                const groundPt = raycastGround(e.clientX, e.clientY);
+                if (st && groundPt) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  state.pushHistorySnapshot();
+                  draggingStructureRef.current = {
+                    id: st.id,
+                    offsetX: groundPt.x - st.position.x,
+                    offsetY: groundPt.y - st.position.y,
+                  };
+                  controls.enabled = false;
+                  try {
+                    renderer.domElement.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  return;
+                }
+              }
+              obj = obj.parent;
+            }
+          }
+        }
+
         // If a furniture item is already selected and user grabs it, drag it across the 3D floor!
         if (state.selection?.type === 'furniture' && setRayFromClient(e.clientX, e.clientY)) {
           const hits = raycaster.intersectObjects(modelGroup.children, true);
@@ -861,7 +1023,43 @@ export const Viewport3D: React.FC = () => {
     const onPointerMove = (e: PointerEvent) => {
       const state = latestRef.current;
 
-      // 1a. Active 3D furniture drag
+      // 1a. Active 3D structure drag
+      if (draggingStructureRef.current) {
+        const drag = draggingStructureRef.current;
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const rawX = groundPt.x - drag.offsetX;
+        const rawY = groundPt.y - drag.offsetY;
+        const nextPos = state.gridSnap
+          ? { x: roundToMm(Math.round(rawX / 0.1) * 0.1), y: roundToMm(Math.round(rawY / 0.1) * 0.1) }
+          : { x: roundToMm(rawX), y: roundToMm(rawY) };
+        state.updateStructure(drag.id, { position: nextPos }, { skipHistory: true });
+
+        const st = (state.floor.structures ?? []).find((s) => s.id === drag.id);
+        labelWorldPosRef.current = new THREE.Vector3(
+          nextPos.x,
+          state.floorElevation + (st ? st.elevationOffset + st.height : 1.5) + 0.3,
+          nextPos.y
+        );
+        setFloatingBadge({
+          primary: st?.name ?? 'Kết cấu',
+          secondary: `X: ${nextPos.x.toFixed(2)}m • Y: ${nextPos.y.toFixed(2)}m`,
+          variant: 'blue',
+        });
+        return;
+      }
+
+      // 1b. Active 3D furniture drag
+      if (draggingStructureRef.current) {
+        draggingStructureRef.current = null;
+        pointerStartedOnCanvas = false;
+        downButton = -1;
+        controls.enabled = true;
+        labelWorldPosRef.current = null;
+        setFloatingBadge(null);
+        return;
+      }
+
       if (draggingFurnitureRef.current) {
         const drag = draggingFurnitureRef.current;
         const groundPt = raycastGround(e.clientX, e.clientY);
@@ -930,8 +1128,13 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
-      // 3. Wall / Room / Furniture drafting hover
-      if (state.activeTool === 'wall' || state.activeTool === 'room' || state.activeTool === 'furniture') {
+      // 3. Wall / Room / Furniture / Structure drafting hover
+      if (
+        state.activeTool === 'wall' ||
+        state.activeTool === 'room' ||
+        state.activeTool === 'furniture' ||
+        state.activeTool === 'structure'
+      ) {
         const groundPt = raycastGround(e.clientX, e.clientY);
         if (!groundPt) {
           setCursor2D(null);
@@ -979,6 +1182,16 @@ export const Viewport3D: React.FC = () => {
 
     const onPointerUp = (e: PointerEvent) => {
       setIsDraggingCamera(false);
+
+      if (draggingStructureRef.current) {
+        draggingStructureRef.current = null;
+        pointerStartedOnCanvas = false;
+        downButton = -1;
+        controls.enabled = true;
+        labelWorldPosRef.current = null;
+        setFloatingBadge(null);
+        return;
+      }
 
       if (draggingFurnitureRef.current) {
         draggingFurnitureRef.current = null;
@@ -1099,6 +1312,18 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
+      // Structure (Column / Beam / Technical Shaft) click-to-place tool
+      if (state.activeTool === 'structure') {
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const { point } = computeSnappedPoint(groundPt, state.visibleWalls, {
+          orthoSnap: false,
+          gridSnap: state.gridSnap,
+        });
+        state.addStructure(state.activeStructureType, point);
+        return;
+      }
+
       // Door / Window tool
       if (state.activeTool === 'door' || state.activeTool === 'window') {
         const target = raycastOpening(e.clientX, e.clientY, state.activeTool);
@@ -1140,7 +1365,7 @@ export const Viewport3D: React.FC = () => {
     };
 
     const onPointerLeave = () => {
-      if (draggingHandleRef.current || draggingFurnitureRef.current) return;
+      if (draggingHandleRef.current || draggingFurnitureRef.current || draggingStructureRef.current) return;
       setHoveringHandle(false);
       setOpeningPreview(null);
       setPinPreview(null);
@@ -1206,6 +1431,7 @@ export const Viewport3D: React.FC = () => {
       window.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       clearGroup(contextFloorsGroup);
+      clearGroup(underlayGroup);
       clearGroup(modelGroup);
       clearGroup(handlesGroup);
       clearGroup(previewGroup);
@@ -1304,16 +1530,50 @@ export const Viewport3D: React.FC = () => {
         contextGroup.add(built);
       });
     }
+    // Render Blueprint Underlay plane on active 3D floor when enabled
+    const ulGroup = underlayGroupRef.current;
+    if (ulGroup) {
+      clearGroup(ulGroup);
+      ulGroup.position.y = floorElevation + 0.005;
+      const ul = floor.underlay;
+      if (ul && ul.visible && ul.showIn3D) {
+        const url = ul.dataUrl ?? getCachedMediaDataUrl(ul.id);
+        if (url) {
+          const loader = new THREE.TextureLoader();
+          const texture = loader.load(url);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          const geo = new THREE.PlaneGeometry(ul.widthMeters, ul.heightMeters);
+          const mat = new THREE.MeshBasicMaterial({
+            map: texture,
+            transparent: true,
+            opacity: ul.opacity,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          });
+          const plane = new THREE.Mesh(geo, mat);
+          plane.rotation.x = -Math.PI / 2;
+          const wrap = new THREE.Group();
+          wrap.position.set(ul.offsetX, 0, ul.offsetY);
+          wrap.rotation.y = -ul.rotation;
+          wrap.add(plane);
+          ulGroup.add(wrap);
+        } else {
+          void loadMediaDataUrl(ul.id);
+        }
+      }
+    }
   }, [
     project.floors,
     project.materials,
     project.customModels,
     floor,
+    floorElevation,
     activeFloorIndex,
     showAllFloors3D,
     phaseFilter,
     selection,
     customModelVersion,
+    mediaVersion,
   ]);
 
   // Render draggable 3D wall endpoint handles when a Wall is selected in Select mode
@@ -1385,9 +1645,47 @@ export const Viewport3D: React.FC = () => {
     clearGroup(preview);
     preview.position.y = floorElevation;
 
-    if (draggingHandleRef.current || draggingFurnitureRef.current) return;
+    if (draggingHandleRef.current || draggingFurnitureRef.current || draggingStructureRef.current) return;
 
     const ceilingH = floor.defaultCeilingHeight;
+
+    // 0. Live 3D Structure (Column / Beam / Shaft) Ghost Preview
+    if (activeTool === 'structure' && cursor2D) {
+      const ghostSt: StructureElement = {
+        id: 'ghost-st-3d',
+        type: activeStructureType,
+        shape: activeStructureType === 'column' ? activeStructureShape : 'rect',
+        name:
+          activeStructureType === 'column'
+            ? 'Cột BTCT'
+            : activeStructureType === 'beam'
+              ? 'Dầm treo'
+              : 'Hộp kỹ thuật',
+        position: cursor2D,
+        width: activeStructureType === 'beam' ? 3.0 : activeStructureType === 'shaft' ? 0.65 : 0.3,
+        depth: activeStructureType === 'beam' ? 0.22 : activeStructureType === 'shaft' ? 0.45 : 0.3,
+        height: activeStructureType === 'beam' ? 0.4 : ceilingH,
+        elevationOffset: activeStructureType === 'beam' ? Math.max(0.5, ceilingH - 0.4) : 0,
+        rotation: structurePlaceRotation,
+        phase: 'existing',
+      };
+      preview.add(buildStructure3DGroup(ghostSt, { isGhost: true }));
+
+      labelWorldPosRef.current = new THREE.Vector3(
+        cursor2D.x,
+        floorElevation + ghostSt.elevationOffset + ghostSt.height + 0.28,
+        cursor2D.y
+      );
+      setFloatingBadge({
+        primary: ghostSt.name,
+        secondary:
+          activeStructureType === 'beam'
+            ? `${ghostSt.width.toFixed(1)}×${ghostSt.depth.toFixed(2)}m • Đáy +${ghostSt.elevationOffset.toFixed(1)}m`
+            : `${Math.round(ghostSt.width * 1000)}×${Math.round(ghostSt.depth * 1000)}mm`,
+        variant: 'blue',
+      });
+      return;
+    }
 
     // 1. Live 3D Furniture / Custom 3D Model Ghost Preview (click-to-place OR HTML5 drag-over!)
     if ((activeTool === 'furniture' || dragOverFurniturePreset || dragOverCustomModelId) && cursor2D) {
@@ -1736,6 +2034,9 @@ export const Viewport3D: React.FC = () => {
     activeFurniturePresetId,
     activeCustomModelId,
     furniturePlaceRotation,
+    activeStructureType,
+    activeStructureShape,
+    structurePlaceRotation,
     dragOverFurniturePreset,
     dragOverCustomModelId,
     project.customModels,
@@ -1885,9 +2186,11 @@ export const Viewport3D: React.FC = () => {
                 ? 'Chạm lên tường hoặc sàn 3D để gắn Ghim đúng cao độ'
                 : activeTool === 'furniture'
                   ? 'Chạm sàn 3D để đặt Nội thất hoặc kéo-thả từ Thư viện • Space xoay 90°'
-                  : activeTool === 'pan'
-                    ? 'Kéo chuột trái để di chuyển mặt bằng 3D • Chuột phải để xoay'
-                    : 'Chạm đối tượng 3D để chọn & kéo chỉnh • Kéo nền để xoay';
+                  : activeTool === 'structure'
+                    ? 'Chạm sàn 3D để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
+                    : activeTool === 'pan'
+                      ? 'Kéo chuột trái để di chuyển mặt bằng 3D • Chuột phải để xoay'
+                      : 'Chạm đối tượng 3D để chọn & kéo chỉnh • Kéo nền để xoay';
 
   const canvasCursor =
     activeTool === 'pan'
@@ -1900,7 +2203,8 @@ export const Viewport3D: React.FC = () => {
             activeTool === 'room' ||
             activeTool === 'measure' ||
             activeTool === 'pin' ||
-            activeTool === 'furniture'
+            activeTool === 'furniture' ||
+            activeTool === 'structure'
           ? 'cursor-crosshair'
           : activeTool === 'door' || activeTool === 'window'
             ? openingPreview?.canFit
@@ -1938,6 +2242,57 @@ export const Viewport3D: React.FC = () => {
             className="pointer-events-auto px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" /> Xong nét vẽ
+          </button>
+        )}
+
+        {/* Inline Quick Picker for 3D Structural Elements */}
+        {activeTool === 'structure' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
+            {(
+              [
+                { id: 'column', label: 'Cột' },
+                { id: 'beam', label: 'Dầm' },
+                { id: 'shaft', label: 'Hộp gen' },
+              ] as Array<{ id: StructureType; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setActiveStructureType(opt.id, true)}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeStructureType === opt.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {activeStructureType === 'column' && (
+              <button
+                type="button"
+                onClick={() => setActiveStructureShape(activeStructureShape === 'rect' ? 'round' : 'rect')}
+                className="h-6 px-2 rounded-md bg-surface-elevated border border-surface-border text-[10px] font-mono font-semibold text-ink-primary cursor-pointer"
+              >
+                {activeStructureShape === 'round' ? '◯ Tròn' : '▢ Vuông'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {(activeTool === 'structure' || selection?.type === 'structure') && (
+          <button
+            type="button"
+            onClick={() =>
+              activeTool === 'structure'
+                ? rotateStructurePlacement()
+                : selection?.type === 'structure'
+                  ? rotateStructure(selection.id, Math.PI / 2)
+                  : undefined
+            }
+            className="pointer-events-auto px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCw className="w-3.5 h-3.5" /> Xoay 90° (Space)
           </button>
         )}
 

@@ -17,7 +17,7 @@ export type CaptureSource = 'manual' | 'laser_ble' | 'lidar_ar';
 
 export type FurnitureCategory = 'living' | 'bedroom' | 'kitchen' | 'bathroom' | 'office';
 
-export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx';
+export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx' | 'dxf' | 'svg';
 
 export interface CustomModelAsset {
   id: string;
@@ -28,6 +28,14 @@ export interface CustomModelAsset {
   width: number;
   depth: number;
   height: number;
+  /** Optional 3D extrude height/depth (meters) for 2D CAD (.dxf) / vector (.svg) drawings */
+  extrudeHeight?: number;
+  /** For 2D AutoCAD .dxf item drawings: 'plan' (flat top view extruded up) or 'elevation' (upright front view extruded in depth) */
+  dxfOrientation?: 'plan' | 'elevation';
+  /** Optional selected DXF layers kept when building this 3D item */
+  dxfLayers?: string[];
+  /** Auto-close & solid-fill loops formed by separate DXF LINE segments */
+  dxfSolidFill?: boolean;
   defaultColor: string;
   defaultPrice: number;
   fileSizeBytes: number;
@@ -113,6 +121,13 @@ export interface RoomSpace {
 export type PinCategory = 'mep_electric' | 'mep_plumbing' | 'defect' | 'note' | 'photo';
 export type PinSeverity = 'info' | 'warning' | 'critical';
 
+export interface PinPhoto {
+  id: string;
+  caption: string;
+  dataUrl: string;
+  capturedAt: string;
+}
+
 export interface SitePin {
   id: string;
   position: Point3D;
@@ -120,7 +135,43 @@ export interface SitePin {
   severity: PinSeverity;
   title: string;
   description: string;
+  photos?: PinPhoto[];
   createdAt: string;
+}
+
+export type StructureType = 'column' | 'beam' | 'shaft';
+export type StructureShape = 'rect' | 'round';
+
+export interface StructureElement {
+  id: string;
+  type: StructureType;
+  shape: StructureShape;
+  name: string;
+  position: Point2D;       // center in floor coordinates (meters)
+  width: number;           // local X dimension (meters)
+  depth: number;           // local Y/Z dimension (meters)
+  height: number;          // vertical height (meters)
+  elevationOffset: number; // bottom height from floor slab (m): 0 for column/shaft, ceiling - height for beam
+  rotation: number;        // radians
+  phase: WallPhase;
+  note?: string;
+}
+
+export interface BlueprintUnderlay {
+  id: string;
+  name: string;
+  widthMeters: number;
+  heightMeters: number;
+  aspectRatio: number;
+  offsetX: number;
+  offsetY: number;
+  rotation: number; // radians
+  opacity: number;  // 0.1..1
+  visible: boolean;
+  locked: boolean;
+  showIn3D: boolean;
+  /** Optional inline Data URL (used for session & portable .kubo.json export) */
+  dataUrl?: string;
 }
 
 export type MaterialCategory =
@@ -152,6 +203,8 @@ export interface FloorLevel {
   rooms: RoomSpace[];
   pins: SitePin[];
   furniture?: FurnitureElement[];
+  structures?: StructureElement[];
+  underlay?: BlueprintUnderlay | null;
 }
 
 export interface KuboProject {
@@ -198,6 +251,8 @@ export interface BOQSummary {
   furnitureCount: number;
   furnitureTotal: number;
   demolishWallArea: number;
+  structureCount: number;
+  structureVolume: number;
   lineItems: BOQLineItem[];
   grandTotal: number;
 }
@@ -573,6 +628,8 @@ export function createEmptyProject(): KuboProject {
         rooms: [],
         pins: [],
         furniture: [],
+        structures: [],
+        underlay: null,
       },
     ],
   };

@@ -15,12 +15,14 @@ import {
   Save,
   Sun,
   Undo2,
+  Upload,
 } from 'lucide-react';
 import { KuboLogo } from './KuboLogo';
 import { getActiveFloor, useKuboStore, type ViewMode } from '../store/useKuboStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
 import { exportFloorToDXF } from '../core/export/dxfExporter';
 import { arrayBufferToDataUrl, loadModelBinary } from '../core/models/customModelStorage';
+import { loadMediaDataUrl } from '../core/models/mediaStorage';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -53,6 +55,7 @@ export const TopBar: React.FC = () => {
     future,
     saveCurrentProject,
     setProjectModalMode,
+    setImportModelModalOpen,
     setMobileSheetOpen,
     setRightTab,
   } = useKuboStore();
@@ -94,7 +97,18 @@ export const TopBar: React.FC = () => {
           })
         )
       : undefined;
-    const exportPayload = customModels ? { ...project, customModels } : project;
+    const floorsWithMedia = await Promise.all(
+      project.floors.map(async (fl) => {
+        if (!fl.underlay || fl.underlay.dataUrl) return fl;
+        const dataUrl = await loadMediaDataUrl(fl.underlay.id);
+        return dataUrl ? { ...fl, underlay: { ...fl.underlay, dataUrl } } : fl;
+      })
+    );
+    const exportPayload = {
+      ...project,
+      floors: floorsWithMedia,
+      ...(customModels ? { customModels } : {}),
+    };
     triggerDownload(JSON.stringify(exportPayload, null, 2), `${slug}.kubo.json`, 'application/json');
     setFileMenuOpen(false);
   };
@@ -175,6 +189,21 @@ export const TopBar: React.FC = () => {
                     Lưu dự án vào máy
                   </span>
                   <kbd className="text-[10px] font-mono text-ink-muted">Ctrl+S</kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setImportModelModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
+                >
+                  <Upload className="w-4 h-4 text-violet-500" />
+                  <div>
+                    <div>Import AutoCAD (.DXF) / Mô hình 3D</div>
+                    <div className="text-[10px] text-ink-muted">Dựng mặt bằng CAD hoặc thêm vào Thư viện</div>
+                  </div>
                 </button>
 
                 <div className="h-px bg-surface-border my-1" />

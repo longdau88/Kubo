@@ -1,15 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Armchair,
   Building2,
   Calculator,
+  Camera,
+  Columns3,
   Copy,
   Droplets,
+  Image as ImageIcon,
   Info,
   Layers,
   Lock,
   MapPin,
+  Maximize2,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -21,7 +25,16 @@ import {
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, formatVND } from '../core/boq/boqEngine';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
-import type { PhaseFilter, PinCategory, PinSeverity, WallPhase } from '../core/schema/kuboSchema';
+import { compressImageFile } from '../core/models/mediaStorage';
+import type {
+  PhaseFilter,
+  PinCategory,
+  PinPhoto,
+  PinSeverity,
+  StructureShape,
+  StructureType,
+  WallPhase,
+} from '../core/schema/kuboSchema';
 
 const PHASE_LABEL: Record<PhaseFilter, string> = {
   all: 'Tất cả giai đoạn',
@@ -63,12 +76,28 @@ export const InspectorBOQPanel: React.FC = () => {
     updateRoom,
     updatePin,
     deletePin,
+    addPinPhoto,
+    updatePinPhotoCaption,
+    deletePinPhoto,
     updateFurniture,
     rotateFurniture,
     duplicateFurniture,
     deleteFurniture,
+    updateStructure,
+    rotateStructure,
+    duplicateStructure,
+    deleteStructure,
     updateMaterialPrice,
   } = useKuboStore();
+
+  const pinCameraInputRef = useRef<HTMLInputElement>(null);
+  const pinGalleryInputRef = useRef<HTMLInputElement>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    pinId: string;
+    pinTitle: string;
+    pinZ: number;
+    photo: PinPhoto;
+  } | null>(null);
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const boq = useMemo(() => {
@@ -90,11 +119,28 @@ export const InspectorBOQPanel: React.FC = () => {
     selection?.type === 'furniture'
       ? (floor.furniture ?? []).find((f) => f.id === selection.id)
       : undefined;
+  const selectedStructure =
+    selection?.type === 'structure'
+      ? (floor.structures ?? []).find((s) => s.id === selection.id)
+      : undefined;
   const selectedCustomAsset =
     selectedFurniture?.presetId === 'custom_model' && selectedFurniture.customModelId
       ? (project.customModels ?? []).find((m) => m.id === selectedFurniture.customModelId)
       : undefined;
   const [lockFurnitureRatio, setLockFurnitureRatio] = useState(true);
+
+  const handlePinImageFiles = async (pinId: string, files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    for (const file of Array.from(files)) {
+      if (!file.type.startsWith('image/')) continue;
+      const res = await compressImageFile(file, { maxEdge: 1024, quality: 0.78 });
+      const baseCaption = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      addPinPhoto(pinId, {
+        caption: baseCaption || 'Ảnh khảo sát hiện trường',
+        dataUrl: res.dataUrl,
+      });
+    }
+  };
 
   const wallMaterials = project.materials.filter((m) => m.category === 'wall_paint');
   const floorMaterials = project.materials.filter((m) => m.category === 'floor_finish');
@@ -235,26 +281,43 @@ export const InspectorBOQPanel: React.FC = () => {
               </div>
             </div>
 
-            {/* Extra KPI Strip for Furniture & Demolition when present */}
-            {(boq.furnitureCount > 0 || boq.demolishWallArea > 0) && (
+            {/* Extra KPI Strip for Furniture, Structures & Demolition when present */}
+            {(boq.furnitureCount > 0 || boq.demolishWallArea > 0 || boq.structureCount > 0) && (
               <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-2.5">
-                  <div className="text-[10px] text-ink-muted flex items-center gap-1">
-                    <Armchair className="w-3 h-3 text-violet-500" /> Nội thất 3D
+                {boq.furnitureCount > 0 && (
+                  <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-2.5">
+                    <div className="text-[10px] text-ink-muted flex items-center gap-1">
+                      <Armchair className="w-3 h-3 text-violet-500" /> Nội thất 3D
+                    </div>
+                    <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                      {boq.furnitureCount} <span className="text-[10px] font-normal text-ink-muted">món</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-violet-400">{formatVND(boq.furnitureTotal)}</div>
                   </div>
-                  <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
-                    {boq.furnitureCount} <span className="text-[10px] font-normal text-ink-muted">món</span>
+                )}
+                {boq.structureCount > 0 && (
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/8 p-2.5">
+                    <div className="text-[10px] text-ink-muted flex items-center gap-1">
+                      <Columns3 className="w-3 h-3 text-sky-400" /> Kết cấu (Cột/Dầm/Gen)
+                    </div>
+                    <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                      {boq.structureCount} <span className="text-[10px] font-normal text-ink-muted">cấu kiện</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-sky-400">
+                      Thể tích {boq.structureVolume.toFixed(2)} m³
+                    </div>
                   </div>
-                  <div className="text-[10px] font-mono text-violet-400">{formatVND(boq.furnitureTotal)}</div>
-                </div>
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/8 p-2.5">
-                  <div className="text-[10px] text-ink-muted">Tường đập phá</div>
-                  <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
-                    {boq.demolishWallArea.toFixed(2)}{' '}
-                    <span className="text-[10px] font-normal text-ink-muted">m²</span>
+                )}
+                {boq.demolishWallArea > 0 && (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/8 p-2.5">
+                    <div className="text-[10px] text-ink-muted">Tường đập phá</div>
+                    <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                      {boq.demolishWallArea.toFixed(2)}{' '}
+                      <span className="text-[10px] font-normal text-ink-muted">m²</span>
+                    </div>
+                    <div className="text-[10px] text-rose-400">Hạng mục phá dỡ</div>
                   </div>
-                  <div className="text-[10px] text-rose-400">Hạng mục phá dỡ</div>
-                </div>
+                )}
               </div>
             )}
 
@@ -926,6 +989,250 @@ export const InspectorBOQPanel: React.FC = () => {
                   />
                 </div>
               </div>
+            ) : selectedStructure ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-sky-400 uppercase">
+                      {selectedStructure.type === 'column'
+                        ? 'Cột kết cấu (IfcColumn)'
+                        : selectedStructure.type === 'beam'
+                          ? 'Dầm trần (IfcBeam)'
+                          : 'Hộp kỹ thuật (MEP Shaft)'}
+                    </div>
+                    <h3 className="text-sm font-bold text-ink-primary truncate">{selectedStructure.name}</h3>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => rotateStructure(selectedStructure.id, Math.PI / 2)}
+                      title="Xoay 90° (Space)"
+                      className="h-8 w-8 rounded-lg bg-sky-500/15 text-sky-400 hover:bg-sky-600 hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateStructure(selectedStructure.id)}
+                      title="Nhân bản cấu kiện này"
+                      className="h-8 w-8 rounded-lg bg-surface-elevated border border-surface-border text-ink-secondary hover:text-ink-primary flex items-center justify-center cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteStructure(selectedStructure.id)}
+                      title="Xóa cấu kiện (Delete)"
+                      className="h-8 px-2 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Tên / Ký hiệu cấu kiện</label>
+                  <input
+                    type="text"
+                    value={selectedStructure.name}
+                    onChange={(e) => updateStructure(selectedStructure.id, { name: e.target.value })}
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
+                  />
+                </div>
+
+                {/* Type & Cross-Section Shape */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'column', label: 'Cột' },
+                      { id: 'beam', label: 'Dầm' },
+                      { id: 'shaft', label: 'Hộp gen' },
+                    ] as Array<{ id: StructureType; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateStructure(selectedStructure.id, {
+                          type: opt.id,
+                          shape: opt.id === 'column' ? selectedStructure.shape : 'rect',
+                          elevationOffset:
+                            opt.id === 'beam'
+                              ? roundToMm(Math.max(0.5, floor.defaultCeilingHeight - Math.min(0.5, selectedStructure.height)))
+                              : 0,
+                          height: opt.id === 'beam' ? Math.min(0.6, selectedStructure.height) : floor.defaultCeilingHeight,
+                        })
+                      }
+                      className={`h-8 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        selectedStructure.type === opt.id
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {selectedStructure.type === 'column' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'rect', label: '▢ Tiết diện Vuông / CN' },
+                        { id: 'round', label: '◯ Tiết diện Tròn' },
+                      ] as Array<{ id: StructureShape; label: string }>
+                    ).map((sh) => (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        onClick={() => updateStructure(selectedStructure.id, { shape: sh.id })}
+                        className={`h-8 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          selectedStructure.shape === sh.id
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                        }`}
+                      >
+                        {sh.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Dimensions W x D x H */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">
+                      {selectedStructure.type === 'beam' ? 'Nhịp dài (m)' : 'Rộng X (m)'}
+                    </label>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.1}
+                      max={20}
+                      value={selectedStructure.width}
+                      onChange={(e) =>
+                        updateStructure(selectedStructure.id, {
+                          width: roundToMm(Math.max(0.1, Number(e.target.value) || 0.3)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">
+                      {selectedStructure.type === 'beam' ? 'Bề rộng (m)' : 'Sâu Y (m)'}
+                    </label>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.1}
+                      max={10}
+                      value={selectedStructure.depth}
+                      onChange={(e) =>
+                        updateStructure(selectedStructure.id, {
+                          depth: roundToMm(Math.max(0.1, Number(e.target.value) || 0.3)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">Cao Z (m)</label>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.1}
+                      max={8}
+                      value={selectedStructure.height}
+                      onChange={(e) =>
+                        updateStructure(selectedStructure.id, {
+                          height: roundToMm(Math.max(0.1, Number(e.target.value) || 0.4)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                </div>
+
+                {/* Bottom Elevation Offset + Quick Floor/Ceiling Snap */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-ink-secondary">Cao độ đáy so với sàn (m)</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateStructure(selectedStructure.id, { elevationOffset: 0 })}
+                        className="px-1.5 py-0.5 rounded bg-surface-elevated border border-surface-border text-[10px] font-semibold text-ink-secondary hover:text-ink-primary cursor-pointer"
+                      >
+                        Sát sàn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateStructure(selectedStructure.id, {
+                            elevationOffset: roundToMm(Math.max(0, floor.defaultCeilingHeight - selectedStructure.height)),
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] font-semibold text-amber-400 cursor-pointer"
+                      >
+                        Sát trần
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={8}
+                    value={selectedStructure.elevationOffset}
+                    onChange={(e) =>
+                      updateStructure(selectedStructure.id, {
+                        elevationOffset: roundToMm(Math.max(0, Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-bold text-amber-400"
+                  />
+                </div>
+
+                {/* Phase */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Trạng thái cải tạo</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'existing', label: 'Hiện trạng' },
+                        { id: 'new', label: 'Xây mới' },
+                        { id: 'demolish', label: 'Đập phá' },
+                      ] as Array<{ id: WallPhase; label: string }>
+                    ).map((ph) => (
+                      <button
+                        key={ph.id}
+                        type="button"
+                        onClick={() => updateStructure(selectedStructure.id, { phase: ph.id })}
+                        className={`h-8 rounded-lg text-xs font-semibold border cursor-pointer ${
+                          selectedStructure.phase === ph.id
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                        }`}
+                      >
+                        {ph.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Technical Note */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Ghi chú kỹ thuật / Kết cấu</label>
+                  <textarea
+                    rows={3}
+                    value={selectedStructure.note ?? ''}
+                    onChange={(e) => updateStructure(selectedStructure.id, { note: e.target.value })}
+                    placeholder="VD: Cột chịu lực không đập phá, đáy dầm +2.40m cần hạ trần..."
+                    className="w-full p-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs text-ink-primary leading-relaxed"
+                  />
+                </div>
+              </div>
             ) : selectedPin ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -965,6 +1272,7 @@ export const InspectorBOQPanel: React.FC = () => {
                       <option value="mep_electric">MEP — Điện</option>
                       <option value="mep_plumbing">MEP — Nước</option>
                       <option value="defect">Lỗi / Thấm / Nứt</option>
+                      <option value="photo">Ảnh hiện trường</option>
                       <option value="note">Ghi chú chung</option>
                     </select>
                   </div>
@@ -1004,11 +1312,119 @@ export const InspectorBOQPanel: React.FC = () => {
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-ink-secondary">Mô tả hiện trạng</label>
                   <textarea
-                    rows={4}
+                    rows={3}
                     value={selectedPin.description}
                     onChange={(e) => updatePin(selectedPin.id, { description: e.target.value })}
                     className="w-full p-3 rounded-xl border border-surface-border bg-surface-elevated text-xs text-ink-primary leading-relaxed"
                   />
+                </div>
+
+                {/* Attached Site Inspection Photos (Camera Capture + Gallery Upload + Lightbox) */}
+                <div className="space-y-2.5 pt-2 border-t border-surface-border">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-emerald-500" />
+                      Ảnh chụp hiện trường ({selectedPin.photos?.length ?? 0})
+                    </label>
+                  </div>
+
+                  <input
+                    ref={pinCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePinImageFiles(selectedPin.id, e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={pinGalleryInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePinImageFiles(selectedPin.id, e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => pinCameraInputRef.current?.click()}
+                      className="h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Chụp ảnh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pinGalleryInputRef.current?.click()}
+                      className="h-9 px-2.5 rounded-xl border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-brand-500" />
+                      <span>Tải ảnh lên</span>
+                    </button>
+                  </div>
+
+                  {(selectedPin.photos?.length ?? 0) === 0 ? (
+                    <div className="rounded-xl border border-dashed border-surface-border p-3 text-center text-[11px] text-ink-muted leading-relaxed">
+                      Chưa có ảnh chụp đính kèm. Chụp ảnh hiện trạng (tủ điện, ống nước, vết thấm) để lưu trực tiếp vào tọa độ Ghim 3D này.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {(selectedPin.photos ?? []).map((ph) => (
+                        <div
+                          key={ph.id}
+                          className="group rounded-xl border border-surface-border bg-surface-elevated/80 overflow-hidden flex flex-col"
+                        >
+                          <div
+                            onClick={() =>
+                              setLightboxPhoto({
+                                pinId: selectedPin.id,
+                                pinTitle: selectedPin.title,
+                                pinZ: selectedPin.position.z,
+                                photo: ph,
+                              })
+                            }
+                            className="relative h-24 bg-slate-900 cursor-pointer overflow-hidden"
+                          >
+                            <img
+                              src={ph.dataUrl}
+                              alt={ph.caption}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
+                              <Maximize2 className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deletePinPhoto(selectedPin.id, ph.id);
+                              }}
+                              title="Xóa ảnh này"
+                              className="absolute top-1 right-1 p-1 rounded-md bg-black/65 text-white hover:bg-rose-600 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={ph.caption}
+                            onChange={(e) =>
+                              updatePinPhotoCaption(selectedPin.id, ph.id, e.target.value)
+                            }
+                            placeholder="Chú thích ảnh..."
+                            className="w-full px-2 py-1 bg-transparent text-[10px] font-medium text-ink-primary focus:outline-none focus:bg-surface-panel"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1107,8 +1523,16 @@ export const InspectorBOQPanel: React.FC = () => {
                               <Info className="w-4 h-4 text-violet-500" />
                             )}
                           </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-ink-primary truncate">{pin.title}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="text-xs font-semibold text-ink-primary truncate">{pin.title}</div>
+                              {(pin.photos?.length ?? 0) > 0 && (
+                                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[9px] font-mono font-bold flex items-center gap-0.5">
+                                  <Camera className="w-2.5 h-2.5" />
+                                  {pin.photos!.length}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] text-ink-muted line-clamp-2 mt-0.5">
                               {pin.description}
                             </div>
@@ -1138,6 +1562,53 @@ export const InspectorBOQPanel: React.FC = () => {
         <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/50 backdrop-blur-xs">
           <div className="h-[80vh] rounded-t-3xl overflow-hidden border-t border-surface-border shadow-2xl">
             {panelContent}
+          </div>
+        </div>
+      )}
+      {/* Full-Screen Site Pin Photo Lightbox */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div
+            className="max-w-3xl w-full max-h-[90vh] rounded-2xl border border-surface-border bg-surface-panel overflow-hidden shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-ink-primary truncate">{lightboxPhoto.pinTitle}</div>
+                <div className="text-[11px] text-ink-muted truncate">
+                  {lightboxPhoto.photo.caption} • Cao độ Z +{lightboxPhoto.pinZ.toFixed(2)}m
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    deletePinPhoto(lightboxPhoto.pinId, lightboxPhoto.photo.id);
+                    setLightboxPhoto(null);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-600 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Xóa ảnh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(null)}
+                  className="h-8 w-8 rounded-lg bg-surface-elevated text-ink-secondary hover:text-ink-primary flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-black flex items-center justify-center overflow-auto p-2">
+              <img
+                src={lightboxPhoto.photo.dataUrl}
+                alt={lightboxPhoto.photo.caption}
+                className="max-w-full max-h-[75vh] object-contain rounded-lg"
+              />
+            </div>
           </div>
         </div>
       )}

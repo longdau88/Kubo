@@ -18,6 +18,11 @@ import {
   registerParsedCustomModel,
 } from '../models/customModelLoader';
 import {
+  extractFloorplanFromDxf,
+  parseDxfText,
+  selectDefaultItemLayers,
+} from '../models/dxfImporter';
+import {
   arrayBufferToDataUrl,
   dataUrlToArrayBuffer,
   loadModelBinary,
@@ -329,5 +334,167 @@ describe('Kubo BIM-lite Core Engines', () => {
     useKuboStore.getState().removeCustomModelFromLibrary('model-test-1');
     expect(useKuboStore.getState().project.customModels?.length).toBe(0);
     expect(useKuboStore.getState().project.floors[0].furniture?.length).toBe(0);
+  });
+
+  it('imports AutoCAD .DXF drawings both as extruded 3D library items and as 3D architectural floorplans', async () => {
+    expect(detectModelFormat('reception-desk.DXF')).toBe('dxf');
+    expect(detectModelFormat('cnc-screen.svg')).toBe('svg');
+
+    // 1. AutoCAD DXF 2D closed block in millimeters ($INSUNITS = 4): 2400mm x 800mm counter
+    const counterDxf = [
+      '0', 'SECTION', '2', 'HEADER',
+      '9', '$INSUNITS', '70', '4',
+      '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'LWPOLYLINE', '8', 'FURNITURE', '70', '1',
+      '10', '0', '20', '0',
+      '10', '2400', '20', '0',
+      '10', '2400', '20', '800',
+      '10', '0', '20', '800',
+      '0', 'ENDSEC',
+      '0', 'EOF',
+    ].join('\n');
+    const encDxf = new TextEncoder().encode(counterDxf);
+    const dxfBuf = encDxf.buffer.slice(encDxf.byteOffset, encDxf.byteOffset + encDxf.byteLength);
+
+    const parsedAsset = await parseCustomModelBuffer(dxfBuf, 'dxf', 'auto', '#92400E', 1.1);
+    expect(parsedAsset.detectedUnit).toBe('mm');
+    expect(parsedAsset.naturalSize.width).toBeCloseTo(2.4, 2);
+    expect(parsedAsset.naturalSize.depth).toBeCloseTo(0.8, 2);
+    expect(parsedAsset.naturalSize.height).toBeCloseTo(1.1, 2);
+
+    // 2. AutoCAD DXF Architectural Floorplan round-trip (double-line walls -> single parametric walls + rooms)
+    const sample = createSampleApartmentProject();
+    const exportedDxf = exportFloorToDXF(sample, sample.floors[0]);
+    const parsedFloorDxf = parseDxfText(exportedDxf);
+    const wallLayers = new Set(parsedFloorDxf.layers.filter((l) => l.includes('WALL')));
+    const floorplan = extractFloorplanFromDxf(parsedFloorDxf, {
+      unitOverride: 'm',
+      selectedLayers: wallLayers,
+      mergeDoubleWalls: true,
+      wallHeight: 2.8,
+    });
+    expect(floorplan.walls.length).toBe(6);
+    expect(floorplan.rooms.length).toBe(3);
+    const totalArea = floorplan.rooms.reduce((acc, r) => acc + polygonArea(r.polygon), 0);
+    expect(totalArea).toBeCloseTo(54.0, 0);
+
+    // 3. Apply imported DXF floorplan to active floor in store
+    useKuboStore.getState().createBlankProject();
+    useKuboStore.getState().applyImportedDxfFloorplan(floorplan.walls, floorplan.rooms, 'Mặt bằng CAD');
+    const activeFl = useKuboStore.getState().project.floors[0];
+    expect(activeFl.walls.length).toBe(6);
+    expect(activeFl.rooms.length).toBe(3);
+  });
+
+  it('imports AutoCAD item drawings (separate LINEs, ELLIPSE, bulge arcs) in upright Front Elevation & Plan modes while filtering DIM layers', async () => {
+    // AutoCAD wardrobe front elevation drawn with 4 separate LINEs (1800mm W x 2400mm H) + oval mirror ELLIPSE + DIM line
+    const wardrobeDxf = [
+      '0', 'SECTION', '2', 'HEADER',
+      '9', '$INSUNITS', '70', '4',
+      '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'LINE', '8', 'TU_AO', '10', '0', '20', '0', '11', '1800', '21', '0',
+      '0', 'LINE', '8', 'TU_AO', '10', '1800', '20', '0', '11', '1800', '21', '2400',
+      '0', 'LINE', '8', 'TU_AO', '10', '1800', '20', '2400', '11', '0', '21', '2400',
+      '0', 'LINE', '8', 'TU_AO', '10', '0', '20', '2400', '11', '0', '21', '0',
+      '0', 'ELLIPSE', '8', 'TU_AO', '10', '900', '20', '1200', '11', '250', '21', '0', '40', '0.6', '41', '0', '42', '6.28318',
+      '0', 'LINE', '8', 'DIM', '10', '-500', '20', '-300', '11', '2500', '21', '-300',
+      '0', 'ENDSEC',
+      '0', 'EOF',
+    ].join('\n');
+
+    const parsedDoc = parseDxfText(wardrobeDxf);
+    expect(parsedDoc.layers).toEqual(['DIM', 'TU_AO']);
+    const defaultLayers = selectDefaultItemLayers(parsedDoc.layers);
+    expect(defaultLayers).toEqual(['TU_AO']); // DIM auto-excluded
+
+    const enc = new TextEncoder().encode(wardrobeDxf);
+    const buf = enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength);
+
+    // Front Elevation mode: stands upright 1.8m wide x 2.4m tall x 0.6m deep
+    const upright = await parseCustomModelBuffer(buf, 'dxf', 'auto', '#92400E', 0.6, {
+      orientation: 'elevation',
+      selectedLayers: defaultLayers,
+      solidFill: true,
+    });
+    expect(upright.naturalSize.width).toBeCloseTo(1.8, 2);
+    expect(upright.naturalSize.height).toBeCloseTo(2.4, 2);
+    expect(upright.naturalSize.depth).toBeCloseTo(0.6, 2);
+
+    // Top Plan mode: lies flat 1.8m wide x 2.4m deep x 0.85m tall
+    const flat = await parseCustomModelBuffer(buf, 'dxf', 'auto', '#92400E', 0.85, {
+      orientation: 'plan',
+      selectedLayers: defaultLayers,
+      solidFill: true,
+    });
+    expect(flat.naturalSize.width).toBeCloseTo(1.8, 2);
+    expect(flat.naturalSize.depth).toBeCloseTo(2.4, 2);
+    expect(flat.naturalSize.height).toBeCloseTo(0.85, 2);
+  });
+
+  it('supports Field Survey Suite: Columns/Beams/Shafts, Blueprint Underlay 2-point scale calibration, and Pin Photos', () => {
+    useKuboStore.getState().createBlankProject();
+
+    // 1. Add Column, Overhead Beam, and Technical Shaft
+    const col = useKuboStore.getState().addStructure('column', { x: 0, y: 0 }, { shape: 'round' });
+    const beam = useKuboStore.getState().addStructure('beam', { x: 1.5, y: 0 });
+    const shaft = useKuboStore.getState().addStructure('shaft', { x: -1.5, y: 1.0 });
+
+    expect(col.shape).toBe('round');
+    expect(col.elevationOffset).toBe(0);
+    expect(beam.elevationOffset).toBeCloseTo(2.4, 2); // 2.8m ceiling - 0.4m beam height
+    expect(shaft.type).toBe('shaft');
+
+    const floor = useKuboStore.getState().project.floors[0];
+    const boq = calculateFloorBOQ(floor, useKuboStore.getState().project.materials, 'all');
+    expect(boq.structureCount).toBe(3);
+    expect(boq.structureVolume).toBeGreaterThan(0.5);
+
+    const dxf = exportFloorToDXF(useKuboStore.getState().project, floor, 'all');
+    expect(dxf).toContain('KUBO_COLUMNS');
+    expect(dxf).toContain('KUBO_BEAMS');
+    expect(dxf).toContain('KUBO_SHAFTS');
+
+    // 2. Blueprint Underlay insertion & 2-point real-world scale calibration
+    useKuboStore.getState().setFloorUnderlay({
+      id: 'ul-test-1',
+      name: 'mat-bang-cndt.png',
+      widthMeters: 10,
+      heightMeters: 5,
+      aspectRatio: 2,
+      offsetX: 0,
+      offsetY: 0,
+      rotation: 0,
+      opacity: 0.5,
+      visible: true,
+      locked: true,
+      showIn3D: true,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    // Measured 2.5m on uncalibrated image, actual wall is 5.0m -> 2x scale -> 20m x 10m
+    useKuboStore.getState().calibrateFloorUnderlayScale(2.5, 5.0);
+    const calibrated = useKuboStore.getState().project.floors[0].underlay;
+    expect(calibrated?.widthMeters).toBeCloseTo(20, 2);
+    expect(calibrated?.heightMeters).toBeCloseTo(10, 2);
+
+    // 3. Attach, caption & delete site photos on a 3D Pin
+    const pin = useKuboStore.getState().addPin({ x: 1.2, y: 0.8, z: 1.45 }, 'defect');
+    const photo = useKuboStore.getState().addPinPhoto(pin.id, {
+      caption: 'Vết thấm góc hộp gen',
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    });
+    expect(photo).not.toBeNull();
+    useKuboStore.getState().updatePinPhotoCaption(pin.id, photo!.id, 'Vết thấm tầng trên');
+    const updatedPin = useKuboStore.getState().project.floors[0].pins.find((p) => p.id === pin.id);
+    expect(updatedPin?.photos?.length).toBe(1);
+    expect(updatedPin?.photos?.[0].caption).toBe('Vết thấm tầng trên');
+
+    useKuboStore.getState().deletePinPhoto(pin.id, photo!.id);
+    expect(useKuboStore.getState().project.floors[0].pins[0].photos?.length).toBe(0);
+
+    // Cleanup underlay
+    useKuboStore.getState().removeFloorUnderlay();
+    expect(useKuboStore.getState().project.floors[0].underlay).toBeNull();
   });
 });

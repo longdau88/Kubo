@@ -188,6 +188,51 @@ export function exportFloorToDXF(
     );
   }
 
+  // 6. Structural elements (Columns, Beams, Technical Shafts)
+  for (const st of floor.structures ?? []) {
+    if (phaseFilter !== 'all' && st.phase !== phaseFilter) continue;
+    const layer =
+      st.type === 'column'
+        ? 'KUBO_COLUMNS'
+        : st.type === 'beam'
+          ? 'KUBO_BEAMS'
+          : 'KUBO_SHAFTS';
+
+    if (st.shape === 'round') {
+      entities.push(
+        dxfCircle(layer, st.position.x * scale, st.position.y * scale, (Math.max(st.width, st.depth) / 2) * scale)
+      );
+    } else {
+      const cos = Math.cos(st.rotation);
+      const sin = Math.sin(st.rotation);
+      const hw = st.width / 2;
+      const hd = st.depth / 2;
+      const localCorners: Array<[number, number]> = [
+        [-hw, -hd],
+        [hw, -hd],
+        [hw, hd],
+        [-hw, hd],
+      ];
+      const pts = localCorners.map(([lx, ly]) => [
+        (st.position.x + lx * cos - ly * sin) * scale,
+        (st.position.y + lx * sin + ly * cos) * scale,
+      ]);
+      for (let i = 0; i < 4; i++) {
+        const [ax, ay] = pts[i];
+        const [bx, by] = pts[(i + 1) % 4];
+        entities.push(dxfLine(layer, ax, ay, bx, by));
+      }
+      // X-cross inside shaft or column
+      if (st.type === 'shaft' || st.type === 'column') {
+        entities.push(dxfLine(layer, pts[0][0], pts[0][1], pts[2][0], pts[2][1]));
+        entities.push(dxfLine(layer, pts[1][0], pts[1][1], pts[3][0], pts[3][1]));
+      }
+    }
+    entities.push(
+      dxfText(layer, st.position.x * scale, st.position.y * scale, 0.12 * scale, st.name)
+    );
+  }
+
   return [
     '0',
     'SECTION',

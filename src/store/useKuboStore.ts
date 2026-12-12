@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   createEmptyProject,
   createSampleApartmentProject,
+  type BlueprintUnderlay,
   type CaptureSource,
   type CustomModelAsset,
   type DisplayUnit,
@@ -13,10 +14,14 @@ import {
   type OpeningType,
   type PhaseFilter,
   type PinCategory,
+  type PinPhoto,
   type Point2D,
   type Point3D,
   type RoomSpace,
   type SitePin,
+  type StructureElement,
+  type StructureShape,
+  type StructureType,
   type WallElement,
   type WallPhase,
 } from '../core/schema/kuboSchema';
@@ -32,6 +37,11 @@ import {
   evictCachedCustomModel,
 } from '../core/models/customModelLoader';
 import { deleteModelBinary } from '../core/models/customModelStorage';
+import {
+  deleteMediaDataUrl,
+  loadMediaDataUrl,
+  saveMediaDataUrl,
+} from '../core/models/mediaStorage';
 import type { NormalizedScanResult } from '../core/scan/roomScanNormalizer';
 
 export type EditorTool =
@@ -43,7 +53,8 @@ export type EditorTool =
   | 'window'
   | 'measure'
   | 'pin'
-  | 'furniture';
+  | 'furniture'
+  | 'structure';
 export type ViewMode = 'split' | '2d' | '3d';
 export type RightPanelTab = 'boq' | 'inspector';
 export type BoqScope = 'active_floor' | 'all_floors';
@@ -54,6 +65,7 @@ export type SelectionTarget =
   | { type: 'room'; id: string }
   | { type: 'pin'; id: string }
   | { type: 'furniture'; id: string }
+  | { type: 'structure'; id: string }
   | null;
 
 export interface SavedProjectEntry {
@@ -76,6 +88,8 @@ export function getActiveFloor(project: KuboProject, activeFloorIndex: number): 
   return {
     ...floor,
     furniture: floor.furniture ?? [],
+    structures: floor.structures ?? [],
+    underlay: floor.underlay ?? null,
   };
 }
 
@@ -88,6 +102,8 @@ function recalculateElevations(floors: FloorLevel[]): FloorLevel[] {
       ...f,
       elevation: nextElevation,
       furniture: f.furniture ?? [],
+      structures: f.structures ?? [],
+      underlay: f.underlay ?? null,
     };
   });
 }
@@ -97,15 +113,25 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
   for (const asset of customModels) {
     void ensureCustomModelLoaded(asset);
   }
+  const floors = project.floors.map((f) => {
+    if (f.underlay) {
+      if (f.underlay.dataUrl) {
+        void saveMediaDataUrl(f.underlay.id, f.underlay.dataUrl);
+      } else {
+        void loadMediaDataUrl(f.underlay.id);
+      }
+    }
+    return {
+      ...f,
+      furniture: Array.isArray(f.furniture) ? f.furniture : [],
+      structures: Array.isArray(f.structures) ? f.structures : [],
+      underlay: f.underlay ?? null,
+    };
+  });
   return {
     ...project,
     customModels,
-    floors: recalculateElevations(
-      project.floors.map((f) => ({
-        ...f,
-        furniture: Array.isArray(f.furniture) ? f.furniture : [],
-      }))
-    ),
+    floors: recalculateElevations(floors),
   };
 }
 
@@ -156,7 +182,14 @@ function updateFloorAt(
 ): KuboProject {
   const safeIdx = Math.max(0, Math.min(project.floors.length - 1, floorIndex));
   const floors = project.floors.map((f, idx) =>
-    idx === safeIdx ? updater({ ...f, furniture: f.furniture ?? [] }) : f
+    idx === safeIdx
+      ? updater({
+          ...f,
+          furniture: f.furniture ?? [],
+          structures: f.structures ?? [],
+          underlay: f.underlay ?? null,
+        })
+      : f
   );
   return {
     ...project,
@@ -178,6 +211,13 @@ interface KuboStoreState {
   activeFurniturePresetId: FurniturePresetId;
   activeCustomModelId: string | null;
   furniturePlaceRotation: number;
+
+  // Field Survey Suite: Structures (Column/Beam/Shaft) + Blueprint Underlay
+  activeStructureType: StructureType;
+  activeStructureShape: StructureShape;
+  structurePlaceRotation: number;
+  underlayPanelOpen: boolean;
+  underlayCalibrating: boolean;
 
   savedProjects: SavedProjectEntry[];
   isDirty: boolean;
@@ -245,6 +285,7 @@ interface KuboStoreState {
   deleteFurniture: (id: string) => void;
 
   applyNormalizedScan: (result: NormalizedScanResult, scanLabel?: string) => void;
+  applyImportedDxfFloorplan: (walls: WallElement[], rooms: RoomSpace[], label?: string) => void;
 
   setDisplayUnit: (unit: DisplayUnit) => void;
   updateProjectMeta: (patch: Partial<Pick<KuboProject, 'name' | 'address' | 'clientName'>>) => void;
@@ -270,6 +311,31 @@ interface KuboStoreState {
   addPin: (position: Point3D, category?: PinCategory) => SitePin;
   updatePin: (id: string, patch: Partial<SitePin>) => void;
   deletePin: (id: string) => void;
+  addPinPhoto: (pinId: string, photo: Omit<PinPhoto, 'id' | 'capturedAt'>) => PinPhoto | null;
+  updatePinPhotoCaption: (pinId: string, photoId: string, caption: string) => void;
+  deletePinPhoto: (pinId: string, photoId: string) => void;
+
+  // Structural elements (Columns, Beams, Technical Shafts)
+  setActiveStructureType: (type: StructureType, activateTool?: boolean) => void;
+  setActiveStructureShape: (shape: StructureShape) => void;
+  rotateStructurePlacement: () => void;
+  addStructure: (
+    type: StructureType,
+    position: Point2D,
+    opts?: { shape?: StructureShape; rotation?: number }
+  ) => StructureElement;
+  updateStructure: (id: string, patch: Partial<StructureElement>, options?: { skipHistory?: boolean }) => void;
+  rotateStructure: (id: string, deltaRad?: number) => void;
+  duplicateStructure: (id: string) => StructureElement | null;
+  deleteStructure: (id: string) => void;
+
+  // Blueprint Underlay (per active floor)
+  setUnderlayPanelOpen: (open: boolean) => void;
+  setUnderlayCalibrating: (active: boolean) => void;
+  setFloorUnderlay: (underlay: BlueprintUnderlay | null) => void;
+  updateFloorUnderlay: (patch: Partial<BlueprintUnderlay>, options?: { skipHistory?: boolean }) => void;
+  calibrateFloorUnderlayScale: (measuredDistMeters: number, realDistMeters: number) => void;
+  removeFloorUnderlay: () => void;
 
   updateMaterialPrice: (materialId: string, unitPrice: number) => void;
 
@@ -317,6 +383,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     activeFurniturePresetId: 'sofa_3',
     activeCustomModelId: null,
     furniturePlaceRotation: 0,
+    activeStructureType: 'column',
+    activeStructureShape: 'rect',
+    structurePlaceRotation: 0,
+    underlayPanelOpen: false,
+    underlayCalibrating: false,
 
     savedProjects: initialSaved,
     isDirty: false,
@@ -719,6 +790,41 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       triggerToast(`Đã dựng mặt bằng từ quét 3D (${result.walls.length} tường, ${result.rooms.length} phòng)`);
     },
 
+    applyImportedDxfFloorplan: (walls, rooms, label) => {
+      if (walls.length === 0) return;
+      const hist = pushHistory();
+      const currName = get().project.name;
+      const shouldRename =
+        Boolean(label) &&
+        (currName === 'Công trình khảo sát mới' || currName.startsWith('Công trình khảo sát #'));
+      const next = updateFloorAt(
+        {
+          ...get().project,
+          name: shouldRename && label ? label : currName,
+        },
+        get().activeFloorIndex,
+        (fl) => ({
+          ...fl,
+          defaultCeilingHeight: walls[0]?.height ?? fl.defaultCeilingHeight,
+          walls,
+          openings: [],
+          rooms,
+        })
+      );
+      const normalized = { ...next, floors: recalculateElevations(next.floors) };
+      set({
+        ...hist,
+        project: normalized,
+        isDirty: true,
+        selection: walls[0] ? { type: 'wall', id: walls[0].id } : null,
+        activeTool: 'select',
+        rightTab: 'boq',
+        importModelModalOpen: false,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast(`Đã dựng mặt bằng AutoCAD (${walls.length} tường, ${rooms.length} phòng)`);
+    },
+
     setDisplayUnit: (unit) => {
       const next = { ...get().project, displayUnit: unit, updatedAt: new Date().toISOString() };
       set({ project: next, isDirty: true });
@@ -745,6 +851,10 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         // Keep binary files in IndexedDB rather than bloating localStorage
         projectForStorage.customModels = projectForStorage.customModels.map(({ dataUrl: _omit, ...rest }) => rest);
       }
+      projectForStorage.floors = projectForStorage.floors.map((fl) => ({
+        ...fl,
+        underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
+      }));
 
       const entry: SavedProjectEntry = {
         id: updatedProject.id,
@@ -1060,6 +1170,262 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         pins: fl.pins.filter((p) => p.id !== id),
       }));
       set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
+    addPinPhoto: (pinId, photo) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const pin = floor.pins.find((p) => p.id === pinId);
+      if (!pin) return null;
+      const hist = pushHistory();
+      const newPhoto: PinPhoto = {
+        id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        caption: photo.caption || `Ảnh hiện trường #${(pin.photos?.length ?? 0) + 1}`,
+        dataUrl: photo.dataUrl,
+        capturedAt: new Date().toISOString(),
+      };
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        pins: fl.pins.map((p) =>
+          p.id === pinId
+            ? {
+                ...p,
+                category: p.category === 'note' ? 'photo' : p.category,
+                photos: [...(p.photos ?? []), newPhoto],
+              }
+            : p
+        ),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+      triggerToast('Đã đính kèm ảnh chụp vào Ghim 3D');
+      return newPhoto;
+    },
+
+    updatePinPhotoCaption: (pinId, photoId, caption) => {
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        pins: fl.pins.map((p) =>
+          p.id === pinId
+            ? {
+                ...p,
+                photos: (p.photos ?? []).map((ph) =>
+                  ph.id === photoId ? { ...ph, caption } : ph
+                ),
+              }
+            : p
+        ),
+      }));
+      set({ project: next, isDirty: true });
+    },
+
+    deletePinPhoto: (pinId, photoId) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        pins: fl.pins.map((p) =>
+          p.id === pinId
+            ? { ...p, photos: (p.photos ?? []).filter((ph) => ph.id !== photoId) }
+            : p
+        ),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+      triggerToast('Đã xóa ảnh khỏi Ghim 3D');
+    },
+
+    // --- STRUCTURAL ELEMENTS (COLUMNS, BEAMS, TECHNICAL SHAFTS) ---
+    setActiveStructureType: (type, activateTool = true) =>
+      set((s) => ({
+        activeStructureType: type,
+        activeTool: activateTool ? 'structure' : s.activeTool,
+      })),
+    setActiveStructureShape: (shape) => set({ activeStructureShape: shape }),
+    rotateStructurePlacement: () =>
+      set((s) => ({
+        structurePlaceRotation: (s.structurePlaceRotation + Math.PI / 2) % (Math.PI * 2),
+      })),
+
+    addStructure: (type, position, opts) => {
+      const hist = pushHistory();
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const ceilingH = floor.defaultCeilingHeight;
+      const existingCount = (floor.structures ?? []).filter((s) => s.type === type).length + 1;
+      const shape = type === 'column' ? (opts?.shape ?? get().activeStructureShape) : 'rect';
+      const rotation = opts?.rotation ?? get().structurePlaceRotation;
+
+      const defaults: Record<
+        StructureType,
+        { name: string; width: number; depth: number; height: number; elevationOffset: number; note: string }
+      > = {
+        column: {
+          name: `Cột C${existingCount}`,
+          width: 0.3,
+          depth: 0.3,
+          height: ceilingH,
+          elevationOffset: 0,
+          note: shape === 'round' ? 'Cột BTCT tròn D300' : 'Cột BTCT 300×300mm',
+        },
+        beam: {
+          name: `Dầm D${existingCount}`,
+          width: 3.0,
+          depth: 0.22,
+          height: 0.4,
+          elevationOffset: roundToMm(Math.max(0.5, ceilingH - 0.4)),
+          note: `Dầm BTCT 220×400mm • Cao độ đáy +${Math.max(0.5, ceilingH - 0.4).toFixed(2)}m`,
+        },
+        shaft: {
+          name: `Hộp kỹ thuật G${existingCount}`,
+          width: 0.65,
+          depth: 0.45,
+          height: ceilingH,
+          elevationOffset: 0,
+          note: 'Hộp gen cấp/thoát nước & thông gió trục đứng',
+        },
+      };
+
+      const d = defaults[type];
+      const { phaseFilter } = get();
+      const phase: WallPhase = phaseFilter === 'all' ? 'existing' : phaseFilter;
+
+      const elem: StructureElement = {
+        id: `str-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        shape,
+        name: d.name,
+        position: { x: roundToMm(position.x), y: roundToMm(position.y) },
+        width: d.width,
+        depth: d.depth,
+        height: d.height,
+        elevationOffset: d.elevationOffset,
+        rotation,
+        phase,
+        note: d.note,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        structures: [...(fl.structures ?? []), elem],
+      }));
+
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'structure', id: elem.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã đặt ${elem.name}`);
+      return elem;
+    },
+
+    updateStructure: (id, patch, options) => {
+      const hist = options?.skipHistory ? {} : pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        structures: (fl.structures ?? []).map((st) => (st.id === id ? { ...st, ...patch } : st)),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    rotateStructure: (id, deltaRad = Math.PI / 2) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const st = (floor.structures ?? []).find((x) => x.id === id);
+      if (!st) return;
+      const nextRot = ((st.rotation + deltaRad) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      get().updateStructure(id, { rotation: nextRot });
+    },
+
+    duplicateStructure: (id) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const st = (floor.structures ?? []).find((x) => x.id === id);
+      if (!st) return null;
+      const hist = pushHistory();
+      const copy: StructureElement = {
+        ...st,
+        id: `str-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${st.name} (bản sao)`,
+        position: { x: roundToMm(st.position.x + 0.5), y: roundToMm(st.position.y + 0.5) },
+      };
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        structures: [...(fl.structures ?? []), copy],
+      }));
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'structure', id: copy.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã nhân bản ${st.name}`);
+      return copy;
+    },
+
+    deleteStructure: (id) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        structures: (fl.structures ?? []).filter((st) => st.id !== id),
+      }));
+      set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
+    // --- BLUEPRINT UNDERLAY (PER ACTIVE FLOOR) ---
+    setUnderlayPanelOpen: (open) =>
+      set((s) => ({
+        underlayPanelOpen: open,
+        underlayCalibrating: open ? s.underlayCalibrating : false,
+      })),
+    setUnderlayCalibrating: (active) => set({ underlayCalibrating: active }),
+
+    setFloorUnderlay: (underlay) => {
+      const hist = pushHistory();
+      if (underlay?.dataUrl) {
+        void saveMediaDataUrl(underlay.id, underlay.dataUrl);
+      }
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        underlay,
+      }));
+      set({ ...hist, project: next, isDirty: true, underlayCalibrating: false });
+      if (underlay) {
+        triggerToast(`Đã chèn ảnh nền "${underlay.name}"`);
+      }
+    },
+
+    updateFloorUnderlay: (patch, options) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      if (!floor.underlay) return;
+      const hist = options?.skipHistory ? {} : pushHistory();
+      const updated: BlueprintUnderlay = { ...floor.underlay, ...patch };
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        underlay: updated,
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    calibrateFloorUnderlayScale: (measuredDistMeters, realDistMeters) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      if (!floor.underlay || measuredDistMeters < 0.05 || realDistMeters < 0.05) return;
+      const factor = realDistMeters / measuredDistMeters;
+      const nextW = roundToMm(Math.max(1, Math.min(200, floor.underlay.widthMeters * factor)));
+      const nextH = roundToMm(nextW / Math.max(0.1, floor.underlay.aspectRatio));
+      get().updateFloorUnderlay({ widthMeters: nextW, heightMeters: nextH });
+      set({ underlayCalibrating: false });
+      triggerToast(`Đã hiệu chuẩn ảnh nền theo kích thước thực ${realDistMeters.toFixed(2)}m (Rộng ${nextW.toFixed(2)}m)`);
+    },
+
+    removeFloorUnderlay: () => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      if (!floor.underlay) return;
+      const oldId = floor.underlay.id;
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        underlay: null,
+      }));
+      void deleteMediaDataUrl(oldId);
+      set({ ...hist, project: next, isDirty: true, underlayCalibrating: false });
+      triggerToast('Đã gỡ ảnh mặt bằng nền');
     },
 
     updateMaterialPrice: (materialId, unitPrice) => {

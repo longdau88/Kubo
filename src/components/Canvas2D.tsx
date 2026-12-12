@@ -30,6 +30,11 @@ import {
   type OpeningSnapPreview,
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
+import {
+  getCachedMediaDataUrl,
+  loadMediaDataUrl,
+  subscribeMediaUpdated,
+} from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import type {
   FurnitureElement,
@@ -37,6 +42,8 @@ import type {
   OpeningElement,
   Point2D,
   SitePin,
+  StructureElement,
+  StructureType,
 } from '../core/schema/kuboSchema';
 
 const PIN_COLOR_MAP: Record<SitePin['category'], string> = {
@@ -78,6 +85,19 @@ export const Canvas2D: React.FC = () => {
     addCustomModelInstance,
     updateFurniture,
     rotateFurniture,
+    activeStructureType,
+    activeStructureShape,
+    structurePlaceRotation,
+    setActiveStructureType,
+    setActiveStructureShape,
+    rotateStructurePlacement,
+    addStructure,
+    updateStructure,
+    rotateStructure,
+    underlayCalibrating,
+    setUnderlayCalibrating,
+    updateFloorUnderlay,
+    calibrateFloorUnderlayScale,
     showToast,
     cameraFitNonce,
     setMobileSheetOpen,
@@ -104,6 +124,10 @@ export const Canvas2D: React.FC = () => {
   const visibleFurniture = useMemo(
     () => (floor.furniture ?? []).filter((f) => phaseFilter === 'all' || f.phase === phaseFilter),
     [floor.furniture, phaseFilter]
+  );
+  const visibleStructures = useMemo(
+    () => (floor.structures ?? []).filter((s) => phaseFilter === 'all' || s.phase === phaseFilter),
+    [floor.structures, phaseFilter]
   );
 
   const svgRef = useRef<SVGSVGElement>(null);
@@ -137,9 +161,53 @@ export const Canvas2D: React.FC = () => {
     offsetY: number;
   } | null>(null);
 
+  // Dragging structure element (column/beam/shaft) in Select mode
+  const [draggingStructure, setDraggingStructure] = useState<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+
+  // Dragging unlocked blueprint underlay in Select mode
+  const [draggingUnderlay, setDraggingUnderlay] = useState<{
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+
+  // 2-Point Blueprint Underlay Scale Calibration
+  const [calPts, setCalPts] = useState<{ start: Point2D; end: Point2D | null } | null>(null);
+  const [calRealLengthInput, setCalRealLengthInput] = useState('4.0');
+  const [, setMediaVersion] = useState(0);
+
+  // Hydrate underlay image from IndexedDB if needed
+  const underlayId = floor.underlay?.id ?? null;
+  const underlayInlineUrl = floor.underlay?.dataUrl ?? null;
+  useEffect(() => {
+    const unsub = subscribeMediaUpdated(() => setMediaVersion((v) => v + 1));
+    return unsub;
+  }, []);
+  useEffect(() => {
+    if (underlayId && !underlayInlineUrl && !getCachedMediaDataUrl(underlayId)) {
+      void loadMediaDataUrl(underlayId);
+    }
+  }, [underlayId, underlayInlineUrl]);
+  useEffect(() => {
+    if (!underlayCalibrating) setCalPts(null);
+  }, [underlayCalibrating]);
+
+  const underlayImageUrl = underlayId
+    ? (underlayInlineUrl ?? getCachedMediaDataUrl(underlayId))
+    : null;
+
   // HTML5 drag-and-drop state from Furniture Library (built-in preset or project custom 3D model)
   const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
   const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
+  // Reset onboarding dismissal only when switching to a brand-new blank project
+  useEffect(() => {
+    setOnboardingDismissed(false);
+  }, [project.id]);
 
   // Hover preview for Door/Window placement
   const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
@@ -292,6 +360,22 @@ export const Canvas2D: React.FC = () => {
 
     const raw = screenToWorld(e.clientX, e.clientY);
 
+    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
+    if (underlayCalibrating && e.button === 0) {
+      if (!calPts || calPts.end) {
+        setCalPts({ start: raw, end: null });
+      } else {
+        const measured = distance2D(calPts.start, raw);
+        if (measured < 0.05) {
+          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
+          return;
+        }
+        setCalPts({ start: calPts.start, end: raw });
+        setCalRealLengthInput(measured.toFixed(2));
+      }
+      return;
+    }
+
     if (activeTool === 'wall') {
       const { point } = computeSnappedWorld(raw, drawStart);
       if (!drawStart) {
@@ -356,6 +440,12 @@ export const Canvas2D: React.FC = () => {
       return;
     }
 
+    if (activeTool === 'structure') {
+      const { point } = computeSnappedWorld(raw, null);
+      addStructure(activeStructureType, point);
+      return;
+    }
+
     if (activeTool === 'pin') {
       const { point } = computeSnappedWorld(raw, null);
       addPin({ x: point.x, y: point.y, z: 1.5 }, 'note');
@@ -383,6 +473,43 @@ export const Canvas2D: React.FC = () => {
     }
 
     const raw = screenToWorld(e.clientX, e.clientY);
+
+    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
+    if (underlayCalibrating && e.button === 0) {
+      if (!calPts || calPts.end) {
+        setCalPts({ start: raw, end: null });
+      } else {
+        const measured = distance2D(calPts.start, raw);
+        if (measured < 0.05) {
+          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
+          return;
+        }
+        setCalPts({ start: calPts.start, end: raw });
+        setCalRealLengthInput(measured.toFixed(2));
+      }
+      return;
+    }
+
+    if (draggingUnderlay && floor.underlay) {
+      updateFloorUnderlay(
+        {
+          offsetX: roundToMm(raw.x - draggingUnderlay.offsetX),
+          offsetY: roundToMm(raw.y - draggingUnderlay.offsetY),
+        },
+        { skipHistory: true }
+      );
+      return;
+    }
+
+    if (draggingStructure) {
+      const nextX = raw.x - draggingStructure.offsetX;
+      const nextY = raw.y - draggingStructure.offsetY;
+      const snappedPos = gridSnap
+        ? { x: roundToMm(Math.round(nextX / 0.1) * 0.1), y: roundToMm(Math.round(nextY / 0.1) * 0.1) }
+        : { x: roundToMm(nextX), y: roundToMm(nextY) };
+      updateStructure(draggingStructure.id, { position: snappedPos }, { skipHistory: true });
+      return;
+    }
 
     if (draggingFurniture) {
       const nextX = raw.x - draggingFurniture.offsetX;
@@ -417,7 +544,8 @@ export const Canvas2D: React.FC = () => {
       activeTool === 'room' ||
       activeTool === 'measure' ||
       activeTool === 'pin' ||
-      activeTool === 'furniture'
+      activeTool === 'furniture' ||
+      activeTool === 'structure'
     ) {
       const anchor =
         activeTool === 'wall'
@@ -441,6 +569,8 @@ export const Canvas2D: React.FC = () => {
     panOriginRef.current = null;
     setDraggingHandle(null);
     setDraggingFurniture(null);
+    setDraggingStructure(null);
+    setDraggingUnderlay(null);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -451,6 +581,22 @@ export const Canvas2D: React.FC = () => {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
       const raw = screenToWorld(e.clientX, e.clientY);
+
+    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
+    if (underlayCalibrating && e.button === 0) {
+      if (!calPts || calPts.end) {
+        setCalPts({ start: raw, end: null });
+      } else {
+        const measured = distance2D(calPts.start, raw);
+        if (measured < 0.05) {
+          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
+          return;
+        }
+        setCalPts({ start: calPts.start, end: raw });
+        setCalRealLengthInput(measured.toFixed(2));
+      }
+      return;
+    }
       const { point } = computeSnappedWorld(raw, null);
       setCursorWorld(point);
       if (hasCustom || (activeFurniturePresetId === 'custom_model' && activeCustomModelId)) {
@@ -486,6 +632,22 @@ export const Canvas2D: React.FC = () => {
     setDragOverCustomModelId(null);
 
     const raw = screenToWorld(e.clientX, e.clientY);
+
+    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
+    if (underlayCalibrating && e.button === 0) {
+      if (!calPts || calPts.end) {
+        setCalPts({ start: raw, end: null });
+      } else {
+        const measured = distance2D(calPts.start, raw);
+        if (measured < 0.05) {
+          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
+          return;
+        }
+        setCalPts({ start: calPts.start, end: raw });
+        setCalRealLengthInput(measured.toFixed(2));
+      }
+      return;
+    }
     const { point } = computeSnappedWorld(raw, null);
 
     if (customId) {
@@ -602,6 +764,148 @@ export const Canvas2D: React.FC = () => {
               strokeWidth={1.5}
             />
           </>
+        )}
+      </g>
+    );
+  };
+
+  const renderStructure2D = (st: StructureElement, isGhost = false) => {
+    const center = worldToScreen(st.position);
+    const wPx = st.width * scale;
+    const dPx = st.depth * scale;
+    const deg = (st.rotation * 180) / Math.PI;
+    const isSelected = !isGhost && selection?.type === 'structure' && selection.id === st.id;
+    const isDemolish = st.phase === 'demolish';
+
+    const baseFill =
+      st.type === 'column'
+        ? sunlightMode
+          ? '#334155'
+          : '#64748B'
+        : st.type === 'beam'
+          ? '#F59E0B'
+          : '#0EA5E9';
+    const fill = isGhost ? '#38BDF8' : isDemolish ? '#F43F5E' : baseFill;
+    const stroke = isGhost
+      ? '#38BDF8'
+      : isSelected
+        ? '#2563EB'
+        : isDemolish
+          ? '#F43F5E'
+          : st.type === 'beam'
+            ? '#F59E0B'
+            : st.type === 'shaft'
+              ? '#0EA5E9'
+              : sunlightMode
+                ? '#0F172A'
+                : '#E2E8F0';
+
+    return (
+      <g
+        key={isGhost ? 'structure-ghost' : st.id}
+        transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
+        pointerEvents={isGhost ? 'none' : activeTool === 'select' ? 'auto' : 'none'}
+        onPointerDown={(e) => {
+          if (isGhost || activeTool !== 'select' || e.button !== 0) return;
+          e.stopPropagation();
+          setSelection({ type: 'structure', id: st.id });
+          pushHistorySnapshot();
+          const world = screenToWorld(e.clientX, e.clientY);
+          setDraggingStructure({
+            id: st.id,
+            offsetX: world.x - st.position.x,
+            offsetY: world.y - st.position.y,
+          });
+        }}
+        onClick={(e) => {
+          if (isGhost || activeTool !== 'select') return;
+          e.stopPropagation();
+          setSelection({ type: 'structure', id: st.id });
+          if (window.innerWidth < 1024) setMobileSheetOpen(true);
+        }}
+        className={!isGhost && activeTool === 'select' ? 'cursor-move' : ''}
+      >
+        {st.shape === 'round' ? (
+          <>
+            <ellipse
+              cx={0}
+              cy={0}
+              rx={wPx / 2}
+              ry={dPx / 2}
+              fill={fill}
+              fillOpacity={isGhost ? 0.35 : 0.85}
+              stroke={stroke}
+              strokeWidth={isSelected ? 2.5 : 1.8}
+              strokeDasharray={isGhost || isDemolish ? '5 3' : undefined}
+            />
+            <line x1={-wPx * 0.32} y1={-dPx * 0.32} x2={wPx * 0.32} y2={dPx * 0.32} stroke="#FFFFFF" strokeOpacity={0.55} strokeWidth={1.2} pointerEvents="none" />
+            <line x1={wPx * 0.32} y1={-dPx * 0.32} x2={-wPx * 0.32} y2={dPx * 0.32} stroke="#FFFFFF" strokeOpacity={0.55} strokeWidth={1.2} pointerEvents="none" />
+          </>
+        ) : (
+          <>
+            <rect
+              x={-wPx / 2}
+              y={-dPx / 2}
+              width={wPx}
+              height={dPx}
+              fill={fill}
+              fillOpacity={
+                isGhost
+                  ? 0.3
+                  : st.type === 'beam'
+                    ? 0.14
+                    : st.type === 'shaft'
+                      ? 0.24
+                      : 0.82
+              }
+              stroke={stroke}
+              strokeWidth={isSelected ? 2.5 : st.type === 'beam' ? 1.8 : 2}
+              strokeDasharray={
+                isGhost || isDemolish || st.type === 'beam' ? '6 4' : undefined
+              }
+            />
+            {st.type === 'shaft' && (
+              <g pointerEvents="none">
+                <line x1={-wPx / 2} y1={-dPx / 2} x2={wPx / 2} y2={dPx / 2} stroke={stroke} strokeWidth={1.5} />
+                <line x1={wPx / 2} y1={-dPx / 2} x2={-wPx / 2} y2={dPx / 2} stroke={stroke} strokeWidth={1.5} />
+              </g>
+            )}
+            {st.type === 'beam' && (
+              <line
+                x1={-wPx / 2}
+                y1={0}
+                x2={wPx / 2}
+                y2={0}
+                stroke={stroke}
+                strokeOpacity={0.65}
+                strokeWidth={1.2}
+                strokeDasharray="3 3"
+                pointerEvents="none"
+              />
+            )}
+            {st.type === 'column' && (
+              <g pointerEvents="none">
+                <line x1={-wPx / 2} y1={-dPx / 2} x2={wPx / 2} y2={dPx / 2} stroke="#FFFFFF" strokeOpacity={0.45} strokeWidth={1} />
+                <line x1={wPx / 2} y1={-dPx / 2} x2={-wPx / 2} y2={dPx / 2} stroke="#FFFFFF" strokeOpacity={0.45} strokeWidth={1} />
+              </g>
+            )}
+          </>
+        )}
+
+        {(wPx > 26 || dPx > 26) && (
+          <text
+            x={0}
+            y={3}
+            textAnchor="middle"
+            className="font-mono text-[9px] font-bold pointer-events-none"
+            fill={st.type === 'beam' ? '#F59E0B' : st.type === 'shaft' ? '#38BDF8' : '#FFFFFF'}
+          >
+            {st.type === 'beam'
+              ? `Dầm +${st.elevationOffset.toFixed(1)}m`
+              : st.type === 'shaft'
+                ? 'GEN'
+                : st.name.slice(0, 6)}
+          </text>
         )}
       </g>
     );
@@ -813,7 +1117,7 @@ export const Canvas2D: React.FC = () => {
       onDrop={handleDrop}
     >
       {/* Top-Left Status Badge */}
-      <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
+      <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
         <div className="px-2.5 py-1 rounded-lg bg-surface-panel/90 backdrop-blur-sm border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-brand-500" />
           2D • {floor.name.replace(/\s*\(.*?\)/, '')}
@@ -839,9 +1143,63 @@ export const Canvas2D: React.FC = () => {
                           ? 'Chạm vị trí bất kỳ để gắn Ghim hiện trường'
                           : activeTool === 'furniture'
                             ? 'Chạm sàn để đặt Nội thất • Nhấn Space để xoay 90°'
-                            : 'Chạm đối tượng để chỉnh • Kéo nội thất/đầu tường để di chuyển'}
+                            : activeTool === 'structure'
+                              ? 'Chạm mặt bằng để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
+                              : 'Chạm đối tượng để chỉnh • Kéo nội thất/kết cấu/đầu tường'}
           </span>
         </div>
+
+        {/* Inline Quick Picker for Structural Elements (Column / Beam / Shaft) */}
+        {activeTool === 'structure' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
+            {(
+              [
+                { id: 'column', label: 'Cột' },
+                { id: 'beam', label: 'Dầm' },
+                { id: 'shaft', label: 'Hộp gen' },
+              ] as Array<{ id: StructureType; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setActiveStructureType(opt.id, true)}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeStructureType === opt.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {activeStructureType === 'column' && (
+              <button
+                type="button"
+                onClick={() => setActiveStructureShape(activeStructureShape === 'rect' ? 'round' : 'rect')}
+                className="h-6 px-2 rounded-md bg-surface-elevated border border-surface-border text-[10px] font-mono font-semibold text-ink-primary cursor-pointer"
+                title="Đổi tiết diện cột Vuông / Tròn"
+              >
+                {activeStructureShape === 'round' ? '◯ Tròn' : '▢ Vuông'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {(activeTool === 'structure' || selection?.type === 'structure') && (
+          <button
+            type="button"
+            onClick={() =>
+              activeTool === 'structure'
+                ? rotateStructurePlacement()
+                : selection?.type === 'structure'
+                  ? rotateStructure(selection.id, Math.PI / 2)
+                  : undefined
+            }
+            className="pointer-events-auto px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCw className="w-3.5 h-3.5" /> Xoay 90° (Space)
+          </button>
+        )}
 
         {activeTool === 'wall' && drawStart && (
           <button
@@ -874,17 +1232,24 @@ export const Canvas2D: React.FC = () => {
       <svg
         ref={svgRef}
         className={`w-full h-full touch-none ${
-          isPanning
-            ? 'cursor-grabbing'
-            : activeTool === 'pan'
-              ? 'cursor-grab'
-              : activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure' || activeTool === 'pin' || activeTool === 'furniture'
-                ? 'cursor-crosshair'
-                : activeTool === 'door' || activeTool === 'window'
-                  ? openingPreview?.canFit
-                    ? 'cursor-pointer'
-                    : 'cursor-crosshair'
-                  : 'cursor-default'
+          underlayCalibrating
+            ? 'cursor-crosshair'
+            : isPanning
+              ? 'cursor-grabbing'
+              : activeTool === 'pan'
+                ? 'cursor-grab'
+                : activeTool === 'wall' ||
+                    activeTool === 'room' ||
+                    activeTool === 'measure' ||
+                    activeTool === 'pin' ||
+                    activeTool === 'furniture' ||
+                    activeTool === 'structure'
+                  ? 'cursor-crosshair'
+                  : activeTool === 'door' || activeTool === 'window'
+                    ? openingPreview?.canFit
+                      ? 'cursor-pointer'
+                      : 'cursor-crosshair'
+                    : 'cursor-default'
         }`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
@@ -902,6 +1267,55 @@ export const Canvas2D: React.FC = () => {
           height={viewSize.height}
           fill="transparent"
         />
+
+        {/* Blueprint Floorplan Image Underlay (behind grid & walls for easy tracing) */}
+        {floor.underlay && floor.underlay.visible && underlayImageUrl && (() => {
+          const ul = floor.underlay;
+          const center = worldToScreen({ x: ul.offsetX, y: ul.offsetY });
+          const wPx = ul.widthMeters * scale;
+          const hPx = ul.heightMeters * scale;
+          const deg = (ul.rotation * 180) / Math.PI;
+          const canDragUnderlay = !ul.locked && activeTool === 'select' && !underlayCalibrating;
+          return (
+            <g
+              transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
+              pointerEvents={canDragUnderlay ? 'auto' : 'none'}
+              className={canDragUnderlay ? 'cursor-move' : ''}
+              onPointerDown={(e) => {
+                if (!canDragUnderlay || e.button !== 0) return;
+                e.stopPropagation();
+                pushHistorySnapshot();
+                const world = screenToWorld(e.clientX, e.clientY);
+                setDraggingUnderlay({
+                  offsetX: world.x - ul.offsetX,
+                  offsetY: world.y - ul.offsetY,
+                });
+              }}
+            >
+              <image
+                href={underlayImageUrl}
+                x={-wPx / 2}
+                y={-hPx / 2}
+                width={wPx}
+                height={hPx}
+                opacity={ul.opacity}
+                preserveAspectRatio="none"
+              />
+              {!ul.locked && (
+                <rect
+                  x={-wPx / 2}
+                  y={-hPx / 2}
+                  width={wPx}
+                  height={hPx}
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth={1.5}
+                  strokeDasharray="6 4"
+                />
+              )}
+            </g>
+          );
+        })()}
 
         {/* Metric Grid */}
         <g pointerEvents="none">
@@ -1134,6 +1548,27 @@ export const Canvas2D: React.FC = () => {
         {/* Doors & Windows */}
         <g>{visibleOpenings.map(renderOpeningSymbol)}</g>
 
+        {/* Structural Elements (Columns, Beams, Technical Shafts) */}
+        <g>{visibleStructures.map((st) => renderStructure2D(st, false))}</g>
+
+        {/* Live Structure Placement Ghost Preview */}
+        {activeTool === 'structure' && cursorWorld && (() => {
+          const ghostSt: StructureElement = {
+            id: 'ghost-str',
+            type: activeStructureType,
+            shape: activeStructureType === 'column' ? activeStructureShape : 'rect',
+            name: activeStructureType === 'column' ? 'Cột' : activeStructureType === 'beam' ? 'Dầm' : 'GEN',
+            position: cursorWorld,
+            width: activeStructureType === 'beam' ? 3.0 : activeStructureType === 'shaft' ? 0.65 : 0.3,
+            depth: activeStructureType === 'beam' ? 0.22 : activeStructureType === 'shaft' ? 0.45 : 0.3,
+            height: activeStructureType === 'beam' ? 0.4 : floor.defaultCeilingHeight,
+            elevationOffset: activeStructureType === 'beam' ? Math.max(0.5, floor.defaultCeilingHeight - 0.4) : 0,
+            rotation: structurePlaceRotation,
+            phase: 'existing',
+          };
+          return renderStructure2D(ghostSt, true);
+        })()}
+
         {/* Furniture Elements (2D Plan Symbols, Draggable in Select Mode) */}
         <g>{visibleFurniture.map((item) => renderFurniture2D(item, false))}</g>
 
@@ -1254,6 +1689,14 @@ export const Canvas2D: React.FC = () => {
                   strokeWidth={2.2}
                 />
                 <circle r={2.5} fill="#FFFFFF" />
+                {(pin.photos?.length ?? 0) > 0 && (
+                  <g transform="translate(10, -10)" pointerEvents="none">
+                    <rect x={-9} y={-7} width={18} height={14} rx={7} fill="#10B981" stroke="#FFFFFF" strokeWidth={1.2} />
+                    <text x={0} y={3.5} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[8px] font-bold">
+                      {pin.photos!.length}
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
@@ -1385,7 +1828,76 @@ export const Canvas2D: React.FC = () => {
             </g>
           );
         })()}
+        {/* 2-Point Blueprint Underlay Scale Calibration Line */}
+        {underlayCalibrating && calPts && (() => {
+          const endPt = calPts.end ?? cursorWorld;
+          if (!endPt) return null;
+          const s1 = worldToScreen(calPts.start);
+          const s2 = worldToScreen(endPt);
+          const dist = distance2D(calPts.start, endPt);
+          const midX = (s1.x + s2.x) / 2;
+          const midY = (s1.y + s2.y) / 2;
+          return (
+            <g pointerEvents="none">
+              <line x1={s1.x} y1={s1.y} x2={s2.x} y2={s2.y} stroke="#06B6D4" strokeWidth={3} strokeDasharray="6 3" />
+              <circle cx={s1.x} cy={s1.y} r={6} fill="#06B6D4" stroke="#FFFFFF" strokeWidth={2} />
+              <circle cx={s2.x} cy={s2.y} r={6} fill="#06B6D4" stroke="#FFFFFF" strokeWidth={2} />
+              <g transform={`translate(${midX}, ${midY - 18})`}>
+                <rect x={-48} y={-12} width={96} height={24} rx={6} fill="#0891B2" />
+                <text x={0} y={4} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
+                  Đang đo: {dist.toFixed(2)} m
+                </text>
+              </g>
+            </g>
+          );
+        })()}
       </svg>
+
+      {/* Inline 2-Point Calibration Confirmation Card */}
+      {underlayCalibrating && calPts?.end && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 w-76 rounded-2xl border border-cyan-500/60 bg-surface-panel/95 backdrop-blur-md shadow-2xl p-3.5 space-y-2.5">
+          <div className="text-xs font-bold text-ink-primary">
+            Nhập kích thước thực tế của đoạn vừa đo
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              step={0.1}
+              min={0.1}
+              value={calRealLengthInput}
+              onChange={(e) => setCalRealLengthInput(e.target.value)}
+              className="flex-1 h-9 px-3 rounded-lg border border-surface-border bg-surface-elevated text-sm font-mono font-bold text-ink-primary focus:outline-none focus:border-cyan-500"
+            />
+            <span className="text-xs font-mono font-semibold text-ink-secondary">m</span>
+          </div>
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCalPts(null);
+                setUnderlayCalibrating(false);
+              }}
+              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-secondary cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const realM = parseFloat(calRealLengthInput);
+                const measuredM = distance2D(calPts.start, calPts.end!);
+                if (!Number.isNaN(realM) && realM > 0.05) {
+                  calibrateFloorUnderlayScale(measuredM, realM);
+                  setCalPts(null);
+                }
+              }}
+              className="h-8 px-3 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              Áp dụng tỷ lệ chuẩn
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Floating Drafting Controls HUD */}
       <div className="absolute bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-surface-panel/92 backdrop-blur-md border border-surface-border shadow-lg max-w-[96%] whitespace-nowrap">
@@ -1481,10 +1993,34 @@ export const Canvas2D: React.FC = () => {
         )}
       </div>
 
-      {/* Empty State Onboarding Guide with Quick Actions */}
-      {floor.walls.length === 0 && !drawStart && !roomStart && (
+      {/* Empty State Onboarding Guide with Quick Actions (auto-hides on any placed item, drawing, or tool action) */}
+      {!onboardingDismissed &&
+        floor.walls.length === 0 &&
+        (floor.furniture?.length ?? 0) === 0 &&
+        (floor.structures?.length ?? 0) === 0 &&
+        !floor.underlay &&
+        floor.pins.length === 0 &&
+        floor.rooms.length === 0 &&
+        !drawStart &&
+        !roomStart &&
+        !measurePts &&
+        !dragOverFurniturePreset &&
+        !dragOverCustomModelId &&
+        activeTool !== 'room' &&
+        activeTool !== 'structure' &&
+        activeTool !== 'furniture' &&
+        activeTool !== 'pin' &&
+        activeTool !== 'measure' && (
         <div className="absolute inset-x-0 top-12 bottom-20 flex items-center justify-center pointer-events-none p-4">
-          <div className="pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/92 backdrop-blur-md p-5 text-center shadow-2xl space-y-4">
+          <div className="relative pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/92 backdrop-blur-md p-5 text-center shadow-2xl space-y-4">
+            <button
+              type="button"
+              onClick={() => setOnboardingDismissed(true)}
+              title="Đóng hướng dẫn để bắt đầu vẽ ngay"
+              className="absolute top-3 right-3 p-1 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-surface-elevated cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
             <div>
               <Crosshair className="w-8 h-8 text-brand-500 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-ink-primary mb-1">Dự án mới sẵn sàng khảo sát</h3>
@@ -1496,7 +2032,10 @@ export const Canvas2D: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setActiveTool('room')}
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  setActiveTool('room');
+                }}
                 className="h-9 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
               >
                 <Square className="w-4 h-4" />
@@ -1504,7 +2043,10 @@ export const Canvas2D: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setScanModalOpen(true)}
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  setScanModalOpen(true);
+                }}
                 className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
               >
                 <ScanLine className="w-4 h-4" />
@@ -1515,7 +2057,10 @@ export const Canvas2D: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setProjectModalMode('open')}
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  setProjectModalMode('open');
+                }}
                 className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
@@ -1523,7 +2068,10 @@ export const Canvas2D: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setLaserPanelOpen(true)}
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  setLaserPanelOpen(true);
+                }}
                 className="h-8 px-2.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Bluetooth className="w-3.5 h-3.5" />

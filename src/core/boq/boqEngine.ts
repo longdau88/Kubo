@@ -38,6 +38,8 @@ export function calculateFloorsBOQ(
   let pinCount = 0;
   let furnitureCount = 0;
   let furnitureTotal = 0;
+  let structureCount = 0;
+  let structureVolume = 0;
 
   const paintAreaByMat = new Map<string, number>();
   const floorAreaByMat = new Map<string, number>();
@@ -100,6 +102,18 @@ export function calculateFloorsBOQ(
       if (phaseFilter === 'all' && item.phase === 'demolish') continue;
       furnitureCount += 1;
       furnitureTotal += Math.max(0, Math.round(item.unitPrice));
+    }
+
+    // Structural elements (columns, beams, shafts) filtered by active phase
+    for (const st of floor.structures ?? []) {
+      if (phaseFilter !== 'all' && st.phase !== phaseFilter) continue;
+      if (phaseFilter === 'all' && st.phase === 'demolish') continue;
+      structureCount += 1;
+      const area =
+        st.shape === 'round'
+          ? Math.PI * (st.width / 2) * (st.depth / 2)
+          : st.width * st.depth;
+      structureVolume += area * st.height;
     }
   }
 
@@ -267,6 +281,8 @@ export function calculateFloorsBOQ(
     furnitureCount,
     furnitureTotal,
     demolishWallArea: round2(demolishWallArea),
+    structureCount,
+    structureVolume: round2(structureVolume),
     lineItems,
     grandTotal,
   };

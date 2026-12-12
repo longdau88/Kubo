@@ -4,6 +4,7 @@ import {
   Copy,
   Eye,
   Filter,
+  ImagePlus,
   Layers,
   Plus,
   Trash2,
@@ -66,6 +67,8 @@ export const DesignBar: React.FC = () => {
     setPhaseFilter,
     defaultDrawPhase,
     setDefaultDrawPhase,
+    underlayPanelOpen,
+    setUnderlayPanelOpen,
   } = useKuboStore();
 
   const [floorMenuOpen, setFloorMenuOpen] = useState(false);
@@ -73,18 +76,23 @@ export const DesignBar: React.FC = () => {
   const activeFloor = getActiveFloor(project, activeFloorIndex);
   const floorWalls = activeFloor.walls;
   const floorFurniture = activeFloor.furniture ?? [];
+  const floorStructures = activeFloor.structures ?? [];
+  const hasUnderlay = Boolean(activeFloor.underlay);
 
   const counts: Record<PhaseFilter, number> = {
-    all: floorWalls.length + floorFurniture.length,
+    all: floorWalls.length + floorFurniture.length + floorStructures.length,
     existing:
       floorWalls.filter((w) => w.phase === 'existing').length +
-      floorFurniture.filter((f) => f.phase === 'existing').length,
+      floorFurniture.filter((f) => f.phase === 'existing').length +
+      floorStructures.filter((s) => s.phase === 'existing').length,
     demolish:
       floorWalls.filter((w) => w.phase === 'demolish').length +
-      floorFurniture.filter((f) => f.phase === 'demolish').length,
+      floorFurniture.filter((f) => f.phase === 'demolish').length +
+      floorStructures.filter((s) => s.phase === 'demolish').length,
     new:
       floorWalls.filter((w) => w.phase === 'new').length +
-      floorFurniture.filter((f) => f.phase === 'new').length,
+      floorFurniture.filter((f) => f.phase === 'new').length +
+      floorStructures.filter((s) => s.phase === 'new').length,
   };
 
   return (
@@ -265,6 +273,20 @@ export const DesignBar: React.FC = () => {
             )}
           </div>
         )}
+        {/* Blueprint Underlay Quick Trigger */}
+        <button
+          type="button"
+          onClick={() => setUnderlayPanelOpen(!underlayPanelOpen)}
+          title="Chèn ảnh mặt bằng làm nền đồ lại (Blueprint Underlay)"
+          className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            underlayPanelOpen || hasUnderlay
+              ? 'border-brand-500/60 bg-brand-600/15 text-brand-400'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">{hasUnderlay ? 'Ảnh nền ✓' : 'Ảnh nền'}</span>
+        </button>
       </div>
 
       {/* RIGHT: Renovation Phase Filter (Hiện trạng / Đập phá / Xây mới) + Draw Phase */}
