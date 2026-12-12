@@ -23,7 +23,15 @@ import {
 } from '../core/geometry/geometryEngine';
 import type { NormalizedScanResult } from '../core/scan/roomScanNormalizer';
 
-export type EditorTool = 'select' | 'wall' | 'door' | 'window' | 'pin';
+export type EditorTool =
+  | 'select'
+  | 'pan'
+  | 'wall'
+  | 'room'
+  | 'door'
+  | 'window'
+  | 'measure'
+  | 'pin';
 export type ViewMode = 'split' | '2d' | '3d';
 export type RightPanelTab = 'boq' | 'inspector';
 
@@ -112,6 +120,7 @@ interface KuboStoreState {
   sunlightMode: boolean;
   orthoSnap: boolean;
   gridSnap: boolean;
+  defaultWallThickness: number;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
   projectModalMode: 'new' | 'open' | null;
@@ -127,6 +136,7 @@ interface KuboStoreState {
   toggleSunlightMode: () => void;
   toggleOrthoSnap: () => void;
   toggleGridSnap: () => void;
+  setDefaultWallThickness: (thicknessM: number) => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
@@ -145,6 +155,7 @@ interface KuboStoreState {
   createBlankProject: (meta?: { name?: string; clientName?: string; address?: string; ceilingHeight?: number }) => void;
 
   addWall: (start: Point2D, end: Point2D, captureSource?: CaptureSource) => WallElement | null;
+  addRectangularRoom: (a: Point2D, b: Point2D) => boolean;
   addWallByLaser: (direction: 'N' | 'E' | 'S' | 'W', lengthMeters: number) => WallElement | null;
   updateWall: (id: string, patch: Partial<WallElement>) => void;
   setWallLengthExact: (id: string, lengthMeters: number) => void;
@@ -197,6 +208,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     sunlightMode: false,
     orthoSnap: true,
     gridSnap: true,
+    defaultWallThickness: 0.15,
     laserPanelOpen: false,
     scanModalOpen: false,
     projectModalMode: null,
@@ -216,6 +228,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     toggleSunlightMode: () => set((s) => ({ sunlightMode: !s.sunlightMode })),
     toggleOrthoSnap: () => set((s) => ({ orthoSnap: !s.orthoSnap })),
     toggleGridSnap: () => set((s) => ({ gridSnap: !s.gridSnap })),
+    setDefaultWallThickness: (thicknessM) => set({ defaultWallThickness: thicknessM }),
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
@@ -331,11 +344,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
       const hist = pushHistory();
       const floor = get().project.floors[0];
+      const thickness = get().defaultWallThickness;
       const newWall: WallElement = {
         id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         start: { x: roundToMm(start.x), y: roundToMm(start.y) },
         end: { x: roundToMm(end.x), y: roundToMm(end.y) },
-        thickness: 0.15,
+        thickness,
         height: floor.defaultCeilingHeight,
         phase: 'new',
         materialId: 'mat-paint-white',
@@ -355,6 +369,45 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         selection: { type: 'wall', id: newWall.id },
       });
       return newWall;
+    },
+
+    addRectangularRoom: (a, b) => {
+      const minX = roundToMm(Math.min(a.x, b.x));
+      const maxX = roundToMm(Math.max(a.x, b.x));
+      const minY = roundToMm(Math.min(a.y, b.y));
+      const maxY = roundToMm(Math.max(a.y, b.y));
+      if (maxX - minX < 0.4 || maxY - minY < 0.4) return false;
+
+      const hist = pushHistory();
+      const floor = get().project.floors[0];
+      const thickness = get().defaultWallThickness;
+      const h = floor.defaultCeilingHeight;
+      const ts = Date.now();
+
+      const rectWalls: WallElement[] = [
+        { id: `w-r-${ts}-1`, start: { x: minX, y: minY }, end: { x: maxX, y: minY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-2`, start: { x: maxX, y: minY }, end: { x: maxX, y: maxY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-3`, start: { x: maxX, y: maxY }, end: { x: minX, y: maxY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
+      ];
+
+      const next = updateActiveFloor(get().project, (fl) => {
+        const walls = [...fl.walls, ...rectWalls];
+        const rooms = detectClosedRooms(walls, fl.rooms);
+        return { ...fl, walls, rooms };
+      });
+
+      const newestRoom = next.floors[0].rooms[next.floors[0].rooms.length - 1];
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: newestRoom ? { type: 'room', id: newestRoom.id } : null,
+      });
+      triggerToast(
+        `Đã dựng phòng ${(maxX - minX).toFixed(2)}m × ${(maxY - minY).toFixed(2)}m`
+      );
+      return true;
     },
 
     addWallByLaser: (direction, lengthMeters) => {

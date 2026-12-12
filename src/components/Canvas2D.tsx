@@ -7,6 +7,7 @@ import {
   Magnet,
   Maximize2,
   ScanLine,
+  Square,
   ZoomIn,
   ZoomOut,
   Check,
@@ -41,14 +42,18 @@ export const Canvas2D: React.FC = () => {
   const {
     project,
     activeTool,
+    setActiveTool,
     selection,
     setSelection,
     orthoSnap,
     toggleOrthoSnap,
     gridSnap,
     toggleGridSnap,
+    defaultWallThickness,
+    setDefaultWallThickness,
     sunlightMode,
     addWall,
+    addRectangularRoom,
     updateWall,
     addOpening,
     addPin,
@@ -68,6 +73,8 @@ export const Canvas2D: React.FC = () => {
 
   // Interactive drafting states
   const [drawStart, setDrawStart] = useState<Point2D | null>(null);
+  const [roomStart, setRoomStart] = useState<Point2D | null>(null);
+  const [measurePts, setMeasurePts] = useState<{ start: Point2D; end: Point2D | null } | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D | null>(null);
   const [snapKind, setSnapKind] = useState<'endpoint' | 'wall' | 'grid'>('grid');
 
@@ -145,9 +152,11 @@ export const Canvas2D: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstWallId]);
 
-  // Cancel active wall chain on Escape or tool change
+  // Cancel active drafting chains on Escape or tool change
   useEffect(() => {
     setDrawStart(null);
+    setRoomStart(null);
+    setMeasurePts(null);
     setOpeningPreview(null);
   }, [activeTool]);
 
@@ -155,6 +164,8 @@ export const Canvas2D: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDrawStart(null);
+        setRoomStart(null);
+        setMeasurePts(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -231,17 +242,19 @@ export const Canvas2D: React.FC = () => {
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    // Middle mouse or Shift+click => pan
-    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+    // Dedicated Pan tool OR middle mouse OR Shift+click => pan canvas anywhere
+    if (activeTool === 'pan' || e.button === 1 || (e.button === 0 && e.shiftKey)) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsPanning(true);
       panOriginRef.current = { clientX: e.clientX, clientY: e.clientY, startPan: pan };
       return;
     }
 
-    // Right click cancels wall drawing chain
+    // Right click cancels active drawing chain
     if (e.button === 2) {
       setDrawStart(null);
+      setRoomStart(null);
+      setMeasurePts(null);
       return;
     }
 
@@ -254,9 +267,29 @@ export const Canvas2D: React.FC = () => {
       } else {
         const created = addWall(drawStart, point, 'manual');
         if (created) {
-          // Continue chain seamlessly from the endpoint!
           setDrawStart(created.end);
         }
+      }
+      return;
+    }
+
+    if (activeTool === 'room') {
+      const { point } = computeSnappedWorld(raw, null);
+      if (!roomStart) {
+        setRoomStart(point);
+      } else {
+        addRectangularRoom(roomStart, point);
+        setRoomStart(null);
+      }
+      return;
+    }
+
+    if (activeTool === 'measure') {
+      const { point } = computeSnappedWorld(raw, measurePts && !measurePts.end ? measurePts.start : null);
+      if (!measurePts || measurePts.end) {
+        setMeasurePts({ start: point, end: null });
+      } else {
+        setMeasurePts({ start: measurePts.start, end: point });
       }
       return;
     }
@@ -313,8 +346,14 @@ export const Canvas2D: React.FC = () => {
       return;
     }
 
-    if (activeTool === 'wall') {
-      const { point, kind } = computeSnappedWorld(raw, drawStart);
+    if (activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') {
+      const anchor =
+        activeTool === 'wall'
+          ? drawStart
+          : activeTool === 'measure' && measurePts && !measurePts.end
+            ? measurePts.start
+            : null;
+      const { point, kind } = computeSnappedWorld(raw, anchor);
       setCursorWorld(point);
       setSnapKind(kind);
     } else if (activeTool === 'door' || activeTool === 'window') {
@@ -452,13 +491,21 @@ export const Canvas2D: React.FC = () => {
               ? drawStart
                 ? 'Chạm điểm tiếp theo để nối tường (Esc để dừng)'
                 : 'Chạm điểm bắt đầu để vẽ tường'
-              : activeTool === 'door'
-                ? 'Chạm vào tường để đặt Cửa đi'
-                : activeTool === 'window'
-                  ? 'Chạm vào tường để đặt Cửa sổ'
-                  : activeTool === 'pin'
-                    ? 'Chạm vị trí bất kỳ để gắn Ghim hiện trường'
-                    : 'Chạm đối tượng để chỉnh • Kéo nền để di chuyển'}
+              : activeTool === 'room'
+                ? roomStart
+                  ? 'Chạm góc đối diện để tạo phòng 4 tường'
+                  : 'Chạm góc thứ nhất để vẽ phòng chữ nhật'
+                : activeTool === 'measure'
+                  ? 'Chạm 2 điểm bất kỳ để đo khoảng cách thực'
+                  : activeTool === 'pan'
+                    ? 'Kéo mặt bằng để di chuyển góc nhìn'
+                    : activeTool === 'door'
+                      ? 'Chạm vào tường để đặt Cửa đi'
+                      : activeTool === 'window'
+                        ? 'Chạm vào tường để đặt Cửa sổ'
+                        : activeTool === 'pin'
+                          ? 'Chạm vị trí bất kỳ để gắn Ghim hiện trường'
+                          : 'Chạm đối tượng để chỉnh • Kéo nền để di chuyển'}
           </span>
         </div>
 
@@ -479,9 +526,11 @@ export const Canvas2D: React.FC = () => {
         className={`w-full h-full touch-none ${
           isPanning
             ? 'cursor-grabbing'
-            : activeTool === 'wall' || activeTool === 'pin'
-              ? 'cursor-crosshair'
-              : 'cursor-default'
+            : activeTool === 'pan'
+              ? 'cursor-grab'
+              : activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure' || activeTool === 'pin'
+                ? 'cursor-crosshair'
+                : 'cursor-default'
         }`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
@@ -758,10 +807,10 @@ export const Canvas2D: React.FC = () => {
           })}
         </g>
 
-        {/* Live Wall Rubber-Band Preview */}
-        {activeTool === 'wall' && cursorWorld && (
+        {/* Live Wall / Room / Measure Rubber-Band Preview */}
+        {(activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') && cursorWorld && (
           <g pointerEvents="none">
-            {drawStart && (() => {
+            {activeTool === 'wall' && drawStart && (() => {
               const s1 = worldToScreen(drawStart);
               const s2 = worldToScreen(cursorWorld);
               const len = distance2D(drawStart, cursorWorld);
@@ -775,7 +824,7 @@ export const Canvas2D: React.FC = () => {
                     x2={s2.x}
                     y2={s2.y}
                     stroke="#3B82F6"
-                    strokeWidth={Math.max(6, 0.15 * scale)}
+                    strokeWidth={Math.max(6, defaultWallThickness * scale)}
                     strokeOpacity={0.55}
                     strokeDasharray="6 4"
                   />
@@ -788,6 +837,41 @@ export const Canvas2D: React.FC = () => {
                 </>
               );
             })()}
+
+            {activeTool === 'room' && roomStart && (() => {
+              const s1 = worldToScreen(roomStart);
+              const s2 = worldToScreen(cursorWorld);
+              const rx = Math.min(s1.x, s2.x);
+              const ry = Math.min(s1.y, s2.y);
+              const rw = Math.abs(s2.x - s1.x);
+              const rh = Math.abs(s2.y - s1.y);
+              const wM = Math.abs(cursorWorld.x - roomStart.x);
+              const hM = Math.abs(cursorWorld.y - roomStart.y);
+              return (
+                <>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rh}
+                    fill="rgba(37, 99, 235, 0.14)"
+                    stroke="#3B82F6"
+                    strokeWidth={Math.max(5, defaultWallThickness * scale)}
+                    strokeDasharray="6 4"
+                  />
+                  <g transform={`translate(${rx + rw / 2}, ${ry + rh / 2})`}>
+                    <rect x={-64} y={-18} width={128} height={36} rx={8} fill="#1E293B" stroke="#3B82F6" strokeWidth={1.5} />
+                    <text x={0} y={-2} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
+                      {formatDim(wM, project.displayUnit)} × {formatDim(hM, project.displayUnit)}
+                    </text>
+                    <text x={0} y={13} textAnchor="middle" fill="#34D399" className="font-mono text-[10px] font-semibold">
+                      {(wM * hM).toFixed(2)} m²
+                    </text>
+                  </g>
+                </>
+              );
+            })()}
+
             {/* Magnetic Snap Crosshair */}
             {(() => {
               const c = worldToScreen(cursorWorld);
@@ -802,31 +886,85 @@ export const Canvas2D: React.FC = () => {
             })()}
           </g>
         )}
+
+        {/* Active Distance Measurement Tape */}
+        {measurePts && (() => {
+          const endPt = measurePts.end ?? cursorWorld;
+          if (!endPt) return null;
+          const s1 = worldToScreen(measurePts.start);
+          const s2 = worldToScreen(endPt);
+          const dist = distance2D(measurePts.start, endPt);
+          const midX = (s1.x + s2.x) / 2;
+          const midY = (s1.y + s2.y) / 2;
+          return (
+            <g pointerEvents="none">
+              <line
+                x1={s1.x}
+                y1={s1.y}
+                x2={s2.x}
+                y2={s2.y}
+                stroke="#F59E0B"
+                strokeWidth={2.5}
+                strokeDasharray="6 4"
+              />
+              <circle cx={s1.x} cy={s1.y} r={5} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={1.5} />
+              <circle cx={s2.x} cy={s2.y} r={5} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={1.5} />
+              <g transform={`translate(${midX}, ${midY - 18})`}>
+                <rect x={-42} y={-12} width={84} height={24} rx={6} fill="#D97706" />
+                <text x={0} y={4} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
+                  {formatDim(dist, project.displayUnit)}
+                </text>
+              </g>
+            </g>
+          );
+        })()}
       </svg>
 
       {/* Bottom Floating Drafting Controls HUD */}
-      <div className="absolute bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2 py-1.5 rounded-2xl bg-surface-panel/92 backdrop-blur-md border border-surface-border shadow-lg">
+      <div className="absolute bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-surface-panel/92 backdrop-blur-md border border-surface-border shadow-lg max-w-[96%] whitespace-nowrap">
+        {(activeTool === 'wall' || activeTool === 'room') && (
+          <>
+            <div className="hidden xl:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
+              <span className="text-[10px] text-ink-muted px-0.5">Dày:</span>
+              {[0.11, 0.15, 0.22].map((th) => (
+                <button
+                  key={th}
+                  type="button"
+                  onClick={() => setDefaultWallThickness(th)}
+                  className={`h-7 px-1.5 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                    Math.abs(defaultWallThickness - th) < 0.01
+                      ? 'bg-brand-600 text-white'
+                      : 'text-ink-secondary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {Math.round(th * 1000)}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
         <button
           type="button"
           onClick={toggleOrthoSnap}
           title="Khóa góc vuông 90° / 45° (Ortho)"
-          className={`h-8 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`h-8 px-2 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             orthoSnap ? 'bg-brand-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
           }`}
         >
-          <Compass className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Góc 90°</span>
+          <Compass className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">90°</span>
         </button>
 
         <button
           type="button"
           onClick={toggleGridSnap}
           title="Bắt điểm đầu tường & lưới 10cm"
-          className={`h-8 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`h-8 px-2 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             gridSnap ? 'bg-emerald-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
           }`}
         >
-          <Magnet className="w-3.5 h-3.5" />
+          <Magnet className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden sm:inline">Bắt điểm</span>
         </button>
 
@@ -840,6 +978,9 @@ export const Canvas2D: React.FC = () => {
         >
           <ZoomOut className="w-4 h-4" />
         </button>
+        <span className="hidden sm:inline text-[11px] font-mono text-ink-muted w-10 text-center">
+          {Math.round((scale / 58) * 100)}%
+        </span>
         <button
           type="button"
           onClick={() => setScale((s) => Math.min(180, s * 1.18))}
@@ -857,11 +998,15 @@ export const Canvas2D: React.FC = () => {
           <Maximize2 className="w-4 h-4" />
         </button>
 
-        {drawStart && (
+        {(drawStart || roomStart || measurePts) && (
           <button
             type="button"
-            onClick={() => setDrawStart(null)}
-            title="Hủy đoạn tường đang vẽ"
+            onClick={() => {
+              setDrawStart(null);
+              setRoomStart(null);
+              setMeasurePts(null);
+            }}
+            title="Hủy thao tác hiện tại (Esc)"
             className="h-8 px-2 rounded-xl bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white flex items-center gap-1 text-xs font-semibold cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -870,18 +1015,26 @@ export const Canvas2D: React.FC = () => {
       </div>
 
       {/* Empty State Onboarding Guide with Quick Actions */}
-      {floor.walls.length === 0 && !drawStart && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-6">
+      {floor.walls.length === 0 && !drawStart && !roomStart && (
+        <div className="absolute inset-x-0 top-12 bottom-20 flex items-center justify-center pointer-events-none p-4">
           <div className="pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/92 backdrop-blur-md p-5 text-center shadow-2xl space-y-4">
             <div>
               <Crosshair className="w-8 h-8 text-brand-500 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-ink-primary mb-1">Dự án mới sẵn sàng khảo sát</h3>
               <p className="text-xs text-ink-muted leading-relaxed">
-                Chạm trực tiếp vào lưới xung quanh để bắt đầu vẽ tường 2D, hoặc chọn nhanh một công cụ bên dưới:
+                Chạm trực tiếp vào lưới xung quanh để vẽ tường 2D, hoặc chọn nhanh một thao tác khởi tạo bên dưới:
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTool('room')}
+                className="h-9 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+              >
+                <Square className="w-4 h-4" />
+                Vẽ phòng chữ nhật
+              </button>
               <button
                 type="button"
                 onClick={() => setScanModalOpen(true)}
@@ -890,24 +1043,26 @@ export const Canvas2D: React.FC = () => {
                 <ScanLine className="w-4 h-4" />
                 Quét Camera 3D
               </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setProjectModalMode('open')}
-                className="h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
               >
-                <FolderOpen className="w-4 h-4 text-amber-500" />
+                <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
                 Mở dự án đã lưu
               </button>
+              <button
+                type="button"
+                onClick={() => setLaserPanelOpen(true)}
+                className="h-8 px-2.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Bluetooth className="w-3.5 h-3.5" />
+                Nhập kích thước
+              </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setLaserPanelOpen(true)}
-              className="w-full h-8 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <Bluetooth className="w-3.5 h-3.5" />
-              Hoặc bắn kích thước bằng Thước Laser BLE
-            </button>
           </div>
         </div>
       )}

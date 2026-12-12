@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
+  Compass,
   FileJson,
   Layers,
+  Plus,
+  RotateCcw,
   ScanLine,
   Smartphone,
-  Sparkles,
   Upload,
   VideoOff,
   Wand2,
@@ -17,21 +20,61 @@ import {
   DEFAULT_NORMALIZE_OPTIONS,
   normalizeRoomScan,
   parseUploadedScanJson,
-  SAMPLE_RAW_SCANS,
   type NormalizeScanOptions,
   type RawRoomScanPayload,
+  type RawScannedWall,
 } from '../core/scan/roomScanNormalizer';
 import {
   detectScannerCapabilities,
   launchNativeRoomScan,
   type KuboScannerCapabilities,
 } from '../native/kuboScannerPlugin';
-import { polygonArea } from '../core/geometry/geometryEngine';
+import { polygonArea, roundToMm } from '../core/geometry/geometryEngine';
+import type { Point2D } from '../core/schema/kuboSchema';
 
 type ModalTab = 'camera' | 'import';
 
+interface CapturedSegmentDraft {
+  lengthM: number;
+  headingDeg: number; // 0 = North (-y), 90 = East (+x), 180 = South (+y), 270 = West (-x)
+}
+
+function buildPayloadFromCameraSegments(
+  segments: CapturedSegmentDraft[],
+  ceilingHeight: number
+): RawRoomScanPayload | null {
+  if (segments.length === 0) return null;
+  const walls: RawScannedWall[] = [];
+  let cursor: Point2D = { x: 0, y: 0 };
+
+  segments.forEach((seg, idx) => {
+    const rad = ((seg.headingDeg - 90) * Math.PI) / 180;
+    const end: Point2D = {
+      x: roundToMm(cursor.x + Math.cos(rad) * seg.lengthM),
+      y: roundToMm(cursor.y + Math.sin(rad) * seg.lengthM),
+    };
+    walls.push({
+      id: `cam-seg-${idx + 1}`,
+      start: { ...cursor },
+      end,
+      height: ceilingHeight,
+      thickness: 0.15,
+    });
+    cursor = end;
+  });
+
+  return {
+    source: 'web_camera_ar',
+    label: 'Mặt bằng đo bằng Camera',
+    capturedAt: new Date().toISOString(),
+    defaultCeilingHeight: ceilingHeight,
+    walls,
+    openings: [],
+  };
+}
+
 export const CameraScanModal: React.FC = () => {
-  const { scanModalOpen, setScanModalOpen, applyNormalizedScan } = useKuboStore();
+  const { scanModalOpen, setScanModalOpen, applyNormalizedScan, project } = useKuboStore();
 
   const [tab, setTab] = useState<ModalTab>('camera');
   const [caps, setCaps] = useState<KuboScannerCapabilities>({
@@ -46,19 +89,25 @@ export const CameraScanModal: React.FC = () => {
   const streamRef = useRef<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isNativeScanning, setIsNativeScanning] = useState(false);
 
-  // Scanning animation & active payload
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanProgress, setScanProgress] = useState(0);
-  const [selectedSampleId, setSelectedSampleId] = useState(SAMPLE_RAW_SCANS[0].id);
-  const [activePayload, setActivePayload] = useState<RawRoomScanPayload | null>(null);
+  // Real camera-assisted heading + measured distance capture (zero mock presets)
+  const [compassHeading, setCompassHeading] = useState<number>(0);
+  const [hasCompass, setHasCompass] = useState(false);
+  const [segmentLengthInput, setSegmentLengthInput] = useState('4.0');
+  const [manualAngleInput, setManualAngleInput] = useState('90');
+  const [capturedSegments, setCapturedSegments] = useState<CapturedSegmentDraft[]>([]);
+
+  // Uploaded real scan JSON payload (Apple RoomPlan CapturedRoom / ARCore / Kubo Raw Scan)
+  const [uploadedPayload, setUploadedPayload] = useState<RawRoomScanPayload | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // RoomScanNormalizer options
   const [opts, setOpts] = useState<NormalizeScanOptions>({
     ...DEFAULT_NORMALIZE_OPTIONS,
-    ceilingHeightOverride: 2.85,
+    ceilingHeightOverride: project.floors[0]?.defaultCeilingHeight ?? 2.8,
   });
 
   useEffect(() => {
@@ -66,7 +115,21 @@ export const CameraScanModal: React.FC = () => {
     detectScannerCapabilities().then(setCaps);
   }, [scanModalOpen]);
 
-  // Clean up camera stream when modal closes or switches away from camera tab
+  // Listen to real device compass (DeviceOrientation) on phones/tablets when camera tab is open
+  useEffect(() => {
+    if (!scanModalOpen || tab !== 'camera') return;
+    const onOrient = (e: DeviceOrientationEvent) => {
+      if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
+        const heading = Math.round((360 - e.alpha) % 360);
+        setCompassHeading(heading);
+        setHasCompass(true);
+      }
+    };
+    window.addEventListener('deviceorientation', onOrient);
+    return () => window.removeEventListener('deviceorientation', onOrient);
+  }, [scanModalOpen, tab]);
+
+  // Clean up live camera stream when closing modal or switching tabs
   useEffect(() => {
     if (!scanModalOpen || tab !== 'camera') {
       if (streamRef.current) {
@@ -80,7 +143,7 @@ export const CameraScanModal: React.FC = () => {
   const startLiveCamera = async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Trình duyệt không hỗ trợ WebRTC Camera. Bạn vẫn có thể chạy quét mô phỏng LiDAR bên dưới.');
+      setCameraError('Trình duyệt hiện tại không hỗ trợ API mở Camera (WebRTC).');
       return;
     }
     try {
@@ -95,52 +158,45 @@ export const CameraScanModal: React.FC = () => {
       }
       setCameraActive(true);
     } catch {
-      setCameraError('Chưa cấp quyền Camera hoặc thiết bị không có Webcam. Bạn vẫn có thể chạy quét mô phỏng 3D ngay.');
+      setCameraError(
+        'Không thể mở Camera (chưa cấp quyền, không có camera, hoặc đang chạy trên HTTP không bảo mật).'
+      );
     }
   };
 
-  const handleStartScan = async () => {
-    setUploadError(null);
-    // If running inside Native Capacitor iOS/Android app, invoke real LiDAR RoomPlan / ARCore!
-    if (caps.capability === 'ios_roomplan' || caps.capability === 'android_arcore') {
-      try {
-        setIsScanning(true);
-        const nativeResult = await launchNativeRoomScan({
-          defaultCeilingHeight: opts.ceilingHeightOverride ?? 2.8,
-          preferLidar: caps.hasLidar,
-        });
-        setActivePayload(nativeResult);
-        setOpts((prev) => ({ ...prev, ceilingHeightOverride: nativeResult.defaultCeilingHeight }));
-      } catch (err) {
-        setCameraError(err instanceof Error ? err.message : 'Không thể khởi chạy cảm biến AR Native.');
-      } finally {
-        setIsScanning(false);
-      }
-      return;
+  const handleNativeScan = async () => {
+    setCameraError(null);
+    try {
+      setIsNativeScanning(true);
+      const nativeResult = await launchNativeRoomScan({
+        defaultCeilingHeight: opts.ceilingHeightOverride ?? 2.8,
+        preferLidar: caps.hasLidar,
+      });
+      setUploadedPayload(nativeResult);
+      setUploadedFileName(
+        caps.capability === 'ios_roomplan' ? 'Apple RoomPlan (LiDAR)' : 'Google ARCore'
+      );
+      setOpts((prev) => ({ ...prev, ceilingHeightOverride: nativeResult.defaultCeilingHeight }));
+    } catch (err) {
+      setCameraError(
+        err instanceof Error ? err.message : 'Không thể khởi chạy cảm biến LiDAR / ARCore.'
+      );
+    } finally {
+      setIsNativeScanning(false);
     }
+  };
 
-    // Web / Desktop Interactive LiDAR Sweep Simulation (using realistic noisy raw scan payload)
-    const sample = SAMPLE_RAW_SCANS.find((s) => s.id === selectedSampleId) ?? SAMPLE_RAW_SCANS[0];
-    setIsScanning(true);
-    setScanProgress(0);
-
-    const startTime = performance.now();
-    const duration = 1800;
-    const tick = (now: number) => {
-      const pct = Math.min(100, Math.round(((now - startTime) / duration) * 100));
-      setScanProgress(pct);
-      if (pct < 100) {
-        requestAnimationFrame(tick);
-      } else {
-        setIsScanning(false);
-        setActivePayload(sample.payload);
-        setOpts((prev) => ({
-          ...prev,
-          ceilingHeightOverride: sample.payload.defaultCeilingHeight,
-        }));
-      }
-    };
-    requestAnimationFrame(tick);
+  const handleRecordCameraWall = () => {
+    const rawLen = parseFloat(segmentLengthInput);
+    if (Number.isNaN(rawLen) || rawLen < 0.2) return;
+    const lenM = project.displayUnit === 'mm' ? rawLen / 1000 : rawLen;
+    const heading = hasCompass ? compassHeading : (parseFloat(manualAngleInput) || 0) % 360;
+    const nextSegs = [...capturedSegments, { lengthM: roundToMm(lenM), headingDeg: heading }];
+    setCapturedSegments(nextSegs);
+    // Advance default manual heading by +90 deg clockwise for fast rectangular room capture
+    if (!hasCompass) {
+      setManualAngleInput(String((heading + 90) % 360));
+    }
   };
 
   const handleUploadJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -151,7 +207,8 @@ export const CameraScanModal: React.FC = () => {
       const parsed = parseUploadedScanJson(String(reader.result ?? ''));
       if (parsed.ok) {
         setUploadError(null);
-        setActivePayload(parsed.payload);
+        setUploadedPayload(parsed.payload);
+        setUploadedFileName(file.name);
         setOpts((prev) => ({
           ...prev,
           ceilingHeightOverride: parsed.payload.defaultCeilingHeight,
@@ -164,12 +221,21 @@ export const CameraScanModal: React.FC = () => {
     e.target.value = '';
   };
 
-  // Run RoomScanNormalizer reactively whenever payload or options change
-  const previewPayload = activePayload ?? (tab === 'import' ? SAMPLE_RAW_SCANS[0].payload : null);
+  const activePayload: RawRoomScanPayload | null = useMemo(() => {
+    if (tab === 'import') return uploadedPayload;
+    if (uploadedPayload && (caps.capability === 'ios_roomplan' || caps.capability === 'android_arcore')) {
+      return uploadedPayload;
+    }
+    return buildPayloadFromCameraSegments(
+      capturedSegments,
+      opts.ceilingHeightOverride ?? 2.8
+    );
+  }, [tab, uploadedPayload, caps.capability, capturedSegments, opts.ceilingHeightOverride]);
+
   const normalized = useMemo(() => {
-    if (!previewPayload) return null;
-    return normalizeRoomScan(previewPayload, opts);
-  }, [previewPayload, opts]);
+    if (!activePayload) return null;
+    return normalizeRoomScan(activePayload, opts);
+  }, [activePayload, opts]);
 
   const totalPreviewArea = useMemo(() => {
     if (!normalized) return 0;
@@ -178,9 +244,8 @@ export const CameraScanModal: React.FC = () => {
 
   if (!scanModalOpen) return null;
 
-  // Compute SVG viewBox for Before-vs-After normalizer preview
   const previewSvgBounds = (() => {
-    if (!normalized) return { minX: -5, minY: -5, width: 10, height: 10 };
+    if (!normalized) return { minX: -4, minY: -4, width: 8, height: 8 };
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -203,31 +268,35 @@ export const CameraScanModal: React.FC = () => {
 
   const handleApplyToStudio = () => {
     if (!normalized || normalized.walls.length === 0) return;
-    applyNormalizedScan(normalized, previewPayload?.label ?? 'Mặt bằng quét Camera 3D');
+    applyNormalizedScan(normalized, activePayload?.label);
+    setCapturedSegments([]);
   };
+
+  const isNativeCapable =
+    caps.capability === 'ios_roomplan' || caps.capability === 'android_arcore';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-6">
       <div className="w-full max-w-4xl max-h-[92vh] rounded-2xl border border-surface-border bg-surface-panel text-ink-primary shadow-2xl flex flex-col overflow-hidden">
-        {/* Modal Header */}
+        {/* Header */}
         <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
               <ScanLine className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-ink-primary flex items-center gap-2">
-                Quét Camera dựng nhanh 3D
+              <h2 className="text-base font-bold text-ink-primary flex items-center gap-2 flex-wrap">
+                Quét Camera dựng 3D
                 <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-brand-500/15 text-brand-500">
                   {caps.capability === 'ios_roomplan'
                     ? 'iOS LiDAR RoomPlan'
                     : caps.capability === 'android_arcore'
                       ? 'Android ARCore'
-                      : 'Capacitor Ready • Web Preview'}
+                      : 'Web Camera & Nhập file quét'}
                 </span>
               </h2>
               <p className="text-xs text-ink-muted truncate">
-                Quét nhanh ra khung 3D + tự nắn vuông 90° & khép góc (RoomScanNormalizer), sau đó chỉnh kích thước chi tiết.
+                Thu thập trực tiếp từ Camera / cảm biến thiết bị hoặc tải file quét LiDAR RoomPlan thật (`.json`).
               </p>
             </div>
           </div>
@@ -253,14 +322,11 @@ export const CameraScanModal: React.FC = () => {
             }`}
           >
             <Camera className="w-4 h-4" />
-            <span>Quét Camera trực tiếp</span>
+            <span>Camera thiết bị</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              setTab('import');
-              if (!activePayload) setActivePayload(SAMPLE_RAW_SCANS[0].payload);
-            }}
+            onClick={() => setTab('import')}
             className={`h-9 px-4 rounded-xl text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors ${
               tab === 'import'
                 ? 'bg-brand-600 text-white border-brand-600'
@@ -268,17 +334,17 @@ export const CameraScanModal: React.FC = () => {
             }`}
           >
             <FileJson className="w-4 h-4" />
-            <span>Nhập file RoomPlan / Dữ liệu quét thô</span>
+            <span>Nhập file quét RoomPlan / AR (.json)</span>
           </button>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Left Column (7 cols): Live Camera Viewfinder OR JSON Sample/Upload */}
+          {/* Left Column (7 cols): Live Camera OR Real JSON File Upload */}
           <div className="lg:col-span-7 space-y-4">
             {tab === 'camera' ? (
               <>
-                {/* AR Camera Viewfinder */}
+                {/* Live Camera Viewfinder */}
                 <div className="relative aspect-[16/10] w-full rounded-2xl overflow-hidden border border-surface-border bg-slate-950 flex items-center justify-center">
                   <video
                     ref={videoRef}
@@ -290,117 +356,162 @@ export const CameraScanModal: React.FC = () => {
                   {!cameraActive && (
                     <div className="text-center p-6 space-y-3 z-10">
                       <div className="w-12 h-12 rounded-2xl bg-slate-800/80 border border-slate-700 text-emerald-400 flex items-center justify-center mx-auto">
-                        {cameraError ? <VideoOff className="w-6 h-6 text-amber-400" /> : <Camera className="w-6 h-6" />}
+                        {cameraError ? (
+                          <VideoOff className="w-6 h-6 text-amber-400" />
+                        ) : (
+                          <Camera className="w-6 h-6" />
+                        )}
                       </div>
                       <div className="space-y-1 max-w-sm mx-auto">
                         <div className="text-sm font-semibold text-white">
-                          Khung ngắm Camera AR / LiDAR
+                          Khung ngắm Camera thực địa
                         </div>
                         <p className="text-xs text-slate-400 leading-relaxed">
                           {cameraError ??
-                            'Bật Camera để trải nghiệm khung ngắm thực tế hoặc bấm "Quét mặt bằng nhanh" bên dưới để kiểm thử luồng LiDAR → RoomScanNormalizer.'}
+                            'Bật Camera thiết bị để ngắm trực tiếp các bức tường công trình và ghi nhận chiều dài + góc hướng từng đoạn.'}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={startLiveCamera}
-                        className="h-9 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                        className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer shadow-sm"
                       >
-                        <Camera className="w-4 h-4 text-emerald-400" />
-                        Bật Camera thiết bị
+                        <Camera className="w-4 h-4" />
+                        Bật Camera thật
                       </button>
                     </div>
                   )}
 
-                  {/* Architectural AR Corner Brackets & Crosshair Overlay */}
+                  {/* Crosshair & Live Compass Overlay */}
                   <div className="absolute inset-4 pointer-events-none">
                     <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-emerald-400/80 rounded-tl-md" />
                     <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-emerald-400/80 rounded-tr-md" />
                     <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-emerald-400/80 rounded-bl-md" />
                     <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-emerald-400/80 rounded-br-md" />
-
-                    {/* Animated LiDAR Sweep Line */}
-                    {isScanning && (
-                      <div
-                        className="absolute inset-x-0 h-1 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_16px_#10b981] transition-all"
-                        style={{ top: `${scanProgress}%` }}
-                      />
-                    )}
+                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5">
+                      <div className="absolute top-1/2 inset-x-0 h-px bg-emerald-400/80" />
+                      <div className="absolute left-1/2 inset-y-0 w-px bg-emerald-400/80" />
+                    </div>
                   </div>
 
-                  {/* Scanning Progress Pill */}
-                  {isScanning && (
-                    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-slate-900/90 border border-emerald-500/50 text-white text-xs font-mono font-semibold flex items-center gap-2 shadow-lg">
-                      <Sparkles className="w-4 h-4 text-emerald-400 animate-spin" />
-                      Đang quét tường & ô cửa... {scanProgress}%
+                  {hasCompass && (
+                    <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-700 text-[11px] font-mono text-emerald-400 flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5" />
+                      La bàn: {compassHeading}°
                     </div>
                   )}
                 </div>
 
-                {/* Preset Room Selector for Web LiDAR Simulation */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-ink-secondary">
-                      Kịch bản phòng quét thử (Web Fallback):
-                    </label>
-                    <span className="text-[11px] text-ink-muted flex items-center gap-1">
-                      <Smartphone className="w-3.5 h-3.5" />
-                      Trên iOS/Android app sẽ gọi RoomPlan/ARCore thật
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {SAMPLE_RAW_SCANS.map((sample) => (
-                      <button
-                        key={sample.id}
-                        type="button"
-                        onClick={() => setSelectedSampleId(sample.id)}
-                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                          selectedSampleId === sample.id
-                            ? 'border-brand-500 bg-brand-500/10'
-                            : 'border-surface-border bg-surface-elevated hover:border-brand-500/50'
-                        }`}
-                      >
-                        <div className="text-xs font-semibold text-ink-primary line-clamp-1">
-                          {sample.title}
-                        </div>
-                        <div className="text-[10px] text-ink-muted line-clamp-2 mt-0.5">
-                          {sample.subtitle}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {/* Native LiDAR / ARCore Trigger OR Real Web Camera Wall-by-Wall Capture */}
+                {isNativeCapable ? (
+                  <button
+                    type="button"
+                    onClick={handleNativeScan}
+                    disabled={isNativeScanning}
+                    className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    {isNativeScanning
+                      ? 'Đang mở cảm biến AR Native...'
+                      : caps.capability === 'ios_roomplan'
+                        ? 'Mở Apple RoomPlan (Quét LiDAR thật)'
+                        : 'Mở Google ARCore (Chấm góc AR thật)'}
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-surface-border bg-surface-elevated/70 p-3.5 space-y-3">
+                    <div className="flex items-start gap-2 text-[11px] text-ink-secondary">
+                      <Smartphone className="w-4 h-4 text-brand-500 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Chế độ đo trực tiếp theo Camera (Web):</strong> Ngắm camera dọc theo từng bức tường thật, nhập chiều dài đo được và góc hướng (tự lấy la bàn điện thoại nếu có), bấm <strong>Ghi đoạn tường</strong>.
+                        <span className="text-ink-muted"> (Quét LiDAR tự động cần bản App iOS/Android Capacitor.)</span>
+                      </span>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={handleStartScan}
-                  disabled={isScanning}
-                  className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md cursor-pointer transition-colors"
-                >
-                  <ScanLine className="w-4 h-4" />
-                  {isScanning
-                    ? `Đang xử lý đám mây điểm... ${scanProgress}%`
-                    : caps.capability === 'ios_roomplan'
-                      ? 'Bắt đầu quét Apple RoomPlan (LiDAR)'
-                      : caps.capability === 'android_arcore'
-                        ? 'Bắt đầu quét Google ARCore'
-                        : 'Quét mặt bằng 3D nhanh (Chạy thử LiDAR + Normalizer)'}
-                </button>
+                    <div className="grid grid-cols-12 gap-2 items-end">
+                      <div className="col-span-5">
+                        <label className="block text-[10px] text-ink-muted mb-1">
+                          Chiều dài tường ({project.displayUnit})
+                        </label>
+                        <input
+                          type="number"
+                          step={project.displayUnit === 'mm' ? 100 : 0.1}
+                          min={0.2}
+                          value={segmentLengthInput}
+                          onChange={(e) => setSegmentLengthInput(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel font-mono text-xs font-semibold text-ink-primary"
+                        />
+                      </div>
+
+                      <div className="col-span-3">
+                        <label className="block text-[10px] text-ink-muted mb-1">
+                          Góc hướng (°)
+                        </label>
+                        <input
+                          type="number"
+                          step={15}
+                          value={hasCompass ? compassHeading : manualAngleInput}
+                          disabled={hasCompass}
+                          onChange={(e) => setManualAngleInput(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel font-mono text-xs font-semibold text-ink-primary disabled:opacity-70"
+                        />
+                      </div>
+
+                      <div className="col-span-4 flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleRecordCameraWall}
+                          className="flex-1 h-9 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Ghi tường
+                        </button>
+                        {capturedSegments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCapturedSegments([])}
+                            title="Xóa các đoạn vừa ghi"
+                            className="h-9 w-9 rounded-lg border border-surface-border bg-surface-panel hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {capturedSegments.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {capturedSegments.map((seg, i) => (
+                          <span
+                            key={i}
+                            className="text-[10px] font-mono px-2 py-1 rounded-md bg-surface-panel border border-surface-border text-ink-secondary"
+                          >
+                            #{i + 1}: {seg.lengthM}m @ {seg.headingDeg}°
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
-              /* Tab 2: Import Real Apple RoomPlan JSON or Sample Raw Scans */
+              /* Tab 2: Real File Upload ONLY (No built-in mock scenarios) */
               <div className="space-y-4">
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="rounded-2xl border-2 border-dashed border-surface-border hover:border-brand-500 bg-surface-elevated/50 p-6 text-center cursor-pointer transition-colors space-y-2"
+                  className="rounded-2xl border-2 border-dashed border-surface-border hover:border-brand-500 bg-surface-elevated/50 p-8 text-center cursor-pointer transition-colors space-y-2.5"
                 >
-                  <Upload className="w-7 h-7 text-brand-500 mx-auto" />
+                  <Upload className="w-8 h-8 text-brand-500 mx-auto" />
                   <div className="text-sm font-bold text-ink-primary">
-                    Tải file quét Apple RoomPlan (CapturedRoom .json) hoặc Kubo Raw Scan
+                    Chọn file quét thực tế (.json) từ thiết bị
                   </div>
-                  <p className="text-xs text-ink-muted max-w-md mx-auto">
-                    Hệ thống tự trích xuất ma trận 4×4 của tường, cửa đi, cửa sổ từ Apple RoomPlan hoặc danh sách tọa độ góc từ ARCore.
+                  <p className="text-xs text-ink-muted max-w-md mx-auto leading-relaxed">
+                    Hỗ trợ trực tiếp file JSON xuất từ <strong>Apple RoomPlan (CapturedRoom)</strong>, dữ liệu tọa độ góc từ <strong>ARCore</strong>, hoặc file <strong>Kubo Raw Scan</strong>.
                   </p>
+                  {uploadedFileName && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Đã nạp: {uploadedFileName}
+                    </div>
+                  )}
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -411,44 +522,11 @@ export const CameraScanModal: React.FC = () => {
                 </div>
 
                 {uploadError && (
-                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-500 font-medium">
-                    {uploadError}
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-500 font-medium flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{uploadError}</span>
                   </div>
                 )}
-
-                <div className="space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
-                    Hoặc chọn bộ dữ liệu quét thô có sẵn để kiểm thử Normalizer
-                  </div>
-                  <div className="space-y-2">
-                    {SAMPLE_RAW_SCANS.map((sample) => (
-                      <button
-                        key={sample.id}
-                        type="button"
-                        onClick={() => {
-                          setActivePayload(sample.payload);
-                          setOpts((prev) => ({
-                            ...prev,
-                            ceilingHeightOverride: sample.payload.defaultCeilingHeight,
-                          }));
-                        }}
-                        className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer ${
-                          previewPayload?.label === sample.payload.label
-                            ? 'border-brand-500 bg-brand-500/10'
-                            : 'border-surface-border bg-surface-elevated/60 hover:border-brand-500/50'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-xs font-bold text-ink-primary">{sample.title}</div>
-                          <div className="text-[11px] text-ink-muted mt-0.5">{sample.subtitle}</div>
-                        </div>
-                        <span className="text-[10px] font-mono px-2 py-1 rounded-md bg-surface-panel border border-surface-border text-ink-secondary shrink-0">
-                          {sample.payload.source}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
               </div>
             )}
           </div>
@@ -459,7 +537,7 @@ export const CameraScanModal: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
                   <Wand2 className="w-4 h-4 text-brand-500" />
-                  RoomScanNormalizer (Trước ↔ Sau)
+                  Chuẩn hóa dữ liệu quét (Normalizer)
                 </span>
                 {normalized && (
                   <span className="text-[11px] font-mono font-semibold text-emerald-500">
@@ -470,13 +548,12 @@ export const CameraScanModal: React.FC = () => {
 
               {/* Before vs After Mini SVG Plan */}
               <div className="aspect-[4/3] w-full rounded-xl bg-surface-canvas border border-surface-border overflow-hidden relative flex items-center justify-center">
-                {normalized ? (
+                {normalized && normalized.walls.length > 0 ? (
                   <>
                     <svg
                       viewBox={`${previewSvgBounds.minX} ${previewSvgBounds.minY} ${previewSvgBounds.width} ${previewSvgBounds.height}`}
                       className="w-full h-full"
                     >
-                      {/* Auto-detected clean rooms */}
                       {normalized.rooms.map((r) => (
                         <polygon
                           key={r.id}
@@ -486,7 +563,6 @@ export const CameraScanModal: React.FC = () => {
                         />
                       ))}
 
-                      {/* BEFORE: Raw noisy tilted walls (red dashed) */}
                       {normalized.rawCenteredWalls.map((w, i) => (
                         <line
                           key={`raw-${i}`}
@@ -501,7 +577,6 @@ export const CameraScanModal: React.FC = () => {
                         />
                       ))}
 
-                      {/* AFTER: Clean orthogonal Kubo walls (crisp blue solid) */}
                       {normalized.walls.map((w) => (
                         <line
                           key={w.id}
@@ -516,10 +591,9 @@ export const CameraScanModal: React.FC = () => {
                       ))}
                     </svg>
 
-                    {/* Legend */}
                     <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[10px] px-2 py-1 rounded-lg bg-surface-panel/90 border border-surface-border">
                       <span className="flex items-center gap-1 text-rose-500 font-medium">
-                        <span className="w-3 h-0.5 bg-rose-500 inline-block" /> Quét thô (lệch góc)
+                        <span className="w-3 h-0.5 bg-rose-500 inline-block" /> Dữ liệu thô
                       </span>
                       <span className="flex items-center gap-1 text-brand-500 font-semibold">
                         <span className="w-3 h-1 bg-brand-500 inline-block rounded-xs" /> Đã nắn 90° & khép kín
@@ -527,14 +601,17 @@ export const CameraScanModal: React.FC = () => {
                     </div>
                   </>
                 ) : (
-                  <div className="text-center p-4 text-xs text-ink-muted space-y-1">
+                  <div className="text-center p-4 text-xs text-ink-muted space-y-1.5">
                     <Layers className="w-6 h-6 mx-auto opacity-50" />
-                    <div>Bấm "Quét mặt bằng 3D nhanh" để xem kết quả tự động nắn vuông tường</div>
+                    <div>Chưa có dữ liệu quét</div>
+                    <div className="text-[11px] opacity-80">
+                      Ghi các đoạn tường bằng Camera hoặc tải file quét `.json` thực tế để xem bản xem trước.
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Normalizer Quick Toggles */}
+              {/* Normalizer Controls */}
               <div className="space-y-2 text-xs">
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
                   <span className="text-ink-secondary">Tự xoay thẳng trục lưới X/Y</span>
@@ -551,7 +628,9 @@ export const CameraScanModal: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={opts.orthogonalizeWalls}
-                    onChange={(e) => setOpts((p) => ({ ...p, orthogonalizeWalls: e.target.checked }))}
+                    onChange={(e) =>
+                      setOpts((p) => ({ ...p, orthogonalizeWalls: e.target.checked }))
+                    }
                     className="accent-brand-600 w-4 h-4"
                   />
                 </label>
@@ -594,8 +673,8 @@ export const CameraScanModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Normalization Telemetry Stats */}
-              {normalized && (
+              {/* Stats */}
+              {normalized && normalized.walls.length > 0 && (
                 <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-surface-border text-[11px]">
                   <div className="px-2 py-1.5 rounded-lg bg-surface-panel">
                     <span className="text-ink-muted">Tường / Cửa:</span>{' '}
@@ -625,7 +704,6 @@ export const CameraScanModal: React.FC = () => {
               )}
             </div>
 
-            {/* Apply CTA */}
             <button
               type="button"
               disabled={!normalized || normalized.walls.length === 0}

@@ -10,7 +10,7 @@ import { exportFloorToDXF } from '../export/dxfExporter';
 import {
   normalizeRoomScan,
   parseUploadedScanJson,
-  SAMPLE_RAW_SCANS,
+  type RawRoomScanPayload,
 } from '../scan/roomScanNormalizer';
 
 describe('Kubo BIM-lite Core Engines', () => {
@@ -72,20 +72,52 @@ describe('Kubo BIM-lite Core Engines', () => {
   });
 
   it('normalizes noisy tilted LiDAR L-shaped scan into watertight 90-deg walls, openings & closed room', () => {
-    const lRoomSample = SAMPLE_RAW_SCANS[0].payload;
-    const result = normalizeRoomScan(lRoomSample);
+    const lRoomFixture: RawRoomScanPayload = {
+      source: 'ios_roomplan',
+      capturedAt: new Date().toISOString(),
+      defaultCeilingHeight: 2.85,
+      walls: [
+        { start: { x: -3.28, y: -2.62 }, end: { x: 3.12, y: -2.14 }, height: 2.85, thickness: 0.18 },
+        { start: { x: 3.21, y: -2.02 }, end: { x: 2.94, y: 1.04 }, height: 2.85, thickness: 0.18 },
+        { start: { x: 2.83, y: 1.13 }, end: { x: 0.35, y: 0.94 }, height: 2.85, thickness: 0.15 },
+        { start: { x: 0.26, y: 1.04 }, end: { x: 0.1, y: 3.02 }, height: 2.85, thickness: 0.15 },
+        { start: { x: 0.01, y: 3.11 }, end: { x: -3.65, y: 2.82 }, height: 2.85, thickness: 0.18 },
+        { start: { x: -3.72, y: 2.71 }, end: { x: -3.35, y: -2.5 }, height: 2.85, thickness: 0.18 },
+      ],
+      openings: [
+        { type: 'window', center: { x: -0.2, y: -2.38 }, width: 2.2, height: 1.5, sillHeight: 0.85 },
+        { type: 'window', center: { x: 3.08, y: -0.5 }, width: 1.4, height: 1.4, sillHeight: 0.9 },
+        { type: 'door', center: { x: -1.8, y: 2.95 }, width: 0.95, height: 2.2, sillHeight: 0 },
+      ],
+    };
+    const result = normalizeRoomScan(lRoomFixture);
 
     expect(result.walls.length).toBe(6);
-    expect(result.openings.length).toBe(3); // 1 door + 2 windows re-projected onto rectified walls
-    expect(result.rooms.length).toBe(1); // watertight L-shaped room detected!
+    expect(result.openings.length).toBe(3);
+    expect(result.rooms.length).toBe(1);
     expect(result.stats.rectifiedWallCount).toBe(6);
     expect(result.stats.closedCornerClusters).toBe(6);
     expect(polygonArea(result.rooms[0].polygon)).toBeGreaterThan(25);
   });
 
   it('normalizes ARCore 4-corner polygon scan and parses native Apple CapturedRoom 4x4 transform JSON', () => {
-    const arCoreSample = SAMPLE_RAW_SCANS[2].payload;
-    const arRes = normalizeRoomScan(arCoreSample);
+    const arCoreFixture: RawRoomScanPayload = {
+      source: 'android_arcore',
+      capturedAt: new Date().toISOString(),
+      defaultCeilingHeight: 2.75,
+      walls: [],
+      polygonCorners: [
+        { x: -2.18, y: -1.94 },
+        { x: 2.24, y: -1.82 },
+        { x: 2.14, y: 1.96 },
+        { x: -2.28, y: 1.85 },
+      ],
+      openings: [
+        { type: 'door', center: { x: -1.2, y: 1.9 }, width: 0.85, height: 2.1, sillHeight: 0 },
+        { type: 'window', center: { x: 0.1, y: -1.88 }, width: 1.8, height: 1.5, sillHeight: 0.85 },
+      ],
+    };
+    const arRes = normalizeRoomScan(arCoreFixture);
     expect(arRes.walls.length).toBe(4);
     expect(arRes.rooms.length).toBe(1);
     expect(arRes.openings.length).toBe(2);

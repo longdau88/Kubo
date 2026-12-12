@@ -10,19 +10,22 @@ import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { useKuboStore } from './store/useKuboStore';
 
 export const App: React.FC = () => {
-  const { viewMode, sunlightMode, toastMessage, undo, redo, saveCurrentProject } = useKuboStore();
+  const { viewMode, sunlightMode, toastMessage, undo, redo, saveCurrentProject, setActiveTool } =
+    useKuboStore();
 
   useEffect(() => {
     document.documentElement.classList.toggle('sunlight-mode', sunlightMode);
   }, [sunlightMode]);
 
-  // Global keyboard shortcuts: Ctrl+S (Save), Ctrl+Z (Undo), Ctrl+Y (Redo)
+  // Global CAD keyboard shortcuts: Ctrl+S, Ctrl+Z, Ctrl+Y, and single-key tools (V/H/W/R/D/N/M/P)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveCurrentProject();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (e.shiftKey) {
           e.preventDefault();
           redo();
@@ -30,14 +33,38 @@ export const App: React.FC = () => {
           e.preventDefault();
           undo();
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         redo();
+        return;
+      }
+
+      // Ignore single-key shortcuts while typing in inputs/textareas/selects
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      const keyMap: Record<string, Parameters<typeof setActiveTool>[0]> = {
+        v: 'select',
+        h: 'pan',
+        w: 'wall',
+        r: 'room',
+        d: 'door',
+        n: 'window',
+        m: 'measure',
+        p: 'pin',
+      };
+      const tool = keyMap[e.key.toLowerCase()];
+      if (tool) {
+        setActiveTool(tool);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo, saveCurrentProject]);
+  }, [undo, redo, saveCurrentProject, setActiveTool]);
 
   return (
     <div
@@ -78,9 +105,9 @@ export const App: React.FC = () => {
       <CameraScanModal />
       <ProjectManagerModal />
 
-      {/* Toast Feedback */}
+      {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
       {toastMessage && (
-        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-2xl flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-2xl flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md whitespace-nowrap">
           <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
           <span>{toastMessage}</span>
         </div>
