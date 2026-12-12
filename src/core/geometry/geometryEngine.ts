@@ -1,7 +1,15 @@
-import type { OpeningElement, Point2D, RoomSpace, WallElement } from '../schema/kuboSchema';
+import type { DisplayUnit, OpeningElement, OpeningType, Point2D, Point3D, RoomSpace, WallElement } from '../schema/kuboSchema';
 
 export function distance2D(a: Point2D, b: Point2D): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+export function distance3D(a: Point3D, b: Point3D): number {
+  return Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+}
+
+export function formatDimension(meters: number, unit: DisplayUnit): string {
+  return unit === 'mm' ? `${Math.round(meters * 1000)} mm` : `${meters.toFixed(2)} m`;
 }
 
 export function wallLength(wall: Pick<WallElement, 'start' | 'end'>): number {
@@ -117,6 +125,94 @@ export function projectPointOntoWall(
     distance: distance2D(point, projected),
     t,
   };
+}
+
+export function computeSnappedPoint(
+  raw: Point2D,
+  walls: WallElement[],
+  options: {
+    anchor?: Point2D | null;
+    orthoSnap: boolean;
+    gridSnap: boolean;
+    gridSize?: number;
+    endpointTolerance?: number;
+  }
+): { point: Point2D; kind: 'endpoint' | 'wall' | 'grid' } {
+  const { anchor = null, orthoSnap, gridSnap, gridSize = 0.1, endpointTolerance = 0.28 } = options;
+  const base = anchor ? applyOrthoSnap(anchor, raw, orthoSnap) : raw;
+  if (!gridSnap) {
+    return { point: { x: roundToMm(base.x), y: roundToMm(base.y) }, kind: 'grid' };
+  }
+  const res = snapPoint(base, walls, gridSize, endpointTolerance);
+  if (anchor && res.snappedTo === 'grid') {
+    return { point: applyOrthoSnap(anchor, res.point, orthoSnap), kind: 'grid' };
+  }
+  return { point: res.point, kind: res.snappedTo };
+}
+
+export interface OpeningSnapPreview {
+  wall: WallElement;
+  offset: number;
+  clampedOffset: number;
+  projected: Point2D;
+  clampedPoint: Point2D;
+  dist: number;
+  canFit: boolean;
+  defaultWidth: number;
+}
+
+export function findNearestWallForOpening(
+  worldPt: Point2D,
+  walls: WallElement[],
+  type: OpeningType = 'door',
+  maxDist = 0.55,
+  preferredWallId?: string
+): OpeningSnapPreview | null {
+  const defaultWidth = type === 'door' ? 0.9 : 1.4;
+
+  const buildPreview = (wall: WallElement, proj: NonNullable<ReturnType<typeof projectPointOntoWall>>): OpeningSnapPreview => {
+    const len = wallLength(wall);
+    const canFit = len >= defaultWidth + 0.15;
+    const clampedOffset = canFit
+      ? roundToMm(Math.max(defaultWidth / 2 + 0.08, Math.min(len - defaultWidth / 2 - 0.08, proj.offsetFromStart)))
+      : roundToMm(len / 2);
+    const angle = wallAngle(wall);
+    const clampedPoint = {
+      x: roundToMm(wall.start.x + Math.cos(angle) * clampedOffset),
+      y: roundToMm(wall.start.y + Math.sin(angle) * clampedOffset),
+    };
+    return {
+      wall,
+      offset: proj.offsetFromStart,
+      clampedOffset,
+      projected: proj.projected,
+      clampedPoint,
+      dist: proj.distance,
+      canFit,
+      defaultWidth,
+    };
+  };
+
+  if (preferredWallId) {
+    const preferred = walls.find((w) => w.id === preferredWallId);
+    if (preferred) {
+      const proj = projectPointOntoWall(worldPt, preferred);
+      if (proj) {
+        return buildPreview(preferred, proj);
+      }
+    }
+  }
+
+  let best: OpeningSnapPreview | null = null;
+  for (const w of walls) {
+    const proj = projectPointOntoWall(worldPt, w);
+    if (proj && proj.distance < maxDist) {
+      if (!best || proj.distance < best.dist) {
+        best = buildPreview(w, proj);
+      }
+    }
+  }
+  return best;
 }
 
 export function polygonArea(points: Point2D[]): number {

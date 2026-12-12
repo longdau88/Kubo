@@ -17,9 +17,10 @@ import {
   Undo2,
 } from 'lucide-react';
 import { KuboLogo } from './KuboLogo';
-import { useKuboStore, type ViewMode } from '../store/useKuboStore';
-import { calculateFloorBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
+import { getActiveFloor, useKuboStore, type ViewMode } from '../store/useKuboStore';
+import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
 import { exportFloorToDXF } from '../core/export/dxfExporter';
+import { arrayBufferToDataUrl, loadModelBinary } from '../core/models/customModelStorage';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -34,6 +35,9 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 export const TopBar: React.FC = () => {
   const {
     project,
+    activeFloorIndex,
+    phaseFilter,
+    boqScope,
     savedProjects,
     isDirty,
     lastSavedAt,
@@ -55,7 +59,7 @@ export const TopBar: React.FC = () => {
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
-  const floor = project.floors[0];
+  const floor = getActiveFloor(project, activeFloorIndex);
   const slug =
     project.name
       .toLowerCase()
@@ -63,20 +67,35 @@ export const TopBar: React.FC = () => {
       .replace(/^-|-$/g, '') || 'kubo-project';
 
   const handleExportDXF = () => {
-    const dxf = exportFloorToDXF(project, floor);
-    triggerDownload(dxf, `${slug}.dxf`, 'application/dxf');
+    const dxf = exportFloorToDXF(project, floor, phaseFilter);
+    triggerDownload(dxf, `${slug}-tang-${activeFloorIndex + 1}.dxf`, 'application/dxf');
     setFileMenuOpen(false);
   };
 
   const handleExportCSV = () => {
-    const boq = calculateFloorBOQ(floor, project.materials);
+    const boq =
+      boqScope === 'all_floors' && project.floors.length > 1
+        ? calculateFloorsBOQ(project.floors, project.materials, phaseFilter)
+        : calculateFloorBOQ(floor, project.materials, phaseFilter);
     const csv = exportBOQToCSV(project, boq);
     triggerDownload(csv, `${slug}-du-toan.csv`, 'text/csv;charset=utf-8');
     setFileMenuOpen(false);
   };
 
-  const handleExportJSON = () => {
-    triggerDownload(JSON.stringify(project, null, 2), `${slug}.kubo.json`, 'application/json');
+  const handleExportJSON = async () => {
+    // Embed portable binary dataUrls for custom models <= 3MB so shared .kubo.json files carry 3D assets
+    const customModels = project.customModels
+      ? await Promise.all(
+          project.customModels.map(async (asset) => {
+            if (asset.dataUrl || asset.fileSizeBytes > 3 * 1024 * 1024) return asset;
+            const buf = await loadModelBinary(asset.id);
+            if (!buf) return asset;
+            return { ...asset, dataUrl: arrayBufferToDataUrl(buf) };
+          })
+        )
+      : undefined;
+    const exportPayload = customModels ? { ...project, customModels } : project;
+    triggerDownload(JSON.stringify(exportPayload, null, 2), `${slug}.kubo.json`, 'application/json');
     setFileMenuOpen(false);
   };
 

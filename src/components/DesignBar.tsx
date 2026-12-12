@@ -1,0 +1,322 @@
+import React, { useState } from 'react';
+import {
+  Building2,
+  Copy,
+  Eye,
+  Filter,
+  Layers,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
+import type { PhaseFilter, WallPhase } from '../core/schema/kuboSchema';
+
+const PHASE_FILTERS: Array<{
+  id: PhaseFilter;
+  label: string;
+  dotClass: string;
+  activeClass: string;
+}> = [
+  {
+    id: 'all',
+    label: 'Tất cả',
+    dotClass: 'bg-brand-500',
+    activeClass: 'bg-brand-600 text-white border-brand-500',
+  },
+  {
+    id: 'existing',
+    label: 'Hiện trạng',
+    dotClass: 'bg-slate-400',
+    activeClass: 'bg-slate-600 text-white border-slate-500',
+  },
+  {
+    id: 'demolish',
+    label: 'Đập phá',
+    dotClass: 'bg-rose-500',
+    activeClass: 'bg-rose-600 text-white border-rose-500',
+  },
+  {
+    id: 'new',
+    label: 'Xây mới',
+    dotClass: 'bg-emerald-500',
+    activeClass: 'bg-emerald-600 text-white border-emerald-500',
+  },
+];
+
+const DRAW_PHASE_OPTIONS: Array<{ id: WallPhase; label: string; badgeClass: string }> = [
+  { id: 'existing', label: 'Hiện trạng', badgeClass: 'text-slate-300' },
+  { id: 'demolish', label: 'Đập phá', badgeClass: 'text-rose-400' },
+  { id: 'new', label: 'Xây mới', badgeClass: 'text-emerald-400' },
+];
+
+export const DesignBar: React.FC = () => {
+  const {
+    project,
+    activeFloorIndex,
+    setActiveFloorIndex,
+    addFloor,
+    updateFloorMeta,
+    deleteFloor,
+    showAllFloors3D,
+    toggleShowAllFloors3D,
+    showBelowFloorGhost2D,
+    toggleShowBelowFloorGhost2D,
+    phaseFilter,
+    setPhaseFilter,
+    defaultDrawPhase,
+    setDefaultDrawPhase,
+  } = useKuboStore();
+
+  const [floorMenuOpen, setFloorMenuOpen] = useState(false);
+
+  const activeFloor = getActiveFloor(project, activeFloorIndex);
+  const floorWalls = activeFloor.walls;
+  const floorFurniture = activeFloor.furniture ?? [];
+
+  const counts: Record<PhaseFilter, number> = {
+    all: floorWalls.length + floorFurniture.length,
+    existing:
+      floorWalls.filter((w) => w.phase === 'existing').length +
+      floorFurniture.filter((f) => f.phase === 'existing').length,
+    demolish:
+      floorWalls.filter((w) => w.phase === 'demolish').length +
+      floorFurniture.filter((f) => f.phase === 'demolish').length,
+    new:
+      floorWalls.filter((w) => w.phase === 'new').length +
+      floorFurniture.filter((f) => f.phase === 'new').length,
+  };
+
+  return (
+    <div className="h-10 shrink-0 border-b border-surface-border bg-surface-panel/95 px-2.5 flex items-center justify-between gap-2 overflow-x-auto z-20 select-none">
+      {/* LEFT: Multi-Floor Switcher & Floor Manager */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted mr-0.5">
+          <Building2 className="w-3.5 h-3.5 text-brand-500" />
+          Tầng
+        </span>
+
+        <div className="flex items-center gap-1 bg-surface-elevated p-0.5 rounded-lg border border-surface-border">
+          {project.floors.map((fl, idx) => {
+            const active = idx === activeFloorIndex;
+            return (
+              <button
+                key={fl.id}
+                type="button"
+                onClick={() => setActiveFloorIndex(idx)}
+                title={`${fl.name} (Cos +${fl.elevation.toFixed(2)}m • Cao ${fl.defaultCeilingHeight.toFixed(2)}m)`}
+                className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-brand-600 text-white shadow-xs'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-panel/60'
+                }`}
+              >
+                <span>{fl.name.replace(/\s*\(.*?\)/, '')}</span>
+                <span className={`font-mono text-[9px] ${active ? 'text-brand-100' : 'text-ink-muted'}`}>
+                  +{fl.elevation.toFixed(1)}m
+                </span>
+              </button>
+            );
+          })}
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setFloorMenuOpen((v) => !v)}
+              title="Quản lý & Thêm tầng mới (Multi-Floor)"
+              className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                floorMenuOpen
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-emerald-500 hover:bg-emerald-500/15'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Thêm tầng</span>
+            </button>
+
+            {floorMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setFloorMenuOpen(false)} />
+                <div className="fixed left-3 md:left-[80px] top-[98px] w-72 rounded-xl border border-surface-border bg-surface-panel shadow-2xl p-3 z-50 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
+                      <Building2 className="w-4 h-4 text-brand-500" />
+                      Quản lý Nhiều tầng ({project.floors.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFloorMenuOpen(false)}
+                      className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Quick Add Floor Actions */}
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addFloor({ copyWallsFromActive: true });
+                        setFloorMenuOpen(false);
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span>Thêm tầng trên (Nhân bản khung tường)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addFloor({ copyWallsFromActive: false });
+                        setFloorMenuOpen(false);
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Thêm tầng trên trống mới</span>
+                    </button>
+                  </div>
+
+                  <div className="h-px bg-surface-border" />
+
+                  {/* Active Floor Settings */}
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+                      Cấu hình tầng đang chọn
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] text-ink-secondary">Tên tầng</label>
+                      <input
+                        type="text"
+                        value={activeFloor.name}
+                        onChange={(e) => updateFloorMeta(activeFloorIndex, { name: e.target.value })}
+                        className="w-full h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary focus:outline-none focus:border-brand-500"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] text-ink-secondary">Chiều cao trần (m)</label>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={1.8}
+                        max={8.0}
+                        value={activeFloor.defaultCeilingHeight}
+                        onChange={(e) =>
+                          updateFloorMeta(activeFloorIndex, {
+                            defaultCeilingHeight: Number(e.target.value) || 2.8,
+                          })
+                        }
+                        className="w-24 h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-right text-ink-primary focus:outline-none focus:border-brand-500"
+                      />
+                    </div>
+
+                    {project.floors.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteFloor(activeFloorIndex);
+                          setFloorMenuOpen(false);
+                        }}
+                        className="w-full h-8 px-2.5 rounded-lg bg-rose-500/12 text-rose-500 hover:bg-rose-500 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Xóa tầng đang chọn</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-Floor Display Toggles (when >= 2 floors) */}
+        {project.floors.length > 1 && (
+          <div className="hidden lg:flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleShowAllFloors3D}
+              title="Chế độ 3D: Hiển thị xếp chồng tất cả các tầng hoặc chỉ tầng đang chọn"
+              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                showAllFloors3D
+                  ? 'border-brand-500/50 bg-brand-500/15 text-brand-500'
+                  : 'border-surface-border bg-surface-elevated text-ink-secondary'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{showAllFloors3D ? '3D: Cả tòa' : '3D: 1 tầng'}</span>
+            </button>
+
+            {activeFloorIndex > 0 && (
+              <button
+                type="button"
+                onClick={toggleShowBelowFloorGhost2D}
+                title="Hiển thị nét mờ tường tầng dưới trên 2D để căn trục tường & cầu thang"
+                className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  showBelowFloorGhost2D
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-500'
+                    : 'border-surface-border bg-surface-elevated text-ink-secondary'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>2D: Mờ tầng dưới</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* RIGHT: Renovation Phase Filter (Hiện trạng / Đập phá / Xây mới) + Draw Phase */}
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1">
+          <span className="hidden xl:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted mr-0.5">
+            <Filter className="w-3 h-3 text-amber-500" />
+            Giai đoạn
+          </span>
+          <div className="flex items-center gap-0.5 bg-surface-elevated p-0.5 rounded-lg border border-surface-border">
+            {PHASE_FILTERS.map((pf) => {
+              const active = phaseFilter === pf.id;
+              return (
+                <button
+                  key={pf.id}
+                  type="button"
+                  onClick={() => setPhaseFilter(pf.id)}
+                  title={`Lọc hiển thị & BOQ theo giai đoạn: ${pf.label}`}
+                  className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1.5 border transition-all cursor-pointer whitespace-nowrap ${
+                    active
+                      ? pf.activeClass
+                      : 'border-transparent text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-white' : pf.dotClass}`} />
+                  <span>{pf.label}</span>
+                  <span className={`font-mono text-[9px] ${active ? 'opacity-90' : 'text-ink-muted'}`}>
+                    {counts[pf.id]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Active Draw Phase Indicator / Picker */}
+        <div className="hidden 2xl:flex items-center gap-1 pl-2 border-l border-surface-border">
+          <span className="text-[10px] text-ink-muted whitespace-nowrap">Vẽ mới:</span>
+          <select
+            value={defaultDrawPhase}
+            onChange={(e) => setDefaultDrawPhase(e.target.value as WallPhase)}
+            aria-label="Trạng thái mặc định khi vẽ mới"
+            className="h-7 px-2 rounded-lg border border-surface-border bg-surface-elevated text-[11px] font-semibold text-ink-primary focus:outline-none focus:border-brand-500 cursor-pointer"
+          >
+            {DRAW_PHASE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </div>
+  );
+};

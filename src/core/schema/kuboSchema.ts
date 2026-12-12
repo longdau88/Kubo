@@ -12,7 +12,71 @@ export interface Point3D {
 }
 
 export type WallPhase = 'existing' | 'demolish' | 'new';
+export type PhaseFilter = 'all' | WallPhase;
 export type CaptureSource = 'manual' | 'laser_ble' | 'lidar_ar';
+
+export type FurnitureCategory = 'living' | 'bedroom' | 'kitchen' | 'bathroom' | 'office';
+
+export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx';
+
+export interface CustomModelAsset {
+  id: string;
+  name: string;
+  fileName: string;
+  format: CustomModelFormat;
+  category: FurnitureCategory;
+  width: number;
+  depth: number;
+  height: number;
+  defaultColor: string;
+  defaultPrice: number;
+  fileSizeBytes: number;
+  sourceUnit: 'm' | 'cm' | 'mm';
+  /** Optional auto-rendered preview thumbnail (Data URL) */
+  thumbnailDataUrl?: string;
+  /** Optional embedded Data URL for portable .kubo.json export/import */
+  dataUrl?: string;
+  createdAt: string;
+}
+
+export type FurniturePresetId =
+  | 'sofa_3'
+  | 'sofa_l'
+  | 'coffee_table'
+  | 'tv_console'
+  | 'bed_queen'
+  | 'bed_single'
+  | 'wardrobe'
+  | 'nightstand'
+  | 'kitchen_counter'
+  | 'dining_table'
+  | 'fridge'
+  | 'toilet'
+  | 'vanity_sink'
+  | 'shower_cabin'
+  | 'work_desk'
+  | 'bookshelf'
+  | 'stair_straight'
+  | 'custom_model';
+
+export interface FurnitureElement {
+  id: string;
+  presetId: FurniturePresetId;
+  /** References CustomModelAsset.id when presetId === 'custom_model' */
+  customModelId?: string;
+  name: string;
+  category: FurnitureCategory;
+  position: Point2D; // center in floor coordinates (meters)
+  /** Vertical elevation offset above active floor slab (meters, default 0) */
+  elevationOffset?: number;
+  width: number;     // local X size (meters)
+  depth: number;     // local Y/Z size (meters)
+  height: number;    // vertical height (meters)
+  rotation: number;  // radians around vertical axis
+  color: string;
+  unitPrice: number; // VND per piece
+  phase: WallPhase;
+}
 
 export interface WallElement {
   id: string;
@@ -62,10 +126,12 @@ export interface SitePin {
 export type MaterialCategory =
   | 'wall_paint'
   | 'wall_masonry'
+  | 'wall_demolish'
   | 'floor_finish'
   | 'door'
   | 'window'
-  | 'skirting';
+  | 'skirting'
+  | 'furniture';
 
 export interface MaterialItem {
   id: string;
@@ -85,6 +151,7 @@ export interface FloorLevel {
   openings: OpeningElement[];
   rooms: RoomSpace[];
   pins: SitePin[];
+  furniture?: FurnitureElement[];
 }
 
 export interface KuboProject {
@@ -97,6 +164,8 @@ export interface KuboProject {
   currency: string;
   floors: FloorLevel[];
   materials: MaterialItem[];
+  /** Custom 3D models imported into this project's library */
+  customModels?: CustomModelAsset[];
   createdAt: string;
   updatedAt: string;
 }
@@ -126,6 +195,9 @@ export interface BOQSummary {
   windowCount: number;
   roomCount: number;
   pinCount: number;
+  furnitureCount: number;
+  furnitureTotal: number;
+  demolishWallArea: number;
   lineItems: BOQLineItem[];
   grandTotal: number;
 }
@@ -400,6 +472,78 @@ export function createSampleApartmentProject(): KuboProject {
             createdAt: now,
           },
         ],
+        furniture: [
+          {
+            id: 'furn-sofa-1',
+            presetId: 'sofa_3',
+            name: 'Sofa 3 chỗ',
+            category: 'living',
+            position: { x: -2.2, y: 0.8 },
+            width: 2.2,
+            depth: 0.9,
+            height: 0.82,
+            rotation: 0,
+            color: '#64748B',
+            unitPrice: 14500000,
+            phase: 'new',
+          },
+          {
+            id: 'furn-coffee-1',
+            presetId: 'coffee_table',
+            name: 'Bàn trà gỗ',
+            category: 'living',
+            position: { x: -2.2, y: -0.3 },
+            width: 1.2,
+            depth: 0.65,
+            height: 0.42,
+            rotation: 0,
+            color: '#A16207',
+            unitPrice: 4200000,
+            phase: 'new',
+          },
+          {
+            id: 'furn-kitchen-1',
+            presetId: 'kitchen_counter',
+            name: 'Hệ tủ bếp & Chậu rửa',
+            category: 'kitchen',
+            position: { x: -2.9, y: -2.55 },
+            width: 2.6,
+            depth: 0.65,
+            height: 0.88,
+            rotation: 0,
+            color: '#E2E8F0',
+            unitPrice: 28000000,
+            phase: 'new',
+          },
+          {
+            id: 'furn-bed-1',
+            presetId: 'bed_queen',
+            name: 'Giường đôi Queen',
+            category: 'bedroom',
+            position: { x: 2.8, y: -1.1 },
+            width: 1.8,
+            depth: 2.1,
+            height: 0.95,
+            rotation: Math.PI / 2,
+            color: '#92400E',
+            unitPrice: 12800000,
+            phase: 'new',
+          },
+          {
+            id: 'furn-toilet-1',
+            presetId: 'toilet',
+            name: 'Bồn cầu liền khối',
+            category: 'bathroom',
+            position: { x: 3.9, y: 1.9 },
+            width: 0.42,
+            depth: 0.68,
+            height: 0.78,
+            rotation: -Math.PI / 2,
+            color: '#F8FAFC',
+            unitPrice: 5400000,
+            phase: 'existing',
+          },
+        ],
       },
     ],
   };
@@ -428,6 +572,7 @@ export function createEmptyProject(): KuboProject {
         openings: [],
         rooms: [],
         pins: [],
+        furniture: [],
       },
     ],
   };

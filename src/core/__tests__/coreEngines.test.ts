@@ -1,12 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleApartmentProject } from '../schema/kuboSchema';
 import {
+  computeSnappedPoint,
   computeWallSolidBoxes,
   detectClosedRooms,
+  distance3D,
+  findNearestWallForOpening,
+  formatDimension,
   polygonArea,
 } from '../geometry/geometryEngine';
-import { calculateFloorBOQ, exportBOQToCSV } from '../boq/boqEngine';
+import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../boq/boqEngine';
 import { exportFloorToDXF } from '../export/dxfExporter';
+import { FURNITURE_CATALOG, getFurniturePreset } from '../furniture/furnitureCatalog';
+import {
+  detectModelFormat,
+  parseCustomModelBuffer,
+  registerParsedCustomModel,
+} from '../models/customModelLoader';
+import {
+  arrayBufferToDataUrl,
+  dataUrlToArrayBuffer,
+  loadModelBinary,
+  saveModelBinary,
+} from '../models/customModelStorage';
+import { useKuboStore } from '../../store/useKuboStore';
 import {
   normalizeRoomScan,
   parseUploadedScanJson,
@@ -144,5 +161,173 @@ describe('Kubo BIM-lite Core Engines', () => {
       expect(normalized.rooms.length).toBe(1);
       expect(polygonArea(normalized.rooms[0].polygon)).toBeCloseTo(16.0, 1);
     }
+  });
+
+  it('supports shared 2D/3D snapping, opening clamping, and 3D measurement formatting', () => {
+    const sample = createSampleApartmentProject();
+    const walls = sample.floors[0].walls;
+
+    // Endpoint snap near (-4.5, -3.0)
+    const snappedEnd = computeSnappedPoint({ x: -4.42, y: -2.93 }, walls, {
+      orthoSnap: true,
+      gridSnap: true,
+    });
+    expect(snappedEnd.kind).toBe('endpoint');
+    expect(snappedEnd.point).toEqual({ x: -4.5, y: -3 });
+
+    // Opening target snap & clamping on north wall (length 9m)
+    const doorTarget = findNearestWallForOpening({ x: -4.4, y: -2.9 }, walls, 'door', 0.55, 'w-north');
+    expect(doorTarget).not.toBeNull();
+    expect(doorTarget?.canFit).toBe(true);
+    expect(doorTarget?.clampedOffset).toBeCloseTo(0.53, 2); // 0.9/2 + 0.08
+
+    // Short wall cannot fit a 1.4m window
+    const shortWall = [{ ...walls[0], id: 'w-short', start: { x: 0, y: 0 }, end: { x: 1.0, y: 0 } }];
+    const winTarget = findNearestWallForOpening({ x: 0.5, y: 0.05 }, shortWall, 'window', 0.55);
+    expect(winTarget?.canFit).toBe(false);
+
+    // 3D distance & dimension formatting
+    expect(distance3D({ x: 0, y: 0, z: 0 }, { x: 3, y: 4, z: 0 })).toBeCloseTo(5, 5);
+    expect(formatDimension(2.85, 'm')).toBe('2.85 m');
+    expect(formatDimension(2.85, 'mm')).toBe('2850 mm');
+  });
+
+  it('supports Phase Filter in BOQ & DXF including demolition takeoff and KUBO_FURNITURE layer', () => {
+    const sample = createSampleApartmentProject();
+    const floor = sample.floors[0];
+    // Mark one partition wall as demolish
+    floor.walls = floor.walls.map((w) => (w.id === 'w-part-horiz' ? { ...w, phase: 'demolish' } : w));
+
+    const demolishBoq = calculateFloorBOQ(floor, sample.materials, 'demolish');
+    expect(demolishBoq.demolishWallArea).toBeCloseTo(3.7 * 2.8, 1);
+    expect(demolishBoq.lineItems.some((item) => item.category === 'wall_demolish')).toBe(true);
+    expect(demolishBoq.totalFloorArea).toBe(0);
+
+    const newOnlyBoq = calculateFloorBOQ(floor, sample.materials, 'new');
+    expect(newOnlyBoq.demolishWallArea).toBe(0);
+    expect(newOnlyBoq.furnitureCount).toBe(4); // 4 'new' furniture items in sample apartment
+
+    const dxfAll = exportFloorToDXF(sample, floor, 'all');
+    expect(dxfAll).toContain('KUBO_WALL_DEMOLISH');
+    expect(dxfAll).toContain('KUBO_FURNITURE');
+
+    const dxfDemolish = exportFloorToDXF(sample, floor, 'demolish');
+    expect(dxfDemolish).toContain('KUBO_WALL_DEMOLISH');
+    expect(dxfDemolish).not.toContain('KUBO_WALL_NEW');
+  });
+
+  it('supports Multi-Floor creation, elevation stacking, Furniture CRUD, and multi-floor BOQ', () => {
+    expect(FURNITURE_CATALOG.length).toBeGreaterThanOrEqual(15);
+    expect(getFurniturePreset('sofa_3').width).toBe(2.2);
+
+    const store = useKuboStore.getState();
+    store.loadSampleProject();
+    expect(useKuboStore.getState().project.floors.length).toBe(1);
+
+    // Add Floor 2 copying walls from Floor 1
+    useKuboStore.getState().addFloor({ copyWallsFromActive: true, ceilingHeight: 3.0 });
+    let state = useKuboStore.getState();
+    expect(state.project.floors.length).toBe(2);
+    expect(state.activeFloorIndex).toBe(1);
+    expect(state.project.floors[1].elevation).toBeCloseTo(2.8, 2);
+    expect(state.project.floors[1].walls.length).toBe(state.project.floors[0].walls.length);
+
+    // Place a furniture item on Floor 2 and rotate it
+    const placed = state.addFurniture('stair_straight', { x: 1.5, y: 0.5 });
+    state = useKuboStore.getState();
+    expect(state.project.floors[1].furniture?.length).toBe(1);
+    expect(placed.height).toBeCloseTo(3.0, 2); // matches Floor 2 ceiling height
+
+    state.rotateFurniture(placed.id, Math.PI / 2);
+    expect(useKuboStore.getState().project.floors[1].furniture?.[0].rotation).toBeCloseTo(Math.PI / 2, 4);
+
+    // Multi-floor BOQ combines both floors' areas
+    const multiBoq = calculateFloorsBOQ(useKuboStore.getState().project.floors, state.project.materials, 'all');
+    expect(multiBoq.totalFloorArea).toBeCloseTo(108.0, 1);
+    expect(multiBoq.furnitureCount).toBe(6); // 5 on Floor 1 + 1 on Floor 2
+
+    // Updating Floor 1 ceiling height automatically shifts Floor 2 elevation
+    useKuboStore.getState().updateFloorMeta(0, { defaultCeilingHeight: 3.2 });
+    expect(useKuboStore.getState().project.floors[1].elevation).toBeCloseTo(3.2, 2);
+
+    // Deleting Floor 2 returns cleanly to Floor 1
+    useKuboStore.getState().deleteFloor(1);
+    expect(useKuboStore.getState().project.floors.length).toBe(1);
+    expect(useKuboStore.getState().activeFloorIndex).toBe(0);
+  });
+
+  it('imports and normalizes custom 3D models (.OBJ in mm) into the project library and places instances', async () => {
+    expect(detectModelFormat('chandelier.GLB')).toBe('glb');
+    expect(detectModelFormat('chair.obj')).toBe('obj');
+    expect(detectModelFormat('cabinet.stl')).toBe('stl');
+    expect(detectModelFormat('table.fbx')).toBe('fbx');
+    expect(detectModelFormat('notes.pdf')).toBeNull();
+
+    // Minimal OBJ cube: 1200mm (X) x 750mm (Y height) x 600mm (Z depth) shifted off-origin
+    const objText = [
+      'v 100 50 200',
+      'v 1300 50 200',
+      'v 1300 800 200',
+      'v 100 800 200',
+      'v 100 50 800',
+      'v 1300 50 800',
+      'v 1300 800 800',
+      'v 100 800 800',
+      'f 1 2 3 4',
+      'f 5 6 7 8',
+      'f 1 2 6 5',
+      'f 3 4 8 7',
+    ].join('\n');
+    const encoded = new TextEncoder().encode(objText);
+    const buffer = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+
+    const parsed = await parseCustomModelBuffer(buffer, 'obj', 'auto', '#64748B');
+    expect(parsed.detectedUnit).toBe('mm');
+    expect(parsed.naturalSize.width).toBeCloseTo(1.2, 2);
+    expect(parsed.naturalSize.height).toBeCloseTo(0.75, 2);
+    expect(parsed.naturalSize.depth).toBeCloseTo(0.6, 2);
+
+    // Binary storage & base64 dataUrl round-trip
+    await saveModelBinary('model-test-1', buffer);
+    const loadedBuf = await loadModelBinary('model-test-1');
+    expect(loadedBuf?.byteLength).toBe(buffer.byteLength);
+    const dataUrl = arrayBufferToDataUrl(buffer);
+    const decoded = dataUrlToArrayBuffer(dataUrl);
+    expect(decoded?.byteLength).toBe(buffer.byteLength);
+
+    // Add to Project Library & place into space
+    registerParsedCustomModel('model-test-1', parsed);
+    useKuboStore.getState().createBlankProject();
+    useKuboStore.getState().addCustomModelToLibrary({
+      id: 'model-test-1',
+      name: 'Bàn đảo bếp Custom',
+      fileName: 'kitchen-island.obj',
+      format: 'obj',
+      category: 'kitchen',
+      width: parsed.naturalSize.width,
+      depth: parsed.naturalSize.depth,
+      height: parsed.naturalSize.height,
+      defaultColor: '#64748B',
+      defaultPrice: 12000000,
+      fileSizeBytes: buffer.byteLength,
+      sourceUnit: 'mm',
+      createdAt: new Date().toISOString(),
+    });
+
+    const placed = useKuboStore.getState().addCustomModelInstance('model-test-1', { x: 2.0, y: 1.5 });
+    expect(placed).not.toBeNull();
+    expect(placed?.presetId).toBe('custom_model');
+    expect(placed?.customModelId).toBe('model-test-1');
+
+    // Adjust elevation offset & position
+    useKuboStore.getState().updateFurniture(placed!.id, { elevationOffset: 0.9, rotation: Math.PI / 4 });
+    const updatedItem = useKuboStore.getState().project.floors[0].furniture?.[0];
+    expect(updatedItem?.elevationOffset).toBe(0.9);
+    expect(updatedItem?.rotation).toBeCloseTo(Math.PI / 4, 4);
+
+    // Removing from Project Library cleans up both asset & placed instances
+    useKuboStore.getState().removeCustomModelFromLibrary('model-test-1');
+    expect(useKuboStore.getState().project.customModels?.length).toBe(0);
+    expect(useKuboStore.getState().project.floors[0].furniture?.length).toBe(0);
   });
 });

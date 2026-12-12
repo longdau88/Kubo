@@ -1,4 +1,4 @@
-import type { FloorLevel, KuboProject } from '../schema/kuboSchema';
+import type { FloorLevel, KuboProject, PhaseFilter } from '../schema/kuboSchema';
 import { polygonArea, polygonCentroid, wallAngle, wallLength } from '../geometry/geometryEngine';
 
 function dxfLine(layer: string, x1: number, y1: number, x2: number, y2: number): string {
@@ -63,12 +63,19 @@ function dxfText(layer: string, x: number, y: number, height: number, text: stri
 /**
  * Generates an AutoCAD-compatible DXF (R12 ASCII) file in meters (or mm scaled).
  */
-export function exportFloorToDXF(project: KuboProject, floor: FloorLevel): string {
+export function exportFloorToDXF(
+  project: KuboProject,
+  floor: FloorLevel,
+  phaseFilter: PhaseFilter = 'all'
+): string {
   const scale = project.displayUnit === 'mm' ? 1000 : 1;
   const entities: string[] = [];
 
+  const visibleWalls = floor.walls.filter((w) => phaseFilter === 'all' || w.phase === phaseFilter);
+  const visibleWallIds = new Set(visibleWalls.map((w) => w.id));
+
   // 1. Walls as architectural double-lines + end caps
-  for (const wall of floor.walls) {
+  for (const wall of visibleWalls) {
     const angle = wallAngle(wall);
     const nx = -Math.sin(angle) * (wall.thickness / 2);
     const ny = Math.cos(angle) * (wall.thickness / 2);
@@ -83,7 +90,12 @@ export function exportFloorToDXF(project: KuboProject, floor: FloorLevel): strin
     const p4x = (wall.start.x - nx) * scale;
     const p4y = (wall.start.y - ny) * scale;
 
-    const layer = wall.phase === 'new' ? 'KUBO_WALL_NEW' : 'KUBO_WALL_EXISTING';
+    const layer =
+      wall.phase === 'new'
+        ? 'KUBO_WALL_NEW'
+        : wall.phase === 'demolish'
+          ? 'KUBO_WALL_DEMOLISH'
+          : 'KUBO_WALL_EXISTING';
     entities.push(dxfLine(layer, p1x, p1y, p2x, p2y));
     entities.push(dxfLine(layer, p4x, p4y, p3x, p3y));
     entities.push(dxfLine(layer, p1x, p1y, p4x, p4y));
@@ -99,6 +111,7 @@ export function exportFloorToDXF(project: KuboProject, floor: FloorLevel): strin
 
   // 2. Openings (doors & windows)
   for (const op of floor.openings) {
+    if (!visibleWallIds.has(op.wallId)) continue;
     const wall = floor.walls.find((w) => w.id === op.wallId);
     if (!wall) continue;
     const angle = wallAngle(wall);
@@ -145,6 +158,33 @@ export function exportFloorToDXF(project: KuboProject, floor: FloorLevel): strin
         0.14 * scale,
         `[${pin.category}] ${pin.title}`
       )
+    );
+  }
+
+  // 5. Furniture footprints
+  for (const item of floor.furniture ?? []) {
+    if (phaseFilter !== 'all' && item.phase !== phaseFilter) continue;
+    const cos = Math.cos(item.rotation);
+    const sin = Math.sin(item.rotation);
+    const hw = item.width / 2;
+    const hd = item.depth / 2;
+    const localCorners: Array<[number, number]> = [
+      [-hw, -hd],
+      [hw, -hd],
+      [hw, hd],
+      [-hw, hd],
+    ];
+    const pts = localCorners.map(([lx, ly]) => [
+      (item.position.x + lx * cos - ly * sin) * scale,
+      (item.position.y + lx * sin + ly * cos) * scale,
+    ]);
+    for (let i = 0; i < 4; i++) {
+      const [ax, ay] = pts[i];
+      const [bx, by] = pts[(i + 1) % 4];
+      entities.push(dxfLine('KUBO_FURNITURE', ax, ay, bx, by));
+    }
+    entities.push(
+      dxfText('KUBO_FURNITURE', item.position.x * scale, item.position.y * scale, 0.13 * scale, item.name)
     );
   }
 

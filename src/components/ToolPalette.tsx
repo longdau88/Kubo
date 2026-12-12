@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Armchair,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -41,6 +42,7 @@ const TOOL_GROUPS: Array<{ name: string; items: ToolDef[] }> = [
       { id: 'room', label: 'Vẽ phòng chữ nhật (4 tường)', short: 'Phòng', shortcut: 'R', icon: <Square className="w-4 h-4" /> },
       { id: 'door', label: 'Đặt Cửa đi lên tường', short: 'Cửa đi', shortcut: 'D', icon: <DoorOpen className="w-4 h-4" /> },
       { id: 'window', label: 'Đặt Cửa sổ lên tường', short: 'Cửa sổ', shortcut: 'N', icon: <Grid2x2 className="w-4 h-4" /> },
+      { id: 'furniture', label: 'Thư viện Nội thất 3D kéo-thả', short: 'Nội thất', shortcut: 'F', icon: <Armchair className="w-4 h-4" /> },
     ],
   },
   {
@@ -58,12 +60,24 @@ export const ToolPalette: React.FC = () => {
   const {
     activeTool,
     setActiveTool,
+    furniturePanelOpen,
+    setFurniturePanelOpen,
     laserPanelOpen,
     setLaserPanelOpen,
     setScanModalOpen,
     addWallByLaser,
     project,
   } = useKuboStore();
+
+  const handleSelectTool = (toolId: EditorTool) => {
+    if (toolId === 'furniture') {
+      const nextOpen = activeTool === 'furniture' ? !furniturePanelOpen : true;
+      setFurniturePanelOpen(nextOpen);
+      setActiveTool('furniture');
+      return;
+    }
+    setActiveTool(toolId);
+  };
 
   const [wallLengthInput, setWallLengthInput] = useState('4.0');
 
@@ -89,11 +103,13 @@ export const ToolPalette: React.FC = () => {
                     <button
                       key={tool.id}
                       type="button"
-                      onClick={() => setActiveTool(tool.id)}
+                      onClick={() => handleSelectTool(tool.id)}
                       title={`${tool.label} (${tool.shortcut})`}
                       className={`w-13 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                        active
-                          ? 'bg-brand-600 text-white shadow-sm ring-2 ring-brand-500/35'
+                        active || (tool.id === 'furniture' && furniturePanelOpen)
+                          ? tool.id === 'furniture'
+                            ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-500/35'
+                            : 'bg-brand-600 text-white shadow-sm ring-2 ring-brand-500/35'
                           : 'text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary'
                       }`}
                     >
@@ -143,10 +159,12 @@ export const ToolPalette: React.FC = () => {
             <button
               key={tool.id}
               type="button"
-              onClick={() => setActiveTool(tool.id)}
+              onClick={() => handleSelectTool(tool.id)}
               className={`min-w-[52px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
-                active
-                  ? 'bg-brand-600 text-white shadow-sm'
+                active || (tool.id === 'furniture' && furniturePanelOpen)
+                  ? tool.id === 'furniture'
+                    ? 'bg-violet-600 text-white shadow-sm'
+                    : 'bg-brand-600 text-white shadow-sm'
                   : 'text-ink-secondary active:bg-surface-elevated'
               }`}
             >

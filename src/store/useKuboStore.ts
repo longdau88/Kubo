@@ -3,17 +3,22 @@ import {
   createEmptyProject,
   createSampleApartmentProject,
   type CaptureSource,
+  type CustomModelAsset,
   type DisplayUnit,
   type FloorLevel,
+  type FurnitureElement,
+  type FurniturePresetId,
   type KuboProject,
   type OpeningElement,
   type OpeningType,
+  type PhaseFilter,
   type PinCategory,
   type Point2D,
   type Point3D,
   type RoomSpace,
   type SitePin,
   type WallElement,
+  type WallPhase,
 } from '../core/schema/kuboSchema';
 import {
   detectClosedRooms,
@@ -21,6 +26,12 @@ import {
   wallAngle,
   wallLength,
 } from '../core/geometry/geometryEngine';
+import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
+import {
+  ensureCustomModelLoaded,
+  evictCachedCustomModel,
+} from '../core/models/customModelLoader';
+import { deleteModelBinary } from '../core/models/customModelStorage';
 import type { NormalizedScanResult } from '../core/scan/roomScanNormalizer';
 
 export type EditorTool =
@@ -31,15 +42,18 @@ export type EditorTool =
   | 'door'
   | 'window'
   | 'measure'
-  | 'pin';
+  | 'pin'
+  | 'furniture';
 export type ViewMode = 'split' | '2d' | '3d';
 export type RightPanelTab = 'boq' | 'inspector';
+export type BoqScope = 'active_floor' | 'all_floors';
 
 export type SelectionTarget =
   | { type: 'wall'; id: string }
   | { type: 'opening'; id: string }
   | { type: 'room'; id: string }
   | { type: 'pin'; id: string }
+  | { type: 'furniture'; id: string }
   | null;
 
 export interface SavedProjectEntry {
@@ -55,6 +69,45 @@ export interface SavedProjectEntry {
 }
 
 const SAVED_PROJECTS_KEY = 'kubo_saved_projects_v1';
+
+export function getActiveFloor(project: KuboProject, activeFloorIndex: number): FloorLevel {
+  const safeIdx = Math.max(0, Math.min(project.floors.length - 1, activeFloorIndex));
+  const floor = project.floors[safeIdx] ?? project.floors[0];
+  return {
+    ...floor,
+    furniture: floor.furniture ?? [],
+  };
+}
+
+function recalculateElevations(floors: FloorLevel[]): FloorLevel[] {
+  let elev = 0;
+  return floors.map((f, idx) => {
+    const nextElevation = idx === 0 ? 0 : roundToMm(elev);
+    elev = nextElevation + f.defaultCeilingHeight;
+    return {
+      ...f,
+      elevation: nextElevation,
+      furniture: f.furniture ?? [],
+    };
+  });
+}
+
+function normalizeLoadedProject(project: KuboProject): KuboProject {
+  const customModels = Array.isArray(project.customModels) ? project.customModels : [];
+  for (const asset of customModels) {
+    void ensureCustomModelLoaded(asset);
+  }
+  return {
+    ...project,
+    customModels,
+    floors: recalculateElevations(
+      project.floors.map((f) => ({
+        ...f,
+        furniture: Array.isArray(f.furniture) ? f.furniture : [],
+      }))
+    ),
+  };
+}
 
 function loadSavedProjects(): SavedProjectEntry[] {
   try {
@@ -76,18 +129,18 @@ function persistSavedProjects(entries: SavedProjectEntry[]): void {
 }
 
 function computeTotalFloorArea(project: KuboProject): number {
-  const floor = project.floors[0];
-  if (!floor) return 0;
   let total = 0;
-  for (const r of floor.rooms) {
-    if (r.polygon.length < 3) continue;
-    let sum = 0;
-    for (let i = 0; i < r.polygon.length; i++) {
-      const p1 = r.polygon[i];
-      const p2 = r.polygon[(i + 1) % r.polygon.length];
-      sum += p1.x * p2.y - p2.x * p1.y;
+  for (const floor of project.floors) {
+    for (const r of floor.rooms) {
+      if (r.polygon.length < 3) continue;
+      let sum = 0;
+      for (let i = 0; i < r.polygon.length; i++) {
+        const p1 = r.polygon[i];
+        const p2 = r.polygon[(i + 1) % r.polygon.length];
+        sum += p1.x * p2.y - p2.x * p1.y;
+      }
+      total += Math.abs(sum) / 2;
     }
-    total += Math.abs(sum) / 2;
   }
   return Math.round(total * 100) / 100;
 }
@@ -96,11 +149,15 @@ function cloneProject(project: KuboProject): KuboProject {
   return JSON.parse(JSON.stringify(project)) as KuboProject;
 }
 
-function updateActiveFloor(
+function updateFloorAt(
   project: KuboProject,
+  floorIndex: number,
   updater: (floor: FloorLevel) => FloorLevel
 ): KuboProject {
-  const floors = project.floors.map((f, idx) => (idx === 0 ? updater(f) : f));
+  const safeIdx = Math.max(0, Math.min(project.floors.length - 1, floorIndex));
+  const floors = project.floors.map((f, idx) =>
+    idx === safeIdx ? updater({ ...f, furniture: f.furniture ?? [] }) : f
+  );
   return {
     ...project,
     floors,
@@ -110,6 +167,18 @@ function updateActiveFloor(
 
 interface KuboStoreState {
   project: KuboProject;
+  activeFloorIndex: number;
+  showAllFloors3D: boolean;
+  showBelowFloorGhost2D: boolean;
+  boqScope: BoqScope;
+  phaseFilter: PhaseFilter;
+  defaultDrawPhase: WallPhase;
+  furniturePanelOpen: boolean;
+  importModelModalOpen: boolean;
+  activeFurniturePresetId: FurniturePresetId;
+  activeCustomModelId: string | null;
+  furniturePlaceRotation: number;
+
   savedProjects: SavedProjectEntry[];
   isDirty: boolean;
   toastMessage: string | null;
@@ -128,6 +197,9 @@ interface KuboStoreState {
   past: KuboProject[];
   future: KuboProject[];
   lastSavedAt: string | null;
+  cameraFitNonce: number;
+
+  pushHistorySnapshot: () => void;
 
   setActiveTool: (tool: EditorTool) => void;
   setViewMode: (mode: ViewMode) => void;
@@ -144,6 +216,34 @@ interface KuboStoreState {
   showToast: (msg: string) => void;
   clearToast: () => void;
 
+  // Multi-Floor actions
+  setActiveFloorIndex: (index: number) => void;
+  addFloor: (options?: { name?: string; copyWallsFromActive?: boolean; ceilingHeight?: number }) => void;
+  updateFloorMeta: (index: number, patch: Partial<Pick<FloorLevel, 'name' | 'defaultCeilingHeight'>>) => void;
+  deleteFloor: (index: number) => void;
+  toggleShowAllFloors3D: () => void;
+  toggleShowBelowFloorGhost2D: () => void;
+  setBoqScope: (scope: BoqScope) => void;
+
+  // Phase Filter & Draw Phase actions
+  setPhaseFilter: (filter: PhaseFilter) => void;
+  setDefaultDrawPhase: (phase: WallPhase) => void;
+
+  // Furniture Library & Custom 3D Models CRUD actions
+  setFurniturePanelOpen: (open: boolean) => void;
+  setImportModelModalOpen: (open: boolean) => void;
+  setActiveFurniturePreset: (presetId: FurniturePresetId, activateTool?: boolean) => void;
+  setActiveCustomModel: (modelId: string, activateTool?: boolean) => void;
+  rotateFurniturePlacement: () => void;
+  addCustomModelToLibrary: (asset: CustomModelAsset) => void;
+  removeCustomModelFromLibrary: (modelId: string) => void;
+  addCustomModelInstance: (modelId: string, position: Point2D, rotation?: number) => FurnitureElement | null;
+  addFurniture: (presetId: FurniturePresetId, position: Point2D, rotation?: number) => FurnitureElement;
+  updateFurniture: (id: string, patch: Partial<FurnitureElement>, options?: { skipHistory?: boolean }) => void;
+  rotateFurniture: (id: string, deltaRad?: number) => void;
+  duplicateFurniture: (id: string) => FurnitureElement | null;
+  deleteFurniture: (id: string) => void;
+
   applyNormalizedScan: (result: NormalizedScanResult, scanLabel?: string) => void;
 
   setDisplayUnit: (unit: DisplayUnit) => void;
@@ -157,7 +257,7 @@ interface KuboStoreState {
   addWall: (start: Point2D, end: Point2D, captureSource?: CaptureSource) => WallElement | null;
   addRectangularRoom: (a: Point2D, b: Point2D) => boolean;
   addWallByLaser: (direction: 'N' | 'E' | 'S' | 'W', lengthMeters: number) => WallElement | null;
-  updateWall: (id: string, patch: Partial<WallElement>) => void;
+  updateWall: (id: string, patch: Partial<WallElement>, options?: { skipHistory?: boolean }) => void;
   setWallLengthExact: (id: string, lengthMeters: number) => void;
   deleteWall: (id: string) => void;
 
@@ -196,8 +296,28 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     toastTimer = setTimeout(() => set({ toastMessage: null }), 3000);
   };
 
+  const resolvePhaseForNewElement = (): { phase: WallPhase; nextFilter: PhaseFilter } => {
+    const { phaseFilter, defaultDrawPhase } = get();
+    if (phaseFilter !== 'all' && phaseFilter !== defaultDrawPhase) {
+      return { phase: phaseFilter, nextFilter: phaseFilter };
+    }
+    return { phase: defaultDrawPhase, nextFilter: phaseFilter };
+  };
+
   return {
     project: initial,
+    activeFloorIndex: 0,
+    showAllFloors3D: true,
+    showBelowFloorGhost2D: true,
+    boqScope: 'active_floor',
+    phaseFilter: 'all',
+    defaultDrawPhase: 'new',
+    furniturePanelOpen: false,
+    importModelModalOpen: false,
+    activeFurniturePresetId: 'sofa_3',
+    activeCustomModelId: null,
+    furniturePlaceRotation: 0,
+
     savedProjects: initialSaved,
     isDirty: false,
     toastMessage: null,
@@ -216,6 +336,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     past: [],
     future: [],
     lastSavedAt: null,
+    cameraFitNonce: 0,
+
+    pushHistorySnapshot: () => {
+      const hist = pushHistory();
+      set(hist);
+    },
 
     setActiveTool: (tool) => set({ activeTool: tool }),
     setViewMode: (mode) => set({ viewMode: mode }),
@@ -236,17 +362,339 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     showToast: triggerToast,
     clearToast: () => set({ toastMessage: null }),
 
+    // --- MULTI-FLOOR ACTIONS ---
+    setActiveFloorIndex: (index) => {
+      const maxIdx = get().project.floors.length - 1;
+      const safeIdx = Math.max(0, Math.min(maxIdx, index));
+      set({ activeFloorIndex: safeIdx, selection: null });
+    },
+
+    addFloor: (options) => {
+      const hist = pushHistory();
+      const { project, activeFloorIndex } = get();
+      const sourceFloor = getActiveFloor(project, activeFloorIndex);
+      const nextFloorNum = project.floors.length + 1;
+      const ceilingHeight = options?.ceilingHeight ?? sourceFloor.defaultCeilingHeight ?? 2.8;
+      const ts = Date.now();
+
+      let copiedWalls: WallElement[] = [];
+      let copiedRooms: RoomSpace[] = [];
+      if (options?.copyWallsFromActive) {
+        copiedWalls = sourceFloor.walls.map((w, idx) => ({
+          ...w,
+          id: `w-f${nextFloorNum}-${ts}-${idx}`,
+          start: { ...w.start },
+          end: { ...w.end },
+          height: ceilingHeight,
+        }));
+        copiedRooms = detectClosedRooms(copiedWalls, []);
+      }
+
+      const newFloor: FloorLevel = {
+        id: `floor-${ts}-${nextFloorNum}`,
+        name: options?.name?.trim() || `Tầng ${nextFloorNum}`,
+        elevation: 0,
+        defaultCeilingHeight: ceilingHeight,
+        walls: copiedWalls,
+        openings: [],
+        rooms: copiedRooms,
+        pins: [],
+        furniture: [],
+      };
+
+      const nextFloors = recalculateElevations([...project.floors, newFloor]);
+      const nextProject: KuboProject = {
+        ...project,
+        floors: nextFloors,
+        updatedAt: new Date().toISOString(),
+      };
+      const newIdx = nextFloors.length - 1;
+      set({
+        ...hist,
+        project: nextProject,
+        activeFloorIndex: newIdx,
+        isDirty: true,
+        selection: null,
+      });
+      triggerToast(
+        options?.copyWallsFromActive
+          ? `Đã thêm ${newFloor.name} (Cos +${nextFloors[newIdx].elevation.toFixed(2)}m) kèm khung tường`
+          : `Đã thêm ${newFloor.name} (Cos +${nextFloors[newIdx].elevation.toFixed(2)}m)`
+      );
+    },
+
+    updateFloorMeta: (index, patch) => {
+      const { project } = get();
+      if (index < 0 || index >= project.floors.length) return;
+      const hist = pushHistory();
+      const updatedFloors = project.floors.map((f, idx) => {
+        if (idx !== index) return f;
+        const nextCeiling =
+          patch.defaultCeilingHeight !== undefined
+            ? Math.max(1.8, Math.min(8.0, patch.defaultCeilingHeight))
+            : f.defaultCeilingHeight;
+        return {
+          ...f,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          defaultCeilingHeight: nextCeiling,
+        };
+      });
+      const nextProject: KuboProject = {
+        ...project,
+        floors: recalculateElevations(updatedFloors),
+        updatedAt: new Date().toISOString(),
+      };
+      set({ ...hist, project: nextProject, isDirty: true });
+    },
+
+    deleteFloor: (index) => {
+      const { project, activeFloorIndex } = get();
+      if (project.floors.length <= 1) {
+        triggerToast('Công trình cần có ít nhất 1 tầng');
+        return;
+      }
+      if (index < 0 || index >= project.floors.length) return;
+      const removedName = project.floors[index].name;
+      const hist = pushHistory();
+      const remaining = recalculateElevations(project.floors.filter((_, i) => i !== index));
+      const nextIdx = Math.max(0, Math.min(remaining.length - 1, activeFloorIndex >= index ? activeFloorIndex - 1 : activeFloorIndex));
+      set({
+        ...hist,
+        project: {
+          ...project,
+          floors: remaining,
+          updatedAt: new Date().toISOString(),
+        },
+        activeFloorIndex: nextIdx,
+        selection: null,
+        isDirty: true,
+      });
+      triggerToast(`Đã xóa ${removedName}`);
+    },
+
+    toggleShowAllFloors3D: () => set((s) => ({ showAllFloors3D: !s.showAllFloors3D })),
+    toggleShowBelowFloorGhost2D: () => set((s) => ({ showBelowFloorGhost2D: !s.showBelowFloorGhost2D })),
+    setBoqScope: (scope) => set({ boqScope: scope }),
+
+    // --- PHASE FILTER ACTIONS ---
+    setPhaseFilter: (filter) =>
+      set((s) => ({
+        phaseFilter: filter,
+        // Sync defaultDrawPhase when picking a specific phase so newly drawn elements match
+        defaultDrawPhase: filter === 'all' ? s.defaultDrawPhase : filter,
+      })),
+    setDefaultDrawPhase: (phase) => set({ defaultDrawPhase: phase }),
+
+    // --- FURNITURE LIBRARY & CUSTOM 3D MODELS CRUD ACTIONS ---
+    setFurniturePanelOpen: (open) => set({ furniturePanelOpen: open }),
+    setImportModelModalOpen: (open) => set({ importModelModalOpen: open }),
+    setActiveFurniturePreset: (presetId, activateTool = true) =>
+      set((s) => ({
+        activeFurniturePresetId: presetId,
+        activeCustomModelId: presetId === 'custom_model' ? s.activeCustomModelId : null,
+        activeTool: activateTool ? 'furniture' : s.activeTool,
+      })),
+    setActiveCustomModel: (modelId, activateTool = true) =>
+      set((s) => ({
+        activeFurniturePresetId: 'custom_model',
+        activeCustomModelId: modelId,
+        activeTool: activateTool ? 'furniture' : s.activeTool,
+      })),
+    rotateFurniturePlacement: () =>
+      set((s) => ({
+        furniturePlaceRotation: (s.furniturePlaceRotation + Math.PI / 2) % (Math.PI * 2),
+      })),
+
+    addCustomModelToLibrary: (asset) => {
+      const hist = pushHistory();
+      const curr = get().project;
+      const existing = curr.customModels ?? [];
+      const next: KuboProject = {
+        ...curr,
+        customModels: [asset, ...existing.filter((m) => m.id !== asset.id)],
+        updatedAt: new Date().toISOString(),
+      };
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        furniturePanelOpen: true,
+        activeFurniturePresetId: 'custom_model',
+        activeCustomModelId: asset.id,
+      });
+      triggerToast(`Đã thêm "${asset.name}" vào Thư viện dự án`);
+    },
+
+    removeCustomModelFromLibrary: (modelId) => {
+      const curr = get().project;
+      const target = (curr.customModels ?? []).find((m) => m.id === modelId);
+      if (!target) return;
+      const hist = pushHistory();
+      const next: KuboProject = {
+        ...curr,
+        customModels: (curr.customModels ?? []).filter((m) => m.id !== modelId),
+        floors: curr.floors.map((fl) => ({
+          ...fl,
+          furniture: (fl.furniture ?? []).filter((f) => f.customModelId !== modelId),
+        })),
+        updatedAt: new Date().toISOString(),
+      };
+      evictCachedCustomModel(modelId);
+      void deleteModelBinary(modelId);
+      set((s) => ({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: s.selection?.type === 'furniture' ? null : s.selection,
+        activeCustomModelId: s.activeCustomModelId === modelId ? null : s.activeCustomModelId,
+      }));
+      triggerToast(`Đã xóa "${target.name}" khỏi Thư viện dự án`);
+    },
+
+    addCustomModelInstance: (modelId, position, rotation) => {
+      const asset = (get().project.customModels ?? []).find((m) => m.id === modelId);
+      if (!asset) return null;
+
+      const hist = pushHistory();
+      const { phase } = resolvePhaseForNewElement();
+      const newItem: FurnitureElement = {
+        id: `furn-3d-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        presetId: 'custom_model',
+        customModelId: asset.id,
+        name: asset.name,
+        category: asset.category,
+        position: { x: roundToMm(position.x), y: roundToMm(position.y) },
+        elevationOffset: 0,
+        width: asset.width,
+        depth: asset.depth,
+        height: asset.height,
+        rotation: rotation ?? get().furniturePlaceRotation,
+        color: asset.defaultColor,
+        unitPrice: asset.defaultPrice,
+        phase,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        furniture: [...(fl.furniture ?? []), newItem],
+      }));
+
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'furniture', id: newItem.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã đặt mô hình 3D "${asset.name}"`);
+      return newItem;
+    },
+
+    addFurniture: (presetId, position, rotation) => {
+      const hist = pushHistory();
+      const preset = getFurniturePreset(presetId);
+      const { phase } = resolvePhaseForNewElement();
+      const activeFloor = getActiveFloor(get().project, get().activeFloorIndex);
+      const itemHeight =
+        presetId === 'stair_straight' ? activeFloor.defaultCeilingHeight : preset.height;
+
+      const newItem: FurnitureElement = {
+        id: `furn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        presetId: preset.presetId,
+        name: preset.name,
+        category: preset.category,
+        position: { x: roundToMm(position.x), y: roundToMm(position.y) },
+        width: preset.width,
+        depth: preset.depth,
+        height: itemHeight,
+        rotation: rotation ?? get().furniturePlaceRotation,
+        color: preset.defaultColor,
+        unitPrice: preset.defaultPrice,
+        phase,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        furniture: [...(fl.furniture ?? []), newItem],
+      }));
+
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'furniture', id: newItem.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã đặt ${preset.shortName}`);
+      return newItem;
+    },
+
+    updateFurniture: (id, patch, options) => {
+      const hist = options?.skipHistory ? {} : pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        furniture: (fl.furniture ?? []).map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    rotateFurniture: (id, deltaRad = Math.PI / 2) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const item = (floor.furniture ?? []).find((f) => f.id === id);
+      if (!item) return;
+      const nextRot = ((item.rotation + deltaRad) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      get().updateFurniture(id, { rotation: nextRot });
+    },
+
+    duplicateFurniture: (id) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const item = (floor.furniture ?? []).find((f) => f.id === id);
+      if (!item) return null;
+      const hist = pushHistory();
+      const copy: FurnitureElement = {
+        ...item,
+        id: `furn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        position: {
+          x: roundToMm(item.position.x + 0.4),
+          y: roundToMm(item.position.y + 0.4),
+        },
+      };
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        furniture: [...(fl.furniture ?? []), copy],
+      }));
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'furniture', id: copy.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã nhân bản ${item.name}`);
+      return copy;
+    },
+
+    deleteFurniture: (id) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        furniture: (fl.furniture ?? []).filter((f) => f.id !== id),
+      }));
+      set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
     applyNormalizedScan: (result, scanLabel) => {
       const hist = pushHistory();
       const currName = get().project.name;
       const shouldUseScanLabel =
         Boolean(scanLabel) &&
         (currName === 'Công trình khảo sát mới' || currName.startsWith('Công trình khảo sát #'));
-      const next = updateActiveFloor(
+      const next = updateFloorAt(
         {
           ...get().project,
           name: shouldUseScanLabel && scanLabel ? scanLabel : currName,
         },
+        get().activeFloorIndex,
         (fl) => ({
           ...fl,
           defaultCeilingHeight: result.walls[0]?.height ?? fl.defaultCeilingHeight,
@@ -254,16 +702,19 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           openings: result.openings,
           rooms: result.rooms,
           pins: [],
+          furniture: fl.furniture ?? [],
         })
       );
+      const normalized = { ...next, floors: recalculateElevations(next.floors) };
       set({
         ...hist,
-        project: next,
+        project: normalized,
         isDirty: true,
         selection: result.walls[0] ? { type: 'wall', id: result.walls[0].id } : null,
         activeTool: 'select',
         rightTab: 'boq',
         scanModalOpen: false,
+        cameraFitNonce: get().cameraFitNonce + 1,
       });
       triggerToast(`Đã dựng mặt bằng từ quét 3D (${result.walls.length} tường, ${result.rooms.length} phòng)`);
     },
@@ -287,17 +738,24 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         name: customName?.trim() ? customName.trim() : curr.name,
         updatedAt: now,
       };
-      const floor = updatedProject.floors[0];
+      const totalWalls = updatedProject.floors.reduce((acc, f) => acc + f.walls.length, 0);
+      const totalRooms = updatedProject.floors.reduce((acc, f) => acc + f.rooms.length, 0);
+      const projectForStorage = cloneProject(updatedProject);
+      if (projectForStorage.customModels) {
+        // Keep binary files in IndexedDB rather than bloating localStorage
+        projectForStorage.customModels = projectForStorage.customModels.map(({ dataUrl: _omit, ...rest }) => rest);
+      }
+
       const entry: SavedProjectEntry = {
         id: updatedProject.id,
         name: updatedProject.name,
         clientName: updatedProject.clientName,
         address: updatedProject.address,
-        wallCount: floor?.walls.length ?? 0,
-        roomCount: floor?.rooms.length ?? 0,
+        wallCount: totalWalls,
+        roomCount: totalRooms,
         totalFloorArea: computeTotalFloorArea(updatedProject),
         savedAt: now,
-        project: cloneProject(updatedProject),
+        project: projectForStorage,
       };
 
       const existing = get().savedProjects.filter((p) => p.id !== entry.id);
@@ -317,9 +775,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     openSavedProject: (projectId) => {
       const found = get().savedProjects.find((p) => p.id === projectId);
       if (!found) return;
-      const loaded = cloneProject(found.project);
+      const loaded = normalizeLoadedProject(cloneProject(found.project));
       set({
         project: loaded,
+        activeFloorIndex: 0,
+        phaseFilter: 'all',
         isDirty: false,
         lastSavedAt: found.savedAt,
         past: [],
@@ -327,6 +787,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         selection: null,
         activeTool: loaded.floors[0]?.walls.length ? 'select' : 'wall',
         projectModalMode: null,
+        cameraFitNonce: get().cameraFitNonce + 1,
       });
       triggerToast(`Đã mở dự án "${loaded.name}"`);
     },
@@ -343,20 +804,21 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       if (len < 0.15) return null;
 
       const hist = pushHistory();
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const thickness = get().defaultWallThickness;
+      const { phase } = resolvePhaseForNewElement();
       const newWall: WallElement = {
         id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         start: { x: roundToMm(start.x), y: roundToMm(start.y) },
         end: { x: roundToMm(end.x), y: roundToMm(end.y) },
         thickness,
         height: floor.defaultCeilingHeight,
-        phase: 'new',
+        phase,
         materialId: 'mat-paint-white',
         captureSource,
       };
 
-      const next = updateActiveFloor(get().project, (fl) => {
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = [...fl.walls, newWall];
         const rooms = detectClosedRooms(walls, fl.rooms);
         return { ...fl, walls, rooms };
@@ -379,25 +841,27 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       if (maxX - minX < 0.4 || maxY - minY < 0.4) return false;
 
       const hist = pushHistory();
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const thickness = get().defaultWallThickness;
       const h = floor.defaultCeilingHeight;
+      const { phase } = resolvePhaseForNewElement();
       const ts = Date.now();
 
       const rectWalls: WallElement[] = [
-        { id: `w-r-${ts}-1`, start: { x: minX, y: minY }, end: { x: maxX, y: minY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-2`, start: { x: maxX, y: minY }, end: { x: maxX, y: maxY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-3`, start: { x: maxX, y: maxY }, end: { x: minX, y: maxY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase: 'new', materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-1`, start: { x: minX, y: minY }, end: { x: maxX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-2`, start: { x: maxX, y: minY }, end: { x: maxX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-3`, start: { x: maxX, y: maxY }, end: { x: minX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${ts}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
       ];
 
-      const next = updateActiveFloor(get().project, (fl) => {
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = [...fl.walls, ...rectWalls];
         const rooms = detectClosedRooms(walls, fl.rooms);
         return { ...fl, walls, rooms };
       });
 
-      const newestRoom = next.floors[0].rooms[next.floors[0].rooms.length - 1];
+      const activeAfter = getActiveFloor(next, get().activeFloorIndex);
+      const newestRoom = activeAfter.rooms[activeAfter.rooms.length - 1];
       set({
         ...hist,
         project: next,
@@ -412,7 +876,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     addWallByLaser: (direction, lengthMeters) => {
       if (lengthMeters < 0.2 || lengthMeters > 100) return null;
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const sel = get().selection;
       let origin: Point2D = { x: 0, y: 0 };
 
@@ -434,11 +898,10 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       return get().addWall(origin, end, 'laser_ble');
     },
 
-    updateWall: (id, patch) => {
-      const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => {
+    updateWall: (id, patch, options) => {
+      const hist = options?.skipHistory ? {} : pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = fl.walls.map((w) => (w.id === id ? { ...w, ...patch } : w));
-        // Clamp hosted openings inside updated wall length
         const updatedWall = walls.find((w) => w.id === id);
         const openings = updatedWall
           ? fl.openings.map((op) => {
@@ -461,7 +924,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     setWallLengthExact: (id, lengthMeters) => {
       if (lengthMeters < 0.2 || lengthMeters > 100) return;
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const wall = floor.walls.find((w) => w.id === id);
       if (!wall) return;
       const angle = wallAngle(wall);
@@ -474,7 +937,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     deleteWall: (id) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => {
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = fl.walls.filter((w) => w.id !== id);
         const openings = fl.openings.filter((o) => o.wallId !== id);
         const rooms = detectClosedRooms(walls, fl.rooms);
@@ -484,7 +947,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     addOpening: (wallId, type, offsetFromStart) => {
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const wall = floor.walls.find((w) => w.id === wallId);
       if (!wall) return null;
 
@@ -509,7 +972,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         label: type === 'door' ? `Cửa đi D${count}` : `Cửa sổ W${count}`,
       };
 
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         openings: [...fl.openings, newOpening],
       }));
@@ -526,7 +989,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     updateOpening: (id, patch) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         openings: fl.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
       }));
@@ -535,7 +998,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     deleteOpening: (id) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         openings: fl.openings.filter((o) => o.id !== id),
       }));
@@ -544,7 +1007,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     updateRoom: (id, patch) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         rooms: fl.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
       }));
@@ -553,7 +1016,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     addPin: (position, category = 'note') => {
       const hist = pushHistory();
-      const floor = get().project.floors[0];
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const pin: SitePin = {
         id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         position: {
@@ -567,7 +1030,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         description: 'Nhấn để mô tả chi tiết cao độ, thiết bị MEP hoặc hiện trạng kỹ thuật.',
         createdAt: new Date().toISOString(),
       };
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         pins: [...fl.pins, pin],
       }));
@@ -583,7 +1046,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     updatePin: (id, patch) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         pins: fl.pins.map((p) => (p.id === id ? { ...p, ...patch } : p)),
       }));
@@ -592,7 +1055,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     deletePin: (id) => {
       const hist = pushHistory();
-      const next = updateActiveFloor(get().project, (fl) => ({
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         pins: fl.pins.filter((p) => p.id !== id),
       }));
@@ -612,11 +1075,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     undo: () => {
-      const { past, project, future } = get();
+      const { past, project, future, activeFloorIndex } = get();
       if (past.length === 0) return;
       const previous = past[past.length - 1];
       set({
         project: previous,
+        activeFloorIndex: Math.max(0, Math.min(previous.floors.length - 1, activeFloorIndex)),
         isDirty: true,
         past: past.slice(0, -1),
         future: [cloneProject(project), ...future.slice(0, 29)],
@@ -625,11 +1089,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     redo: () => {
-      const { past, project, future } = get();
+      const { past, project, future, activeFloorIndex } = get();
       if (future.length === 0) return;
       const next = future[0];
       set({
         project: next,
+        activeFloorIndex: Math.max(0, Math.min(next.floors.length - 1, activeFloorIndex)),
         isDirty: true,
         past: [...past.slice(-29), cloneProject(project)],
         future: future.slice(1),
@@ -638,9 +1103,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     loadSampleProject: () => {
-      const sample = createSampleApartmentProject();
+      const sample = normalizeLoadedProject(createSampleApartmentProject());
       set({
         project: sample,
+        activeFloorIndex: 0,
+        phaseFilter: 'all',
         isDirty: true,
         lastSavedAt: null,
         past: [],
@@ -648,6 +1115,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         selection: null,
         activeTool: 'select',
         projectModalMode: null,
+        cameraFitNonce: get().cameraFitNonce + 1,
       });
       triggerToast('Đã mở dự án mẫu Căn hộ 2PN');
     },
@@ -662,6 +1130,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       }
       set({
         project: blank,
+        activeFloorIndex: 0,
+        phaseFilter: 'all',
         isDirty: false,
         lastSavedAt: null,
         past: [],
@@ -669,6 +1139,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         selection: null,
         activeTool: 'wall',
         projectModalMode: null,
+        cameraFitNonce: get().cameraFitNonce + 1,
       });
       triggerToast(`Đã tạo dự án mới "${blank.name}"`);
     },
@@ -679,17 +1150,21 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         if (!parsed || parsed.schemaVersion !== '1.0.0' || !Array.isArray(parsed.floors) || parsed.floors.length === 0) {
           return { ok: false, error: 'File không đúng chuẩn Kubo BIM-lite Schema v1.0.0' };
         }
+        const normalized = normalizeLoadedProject(parsed);
         set({
-          project: parsed,
+          project: normalized,
+          activeFloorIndex: 0,
+          phaseFilter: 'all',
           isDirty: false,
-          lastSavedAt: parsed.updatedAt ?? new Date().toISOString(),
+          lastSavedAt: normalized.updatedAt ?? new Date().toISOString(),
           past: [],
           future: [],
           selection: null,
-          activeTool: parsed.floors[0]?.walls.length ? 'select' : 'wall',
+          activeTool: normalized.floors[0]?.walls.length ? 'select' : 'wall',
           projectModalMode: null,
+          cameraFitNonce: get().cameraFitNonce + 1,
         });
-        triggerToast(`Đã mở file dự án "${parsed.name}"`);
+        triggerToast(`Đã mở file dự án "${normalized.name}"`);
         return { ok: true };
       } catch {
         return { ok: false, error: 'Không thể đọc dữ liệu JSON.' };

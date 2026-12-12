@@ -4,6 +4,7 @@ import type {
   FloorLevel,
   KuboProject,
   MaterialItem,
+  PhaseFilter,
 } from '../schema/kuboSchema';
 import { polygonArea, polygonPerimeter, wallLength } from '../geometry/geometryEngine';
 
@@ -11,7 +12,13 @@ function round2(v: number): number {
   return Math.round(v * 100) / 100;
 }
 
-export function calculateFloorBOQ(floor: FloorLevel, materials: MaterialItem[]): BOQSummary {
+const DEMOLISH_UNIT_PRICE = 280000; // VND / m2 demolition & debris removal
+
+export function calculateFloorsBOQ(
+  floors: FloorLevel[],
+  materials: MaterialItem[],
+  phaseFilter: PhaseFilter = 'all'
+): BOQSummary {
   const matMap = new Map<string, MaterialItem>(materials.map((m) => [m.id, m]));
   const findMatByCategory = (cat: MaterialItem['category']): MaterialItem | undefined =>
     materials.find((m) => m.category === cat);
@@ -20,64 +27,103 @@ export function calculateFloorBOQ(floor: FloorLevel, materials: MaterialItem[]):
   let grossWallAreaOneFace = 0;
   let openingDeductionOneFace = 0;
   let wallMasonryVolume = 0;
+  let demolishWallArea = 0;
   let doorCount = 0;
   let windowCount = 0;
   let windowAreaTotal = 0;
   let doorWidthTotal = 0;
+  let totalFloorArea = 0;
+  let totalPerimeter = 0;
+  let roomCount = 0;
+  let pinCount = 0;
+  let furnitureCount = 0;
+  let furnitureTotal = 0;
 
-  // Group net paint area by wall materialId
   const paintAreaByMat = new Map<string, number>();
+  const floorAreaByMat = new Map<string, number>();
 
-  for (const wall of floor.walls) {
-    if (wall.phase === 'demolish') continue; // Demolished walls don't count toward new paint/masonry
+  for (const floor of floors) {
+    pinCount += floor.pins.length;
 
-    const len = wallLength(wall);
-    const grossOne = len * wall.height;
-    const wallOpenings = floor.openings.filter((o) => o.wallId === wall.id);
+    for (const wall of floor.walls) {
+      if (phaseFilter !== 'all' && wall.phase !== phaseFilter) continue;
 
-    let wallOpenArea = 0;
-    for (const op of wallOpenings) {
-      const area = op.width * op.height;
-      wallOpenArea += area;
-      if (op.type === 'door') {
-        doorCount += 1;
-        doorWidthTotal += op.width;
-      } else if (op.type === 'window') {
-        windowCount += 1;
-        windowAreaTotal += area;
+      const len = wallLength(wall);
+      const grossOne = len * wall.height;
+
+      if (wall.phase === 'demolish') {
+        demolishWallArea += grossOne;
+        continue; // Demolished walls don't count toward new paint/masonry
+      }
+
+      const wallOpenings = floor.openings.filter((o) => o.wallId === wall.id);
+
+      let wallOpenArea = 0;
+      for (const op of wallOpenings) {
+        const area = op.width * op.height;
+        wallOpenArea += area;
+        if (op.type === 'door') {
+          doorCount += 1;
+          doorWidthTotal += op.width;
+        } else if (op.type === 'window') {
+          windowCount += 1;
+          windowAreaTotal += area;
+        }
+      }
+
+      const netOne = Math.max(0, grossOne - wallOpenArea);
+      totalWallLength += len;
+      grossWallAreaOneFace += grossOne;
+      openingDeductionOneFace += wallOpenArea;
+      wallMasonryVolume += netOne * wall.thickness;
+
+      const currentPaint = paintAreaByMat.get(wall.materialId) ?? 0;
+      paintAreaByMat.set(wall.materialId, currentPaint + netOne * 2);
+    }
+
+    // Floor area & skirting (omit when exclusively inspecting demolition scope)
+    if (phaseFilter !== 'demolish') {
+      roomCount += floor.rooms.length;
+      for (const room of floor.rooms) {
+        const area = polygonArea(room.polygon);
+        const perim = polygonPerimeter(room.polygon);
+        totalFloorArea += area;
+        totalPerimeter += perim;
+        const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
+        floorAreaByMat.set(room.floorMaterialId, cur + area);
       }
     }
 
-    const netOne = Math.max(0, grossOne - wallOpenArea);
-    totalWallLength += len;
-    grossWallAreaOneFace += grossOne;
-    openingDeductionOneFace += wallOpenArea;
-    wallMasonryVolume += netOne * wall.thickness;
-
-    const currentPaint = paintAreaByMat.get(wall.materialId) ?? 0;
-    paintAreaByMat.set(wall.materialId, currentPaint + netOne * 2);
+    // Furniture items filtered by active phase
+    for (const item of floor.furniture ?? []) {
+      if (phaseFilter !== 'all' && item.phase !== phaseFilter) continue;
+      if (phaseFilter === 'all' && item.phase === 'demolish') continue;
+      furnitureCount += 1;
+      furnitureTotal += Math.max(0, Math.round(item.unitPrice));
+    }
   }
 
-  // Floor area & skirting grouped by room material
-  let totalFloorArea = 0;
-  let totalPerimeter = 0;
-  const floorAreaByMat = new Map<string, number>();
-
-  for (const room of floor.rooms) {
-    const area = polygonArea(room.polygon);
-    const perim = polygonPerimeter(room.polygon);
-    totalFloorArea += area;
-    totalPerimeter += perim;
-    const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
-    floorAreaByMat.set(room.floorMaterialId, cur + area);
-  }
-
-  // Skirting subtracts door widths (2 sides for interior doors approximated cleanly via floor perimeter - door widths)
   const totalSkirtingLength = Math.max(0, totalPerimeter - doorWidthTotal);
   const netPaintArea = Math.max(0, (grossWallAreaOneFace - openingDeductionOneFace) * 2);
 
   const lineItems: BOQLineItem[] = [];
   let idx = 1;
+
+  // 0. Demolition scope (when demolish walls exist)
+  if (demolishWallArea > 0.01) {
+    const qty = round2(demolishWallArea);
+    lineItems.push({
+      id: 'boq-demolish',
+      code: `HM-${String(idx++).padStart(2, '0')}`,
+      name: 'Phá dỡ tường hiện trạng & vận chuyển xà bần',
+      category: 'wall_demolish',
+      quantity: qty,
+      unit: 'm2',
+      unitPrice: DEMOLISH_UNIT_PRICE,
+      totalPrice: Math.round(qty * DEMOLISH_UNIT_PRICE),
+      formulaNote: '∑ (Dài × Cao các đoạn tường đánh dấu Đập phá)',
+    });
+  }
 
   // 1. Wall paint / finish items
   for (const [matId, area] of paintAreaByMat.entries()) {
@@ -98,7 +144,7 @@ export function calculateFloorBOQ(floor: FloorLevel, materials: MaterialItem[]):
     });
   }
 
-  // 2. Masonry volume (for new walls or total structural check)
+  // 2. Masonry volume
   if (wallMasonryVolume > 0.01) {
     const mat = findMatByCategory('wall_masonry');
     const unitPrice = mat?.unitPrice ?? 1850000;
@@ -188,6 +234,21 @@ export function calculateFloorBOQ(floor: FloorLevel, materials: MaterialItem[]):
     });
   }
 
+  // 7. Interior Furniture Package
+  if (furnitureCount > 0) {
+    lineItems.push({
+      id: 'boq-furniture',
+      code: `HM-${String(idx++).padStart(2, '0')}`,
+      name: `Gói Nội thất & Thiết bị rời (${furnitureCount} món)`,
+      category: 'furniture',
+      quantity: furnitureCount,
+      unit: 'bộ',
+      unitPrice: Math.round(furnitureTotal / furnitureCount),
+      totalPrice: furnitureTotal,
+      formulaNote: 'Tổng hợp trực tiếp từ Thư viện Nội thất 3D trên mặt bằng',
+    });
+  }
+
   const grandTotal = lineItems.reduce((sum, item) => sum + item.totalPrice, 0);
 
   return {
@@ -201,11 +262,22 @@ export function calculateFloorBOQ(floor: FloorLevel, materials: MaterialItem[]):
     totalSkirtingLength: round2(totalSkirtingLength),
     doorCount,
     windowCount,
-    roomCount: floor.rooms.length,
-    pinCount: floor.pins.length,
+    roomCount,
+    pinCount,
+    furnitureCount,
+    furnitureTotal,
+    demolishWallArea: round2(demolishWallArea),
     lineItems,
     grandTotal,
   };
+}
+
+export function calculateFloorBOQ(
+  floor: FloorLevel,
+  materials: MaterialItem[],
+  phaseFilter: PhaseFilter = 'all'
+): BOQSummary {
+  return calculateFloorsBOQ([floor], materials, phaseFilter);
 }
 
 export function formatVND(amount: number): string {
@@ -243,6 +315,8 @@ export function exportBOQToCSV(project: KuboProject, boq: BOQSummary): string {
     ['Diện tích sàn tổng', '', boq.totalFloorArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích sơn tường 2 mặt (đã trừ cửa)', '', boq.netPaintArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích ô cửa đã trừ (1 mặt)', '', boq.openingDeductionOneFace.toFixed(2), 'm2', '', '', ''],
+    ['Diện tích tường đập phá', '', boq.demolishWallArea.toFixed(2), 'm2', '', '', ''],
+    ['Số lượng nội thất 3D', '', String(boq.furnitureCount), 'bộ', '', String(boq.furnitureTotal), ''],
   ];
 
   // Add UTF-8 BOM for Microsoft Excel compatibility with Vietnamese

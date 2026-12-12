@@ -1,24 +1,53 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Armchair,
+  Building2,
   Calculator,
+  Copy,
   Droplets,
   Info,
   Layers,
+  Lock,
   MapPin,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Trash2,
+  Unlock,
   X,
   Zap,
 } from 'lucide-react';
-import { useKuboStore } from '../store/useKuboStore';
-import { calculateFloorBOQ, formatVND } from '../core/boq/boqEngine';
-import { polygonArea, polygonPerimeter, wallLength } from '../core/geometry/geometryEngine';
-import type { PinCategory, PinSeverity, WallPhase } from '../core/schema/kuboSchema';
+import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
+import { calculateFloorBOQ, calculateFloorsBOQ, formatVND } from '../core/boq/boqEngine';
+import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
+import type { PhaseFilter, PinCategory, PinSeverity, WallPhase } from '../core/schema/kuboSchema';
+
+const PHASE_LABEL: Record<PhaseFilter, string> = {
+  all: 'Tất cả giai đoạn',
+  existing: 'Hiện trạng',
+  demolish: 'Đập phá',
+  new: 'Xây mới',
+};
+
+const FURNITURE_COLOR_SWATCHES = [
+  '#64748B',
+  '#475569',
+  '#92400E',
+  '#A16207',
+  '#CBD5E1',
+  '#E2E8F0',
+  '#0F766E',
+  '#1E3A8A',
+];
 
 export const InspectorBOQPanel: React.FC = () => {
   const {
     project,
+    activeFloorIndex,
+    phaseFilter,
+    boqScope,
+    setBoqScope,
     rightTab,
     setRightTab,
     selection,
@@ -34,11 +63,20 @@ export const InspectorBOQPanel: React.FC = () => {
     updateRoom,
     updatePin,
     deletePin,
+    updateFurniture,
+    rotateFurniture,
+    duplicateFurniture,
+    deleteFurniture,
     updateMaterialPrice,
   } = useKuboStore();
 
-  const floor = project.floors[0];
-  const boq = useMemo(() => calculateFloorBOQ(floor, project.materials), [floor, project.materials]);
+  const floor = getActiveFloor(project, activeFloorIndex);
+  const boq = useMemo(() => {
+    if (boqScope === 'all_floors' && project.floors.length > 1) {
+      return calculateFloorsBOQ(project.floors, project.materials, phaseFilter);
+    }
+    return calculateFloorBOQ(floor, project.materials, phaseFilter);
+  }, [boqScope, project.floors, floor, project.materials, phaseFilter]);
 
   const selectedWall =
     selection?.type === 'wall' ? floor.walls.find((w) => w.id === selection.id) : undefined;
@@ -48,6 +86,15 @@ export const InspectorBOQPanel: React.FC = () => {
     selection?.type === 'room' ? floor.rooms.find((r) => r.id === selection.id) : undefined;
   const selectedPin =
     selection?.type === 'pin' ? floor.pins.find((p) => p.id === selection.id) : undefined;
+  const selectedFurniture =
+    selection?.type === 'furniture'
+      ? (floor.furniture ?? []).find((f) => f.id === selection.id)
+      : undefined;
+  const selectedCustomAsset =
+    selectedFurniture?.presetId === 'custom_model' && selectedFurniture.customModelId
+      ? (project.customModels ?? []).find((m) => m.id === selectedFurniture.customModelId)
+      : undefined;
+  const [lockFurnitureRatio, setLockFurnitureRatio] = useState(true);
 
   const wallMaterials = project.materials.filter((m) => m.category === 'wall_paint');
   const floorMaterials = project.materials.filter((m) => m.category === 'floor_finish');
@@ -96,16 +143,56 @@ export const InspectorBOQPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {rightTab === 'boq' ? (
           <>
+            {/* Multi-Floor BOQ Scope Toggle */}
+            {project.floors.length > 1 && (
+              <div className="grid grid-cols-2 gap-1 bg-surface-elevated p-1 rounded-xl border border-surface-border">
+                <button
+                  type="button"
+                  onClick={() => setBoqScope('active_floor')}
+                  className={`h-7 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    boqScope === 'active_floor'
+                      ? 'bg-brand-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <span>{floor.name.replace(/\s*\(.*?\)/, '')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoqScope('all_floors')}
+                  className={`h-7 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    boqScope === 'all_floors'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <Building2 className="w-3 h-3" />
+                  <span>Cả {project.floors.length} tầng</span>
+                </button>
+              </div>
+            )}
+
             {/* Grand Total Hero Card */}
             <div className="rounded-2xl bg-gradient-to-br from-brand-600 to-brand-700 p-4 text-white shadow-md">
-              <div className="text-[11px] font-medium text-brand-100 uppercase tracking-wider">
-                Dự toán hoàn thiện sơ bộ
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-brand-100 uppercase tracking-wider">
+                  Dự toán hoàn thiện sơ bộ
+                </div>
+                {phaseFilter !== 'all' && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold text-white">
+                    Lọc: {PHASE_LABEL[phaseFilter]}
+                  </span>
+                )}
               </div>
               <div className="text-2xl font-bold font-mono tracking-tight mt-1">
                 {formatVND(boq.grandTotal)}
               </div>
               <div className="mt-2 pt-2 border-t border-white/15 flex items-center justify-between text-[11px] text-brand-100">
-                <span>Tự động cập nhật từ mô hình 3D</span>
+                <span>
+                  {boqScope === 'all_floors' && project.floors.length > 1
+                    ? `Tổng hợp ${project.floors.length} tầng`
+                    : `${floor.name.replace(/\s*\(.*?\)/, '')} • ${PHASE_LABEL[phaseFilter]}`}
+                </span>
                 <span className="font-mono font-semibold">{boq.lineItems.length} hạng mục</span>
               </div>
             </div>
@@ -147,6 +234,29 @@ export const InspectorBOQPanel: React.FC = () => {
                 <div className="text-[10px] text-ink-muted mt-0.5">Len tường {boq.totalSkirtingLength.toFixed(1)} m</div>
               </div>
             </div>
+
+            {/* Extra KPI Strip for Furniture & Demolition when present */}
+            {(boq.furnitureCount > 0 || boq.demolishWallArea > 0) && (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-2.5">
+                  <div className="text-[10px] text-ink-muted flex items-center gap-1">
+                    <Armchair className="w-3 h-3 text-violet-500" /> Nội thất 3D
+                  </div>
+                  <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                    {boq.furnitureCount} <span className="text-[10px] font-normal text-ink-muted">món</span>
+                  </div>
+                  <div className="text-[10px] font-mono text-violet-400">{formatVND(boq.furnitureTotal)}</div>
+                </div>
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/8 p-2.5">
+                  <div className="text-[10px] text-ink-muted">Tường đập phá</div>
+                  <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                    {boq.demolishWallArea.toFixed(2)}{' '}
+                    <span className="text-[10px] font-normal text-ink-muted">m²</span>
+                  </div>
+                  <div className="text-[10px] text-rose-400">Hạng mục phá dỡ</div>
+                </div>
+              </div>
+            )}
 
             {/* Detailed Editable BOQ Table */}
             <div className="space-y-2">
@@ -511,6 +621,311 @@ export const InspectorBOQPanel: React.FC = () => {
                   </div>
                 </div>
               </div>
+            ) : selectedFurniture ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-violet-500 uppercase flex items-center gap-1.5">
+                      <span>
+                        {selectedCustomAsset
+                          ? `Mô hình 3D Import (.${selectedCustomAsset.format.toUpperCase()})`
+                          : 'Nội thất 3D (IfcFurniture)'}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-bold text-ink-primary truncate">{selectedFurniture.name}</h3>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => rotateFurniture(selectedFurniture.id, Math.PI / 2)}
+                      title="Xoay 90° (Space)"
+                      className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-500 hover:bg-violet-600 hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateFurniture(selectedFurniture.id)}
+                      title="Nhân bản món nội thất này"
+                      className="h-8 w-8 rounded-lg bg-surface-elevated border border-surface-border text-ink-secondary hover:text-ink-primary flex items-center justify-center cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteFurniture(selectedFurniture.id)}
+                      title="Xóa nội thất (Delete)"
+                      className="h-8 px-2 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Tên vật phẩm / nội thất</label>
+                  <input
+                    type="text"
+                    value={selectedFurniture.name}
+                    onChange={(e) => updateFurniture(selectedFurniture.id, { name: e.target.value })}
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
+                  />
+                </div>
+
+                {/* Dimensions W x D x H with Ratio Lock & Reset */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-ink-secondary">Kích thước (m)</label>
+                    <div className="flex items-center gap-1">
+                      {selectedCustomAsset && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateFurniture(selectedFurniture.id, {
+                              width: selectedCustomAsset.width,
+                              depth: selectedCustomAsset.depth,
+                              height: selectedCustomAsset.height,
+                            })
+                          }
+                          title="Khôi phục kích thước gốc theo bản vẽ import"
+                          className="px-1.5 py-0.5 rounded-md border border-surface-border bg-surface-elevated hover:border-brand-500 text-[10px] font-semibold text-ink-secondary flex items-center gap-1 cursor-pointer"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" /> Gốc
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLockFurnitureRatio((v) => !v)}
+                        className={`px-1.5 py-0.5 rounded-md border text-[10px] font-semibold flex items-center gap-1 cursor-pointer ${
+                          lockFurnitureRatio
+                            ? 'border-violet-500/40 bg-violet-500/15 text-violet-400'
+                            : 'border-surface-border bg-surface-elevated text-ink-muted'
+                        }`}
+                      >
+                        {lockFurnitureRatio ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                        <span>{lockFurnitureRatio ? 'Tỷ lệ' : 'Tự do'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { axis: 'width', label: 'Rộng (X)' },
+                        { axis: 'depth', label: 'Sâu (Y)' },
+                        { axis: 'height', label: 'Cao (Z)' },
+                      ] as const
+                    ).map(({ axis, label }) => (
+                      <div key={axis} className="space-y-1">
+                        <label className="text-[10px] text-ink-muted">{label}</label>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0.05}
+                          max={20}
+                          value={selectedFurniture[axis]}
+                          onChange={(e) => {
+                            const nextVal = Math.max(0.05, Number(e.target.value) || selectedFurniture[axis]);
+                            if (!lockFurnitureRatio) {
+                              updateFurniture(selectedFurniture.id, { [axis]: roundToMm(nextVal) });
+                            } else {
+                              const ratio = nextVal / Math.max(0.05, selectedFurniture[axis]);
+                              updateFurniture(selectedFurniture.id, {
+                                width: roundToMm(Math.max(0.05, selectedFurniture.width * ratio)),
+                                depth: roundToMm(Math.max(0.05, selectedFurniture.depth * ratio)),
+                                height: roundToMm(Math.max(0.05, selectedFurniture.height * ratio)),
+                              });
+                            }
+                          }}
+                          className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Exact Position (X, Y) + Elevation Offset Z above floor */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">
+                    Vị trí X / Y & Cao độ so với sàn (m)
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <span className="block text-[10px] text-ink-muted mb-0.5">X (m)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        value={selectedFurniture.position.x}
+                        onChange={(e) =>
+                          updateFurniture(selectedFurniture.id, {
+                            position: { ...selectedFurniture.position, x: roundToMm(Number(e.target.value) || 0) },
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-ink-muted mb-0.5">Y (m)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        value={selectedFurniture.position.y}
+                        onChange={(e) =>
+                          updateFurniture(selectedFurniture.id, {
+                            position: { ...selectedFurniture.position, y: roundToMm(Number(e.target.value) || 0) },
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-ink-muted mb-0.5">Cao độ Z</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0}
+                        max={6}
+                        value={selectedFurniture.elevationOffset ?? 0}
+                        onChange={(e) =>
+                          updateFurniture(selectedFurniture.id, {
+                            elevationOffset: roundToMm(Math.max(0, Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-emerald-400"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { label: 'Sàn 0m', val: 0 },
+                      { label: 'Bàn 0.8m', val: 0.8 },
+                      { label: 'Treo 1.6m', val: 1.6 },
+                      { label: 'Trần 2.2m', val: 2.2 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => updateFurniture(selectedFurniture.id, { elevationOffset: preset.val })}
+                        className={`h-6 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
+                          Math.abs((selectedFurniture.elevationOffset ?? 0) - preset.val) < 0.02
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-surface-elevated text-ink-muted border-surface-border hover:text-ink-primary'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Rotation Quick Presets + Free Angle Input */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-ink-secondary">Góc xoay</label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        step={15}
+                        min={0}
+                        max={360}
+                        value={Math.round((((selectedFurniture.rotation * 180) / Math.PI) % 360 + 360) % 360)}
+                        onChange={(e) => {
+                          const deg = ((Number(e.target.value) || 0) % 360 + 360) % 360;
+                          updateFurniture(selectedFurniture.id, { rotation: (deg * Math.PI) / 180 });
+                        }}
+                        className="w-16 h-6 px-1.5 rounded-md border border-surface-border bg-surface-elevated text-right text-[11px] font-mono font-semibold text-ink-primary"
+                      />
+                      <span className="text-[11px] text-ink-muted">°</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[0, 90, 180, 270].map((deg) => {
+                      const curDeg = Math.round((((selectedFurniture.rotation * 180) / Math.PI) % 360 + 360) % 360);
+                      const isCur = Math.abs(curDeg - deg) < 3;
+                      return (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() =>
+                            updateFurniture(selectedFurniture.id, { rotation: (deg * Math.PI) / 180 })
+                          }
+                          className={`h-8 rounded-lg text-xs font-mono font-semibold border cursor-pointer ${
+                            isCur
+                              ? 'bg-violet-600 text-white border-violet-600'
+                              : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Color Swatches */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Màu vật liệu</label>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {FURNITURE_COLOR_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => updateFurniture(selectedFurniture.id, { color: hex })}
+                        style={{ backgroundColor: hex }}
+                        className={`w-7 h-7 rounded-lg border-2 cursor-pointer transition-transform ${
+                          selectedFurniture.color.toLowerCase() === hex.toLowerCase()
+                            ? 'border-white scale-110 ring-2 ring-brand-500'
+                            : 'border-surface-border'
+                        }`}
+                        title={hex}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Phase: Existing / New / Demolish */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Giai đoạn cải tạo</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'existing', label: 'Hiện trạng' },
+                        { id: 'new', label: 'Xây mới' },
+                        { id: 'demolish', label: 'Đập phá' },
+                      ] as Array<{ id: WallPhase; label: string }>
+                    ).map((ph) => (
+                      <button
+                        key={ph.id}
+                        type="button"
+                        onClick={() => updateFurniture(selectedFurniture.id, { phase: ph.id })}
+                        className={`h-8 rounded-lg text-xs font-semibold border cursor-pointer ${
+                          selectedFurniture.phase === ph.id
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                        }`}
+                      >
+                        {ph.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Estimated Unit Price */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Dự toán đơn giá (VNĐ)</label>
+                  <input
+                    type="number"
+                    step={500000}
+                    min={0}
+                    value={selectedFurniture.unitPrice}
+                    onChange={(e) =>
+                      updateFurniture(selectedFurniture.id, {
+                        unitPrice: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-bold text-emerald-500"
+                  />
+                </div>
+              </div>
             ) : selectedPin ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -631,6 +1046,36 @@ export const InspectorBOQPanel: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {/* Placed Furniture Quick List */}
+                {(floor.furniture ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-ink-secondary flex items-center gap-1.5">
+                      <Armchair className="w-3.5 h-3.5 text-violet-500" />
+                      Nội thất 3D tầng này ({(floor.furniture ?? []).length})
+                    </h3>
+                    <div className="space-y-1.5">
+                      {(floor.furniture ?? []).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelection({ type: 'furniture', id: item.id })}
+                          className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface-elevated/60 hover:border-violet-500 text-left flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-ink-primary truncate">{item.name}</div>
+                            <div className="text-[10px] font-mono text-ink-muted">
+                              {item.width.toFixed(2)} × {item.depth.toFixed(2)}m
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono font-semibold text-emerald-500 shrink-0">
+                            {formatVND(item.unitPrice)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Site Pins List */}
                 <div className="space-y-2">

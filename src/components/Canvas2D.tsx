@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Magnet,
   Maximize2,
+  RotateCw,
   ScanLine,
   Square,
   ZoomIn,
@@ -13,18 +14,30 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { useKuboStore } from '../store/useKuboStore';
+import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import {
   applyOrthoSnap,
+  computeSnappedPoint,
   distance2D,
+  findNearestWallForOpening,
+  formatDimension,
   polygonArea,
   polygonCentroid,
-  projectPointOntoWall,
+  roundToMm,
   snapPoint,
   wallAngle,
   wallLength,
+  type OpeningSnapPreview,
 } from '../core/geometry/geometryEngine';
-import type { OpeningElement, Point2D, SitePin, WallElement } from '../core/schema/kuboSchema';
+import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
+import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
+import type {
+  FurnitureElement,
+  FurniturePresetId,
+  OpeningElement,
+  Point2D,
+  SitePin,
+} from '../core/schema/kuboSchema';
 
 const PIN_COLOR_MAP: Record<SitePin['category'], string> = {
   mep_electric: '#F59E0B',
@@ -34,15 +47,18 @@ const PIN_COLOR_MAP: Record<SitePin['category'], string> = {
   photo: '#10B981',
 };
 
-function formatDim(meters: number, unit: 'm' | 'mm'): string {
-  return unit === 'mm' ? `${Math.round(meters * 1000)} mm` : `${meters.toFixed(2)} m`;
-}
-
 export const Canvas2D: React.FC = () => {
   const {
     project,
+    activeFloorIndex,
+    showBelowFloorGhost2D,
+    phaseFilter,
     activeTool,
     setActiveTool,
+    activeFurniturePresetId,
+    activeCustomModelId,
+    furniturePlaceRotation,
+    rotateFurniturePlacement,
     selection,
     setSelection,
     orthoSnap,
@@ -55,15 +71,41 @@ export const Canvas2D: React.FC = () => {
     addWall,
     addRectangularRoom,
     updateWall,
+    pushHistorySnapshot,
     addOpening,
     addPin,
+    addFurniture,
+    addCustomModelInstance,
+    updateFurniture,
+    rotateFurniture,
+    showToast,
+    cameraFitNonce,
     setMobileSheetOpen,
     setScanModalOpen,
     setProjectModalMode,
     setLaserPanelOpen,
   } = useKuboStore();
 
-  const floor = project.floors[0];
+  const floor = getActiveFloor(project, activeFloorIndex);
+  const belowFloor =
+    showBelowFloorGhost2D && activeFloorIndex > 0
+      ? project.floors[activeFloorIndex - 1]
+      : null;
+
+  const visibleWalls = useMemo(
+    () => floor.walls.filter((w) => phaseFilter === 'all' || w.phase === phaseFilter),
+    [floor.walls, phaseFilter]
+  );
+  const visibleWallIds = useMemo(() => new Set(visibleWalls.map((w) => w.id)), [visibleWalls]);
+  const visibleOpenings = useMemo(
+    () => floor.openings.filter((o) => visibleWallIds.has(o.wallId)),
+    [floor.openings, visibleWallIds]
+  );
+  const visibleFurniture = useMemo(
+    () => (floor.furniture ?? []).filter((f) => phaseFilter === 'all' || f.phase === phaseFilter),
+    [floor.furniture, phaseFilter]
+  );
+
   const svgRef = useRef<SVGSVGElement>(null);
 
   // Camera state: pan (meters) and scale (pixels per meter)
@@ -88,12 +130,19 @@ export const Canvas2D: React.FC = () => {
     endpoint: 'start' | 'end';
   } | null>(null);
 
-  // Hover preview for Door/Window placement
-  const [openingPreview, setOpeningPreview] = useState<{
-    wall: WallElement;
-    offset: number;
-    projected: Point2D;
+  // Dragging furniture item in Select mode
+  const [draggingFurniture, setDraggingFurniture] = useState<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
   } | null>(null);
+
+  // HTML5 drag-and-drop state from Furniture Library (built-in preset or project custom 3D model)
+  const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
+  const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
+
+  // Hover preview for Door/Window placement
+  const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
 
   // Track SVG container size cleanly and auto-fit on initial measure
   const hasAutoFitRef = useRef(false);
@@ -130,10 +179,14 @@ export const Canvas2D: React.FC = () => {
     return () => ro.disconnect();
   }, [floor.walls]);
 
-  // Auto-fit 2D view cleanly whenever a newly scanned or loaded floor replaces the walls
-  const firstWallId = floor.walls[0]?.id ?? '';
+  // Auto-fit 2D view cleanly whenever a newly scanned or loaded floor replaces the project
   useEffect(() => {
-    if (!firstWallId || viewSize.width <= 0 || viewSize.height <= 0) return;
+    if (cameraFitNonce === 0 || viewSize.width <= 0 || viewSize.height <= 0) return;
+    if (floor.walls.length === 0) {
+      setScale(58);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -150,7 +203,7 @@ export const Canvas2D: React.FC = () => {
     setScale(nextScale);
     setPan({ x: -(minX + maxX) / 2, y: -(minY + maxY) / 2 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstWallId]);
+  }, [cameraFitNonce]);
 
   // Cancel active drafting chains on Escape or tool change
   useEffect(() => {
@@ -211,29 +264,8 @@ export const Canvas2D: React.FC = () => {
     setPan({ x: -(minX + maxX) / 2, y: -(minY + maxY) / 2 });
   };
 
-  const computeSnappedWorld = (raw: Point2D, anchor?: Point2D | null): { point: Point2D; kind: 'endpoint' | 'wall' | 'grid' } => {
-    const base = anchor ? applyOrthoSnap(anchor, raw, orthoSnap) : raw;
-    if (!gridSnap) return { point: base, kind: 'grid' };
-    const res = snapPoint(base, floor.walls, 0.1, 0.28);
-    // Re-apply ortho if only grid-snapped while drawing
-    if (anchor && res.snappedTo === 'grid') {
-      return { point: applyOrthoSnap(anchor, res.point, orthoSnap), kind: 'grid' };
-    }
-    return { point: res.point, kind: res.snappedTo };
-  };
-
-  const findNearestWallForOpening = (worldPt: Point2D) => {
-    let best: { wall: WallElement; offset: number; projected: Point2D; dist: number } | null = null;
-    for (const w of floor.walls) {
-      const proj = projectPointOntoWall(worldPt, w);
-      if (proj && proj.distance < 0.55) {
-        if (!best || proj.distance < best.dist) {
-          best = { wall: w, offset: proj.offsetFromStart, projected: proj.projected, dist: proj.distance };
-        }
-      }
-    }
-    return best;
-  };
+  const computeSnappedWorld = (raw: Point2D, anchor?: Point2D | null) =>
+    computeSnappedPoint(raw, visibleWalls, { anchor, orthoSnap, gridSnap });
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
@@ -278,7 +310,10 @@ export const Canvas2D: React.FC = () => {
       if (!roomStart) {
         setRoomStart(point);
       } else {
-        addRectangularRoom(roomStart, point);
+        const created = addRectangularRoom(roomStart, point);
+        if (!created) {
+          showToast('Phòng quá nhỏ (tối thiểu 0.4m × 0.4m)');
+        }
         setRoomStart(null);
       }
       return;
@@ -295,9 +330,28 @@ export const Canvas2D: React.FC = () => {
     }
 
     if (activeTool === 'door' || activeTool === 'window') {
-      const target = findNearestWallForOpening(raw);
+      const target = findNearestWallForOpening(raw, visibleWalls, activeTool);
       if (target) {
-        addOpening(target.wall.id, activeTool, target.offset);
+        const created = addOpening(target.wall.id, activeTool, target.offset);
+        if (!created) {
+          showToast(
+            activeTool === 'door'
+              ? 'Đoạn tường quá ngắn để đặt Cửa đi (cần ≥ 1.05m)'
+              : 'Đoạn tường quá ngắn để đặt Cửa sổ (cần ≥ 1.55m)'
+          );
+        }
+      } else {
+        showToast('Hãy chạm trực tiếp lên một đoạn tường để đặt cửa');
+      }
+      return;
+    }
+
+    if (activeTool === 'furniture') {
+      const { point } = computeSnappedWorld(raw, null);
+      if (activeFurniturePresetId === 'custom_model' && activeCustomModelId) {
+        addCustomModelInstance(activeCustomModelId, point);
+      } else {
+        addFurniture(activeFurniturePresetId, point);
       }
       return;
     }
@@ -330,6 +384,16 @@ export const Canvas2D: React.FC = () => {
 
     const raw = screenToWorld(e.clientX, e.clientY);
 
+    if (draggingFurniture) {
+      const nextX = raw.x - draggingFurniture.offsetX;
+      const nextY = raw.y - draggingFurniture.offsetY;
+      const snappedPos = gridSnap
+        ? { x: roundToMm(Math.round(nextX / 0.1) * 0.1), y: roundToMm(Math.round(nextY / 0.1) * 0.1) }
+        : { x: roundToMm(nextX), y: roundToMm(nextY) };
+      updateFurniture(draggingFurniture.id, { position: snappedPos }, { skipHistory: true });
+      return;
+    }
+
     if (draggingHandle) {
       const otherWalls = floor.walls.filter((w) => w.id !== draggingHandle.wallId);
       const wall = floor.walls.find((w) => w.id === draggingHandle.wallId);
@@ -339,14 +403,22 @@ export const Canvas2D: React.FC = () => {
           : wall.start
         : null;
       const orthoRaw = anchor ? applyOrthoSnap(anchor, raw, orthoSnap) : raw;
-      const snapped = snapPoint(orthoRaw, otherWalls, 0.1, 0.25);
-      updateWall(draggingHandle.wallId, {
-        [draggingHandle.endpoint]: snapped.point,
-      });
+      const nextPt = gridSnap ? snapPoint(orthoRaw, otherWalls, 0.1, 0.25).point : orthoRaw;
+      updateWall(
+        draggingHandle.wallId,
+        { [draggingHandle.endpoint]: nextPt },
+        { skipHistory: true }
+      );
       return;
     }
 
-    if (activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') {
+    if (
+      activeTool === 'wall' ||
+      activeTool === 'room' ||
+      activeTool === 'measure' ||
+      activeTool === 'pin' ||
+      activeTool === 'furniture'
+    ) {
       const anchor =
         activeTool === 'wall'
           ? drawStart
@@ -357,8 +429,8 @@ export const Canvas2D: React.FC = () => {
       setCursorWorld(point);
       setSnapKind(kind);
     } else if (activeTool === 'door' || activeTool === 'window') {
-      const best = findNearestWallForOpening(raw);
-      setOpeningPreview(best ? { wall: best.wall, offset: best.offset, projected: best.projected } : null);
+      const best = findNearestWallForOpening(raw, visibleWalls, activeTool);
+      setOpeningPreview(best);
     } else {
       setCursorWorld(raw);
     }
@@ -368,6 +440,61 @@ export const Canvas2D: React.FC = () => {
     setIsPanning(false);
     panOriginRef.current = null;
     setDraggingHandle(null);
+    setDraggingFurniture(null);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    const hasCustom = e.dataTransfer.types.includes(CUSTOM_MODEL_DRAG_MIME);
+    const hasBuiltin = e.dataTransfer.types.includes(FURNITURE_DRAG_MIME);
+    const hasText = e.dataTransfer.types.includes('text/plain');
+    if (hasCustom || hasBuiltin || hasText) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const raw = screenToWorld(e.clientX, e.clientY);
+      const { point } = computeSnappedWorld(raw, null);
+      setCursorWorld(point);
+      if (hasCustom || (activeFurniturePresetId === 'custom_model' && activeCustomModelId)) {
+        setDragOverCustomModelId(activeCustomModelId);
+        setDragOverFurniturePreset('custom_model');
+      } else {
+        setDragOverCustomModelId(null);
+        setDragOverFurniturePreset(activeFurniturePresetId);
+      }
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOverFurniturePreset(null);
+    setDragOverCustomModelId(null);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const customId =
+      e.dataTransfer.getData(CUSTOM_MODEL_DRAG_MIME) ||
+      (e.dataTransfer.getData('text/plain').startsWith('custom:')
+        ? e.dataTransfer.getData('text/plain').slice(7)
+        : '') ||
+      dragOverCustomModelId;
+    const rawPreset =
+      (e.dataTransfer.getData(FURNITURE_DRAG_MIME) ||
+        e.dataTransfer.getData('text/plain') ||
+        dragOverFurniturePreset) as FurniturePresetId;
+
+    setDragOverFurniturePreset(null);
+    setDragOverCustomModelId(null);
+
+    const raw = screenToWorld(e.clientX, e.clientY);
+    const { point } = computeSnappedWorld(raw, null);
+
+    if (customId) {
+      addCustomModelInstance(customId, point);
+      return;
+    }
+    if (rawPreset && rawPreset !== 'custom_model') {
+      addFurniture(rawPreset, point);
+    }
   };
 
   // Compute grid lines visible in viewport
@@ -413,12 +540,14 @@ export const Canvas2D: React.FC = () => {
       <g
         key={op.id}
         transform={`translate(${screenC.x}, ${screenC.y}) rotate(${deg})`}
+        pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
         onClick={(e) => {
+          if (activeTool !== 'select') return;
           e.stopPropagation();
           setSelection({ type: 'opening', id: op.id });
           if (window.innerWidth < 1024) setMobileSheetOpen(true);
         }}
-        className="cursor-pointer"
+        className={activeTool === 'select' ? 'cursor-pointer' : ''}
       >
         {/* Mask wall behind opening */}
         <rect
@@ -478,13 +607,216 @@ export const Canvas2D: React.FC = () => {
     );
   };
 
+  const renderFurniture2D = (item: FurnitureElement, isGhost = false) => {
+    const center = worldToScreen(item.position);
+    const wPx = item.width * scale;
+    const dPx = item.depth * scale;
+    const deg = (item.rotation * 180) / Math.PI;
+    const isSelected = !isGhost && selection?.type === 'furniture' && selection.id === item.id;
+    const isDemolish = item.phase === 'demolish';
+    const strokeColor = isGhost
+      ? '#8B5CF6'
+      : isSelected
+        ? '#2563EB'
+        : isDemolish
+          ? '#F43F5E'
+          : sunlightMode
+            ? '#334155'
+            : '#CBD5E1';
+    const fillColor = isGhost ? '#8B5CF6' : isDemolish ? '#F43F5E' : item.color;
+
+    return (
+      <g
+        key={isGhost ? 'furniture-ghost' : item.id}
+        transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
+        pointerEvents={isGhost ? 'none' : activeTool === 'select' ? 'auto' : 'none'}
+        onPointerDown={(e) => {
+          if (isGhost || activeTool !== 'select' || e.button !== 0) return;
+          e.stopPropagation();
+          setSelection({ type: 'furniture', id: item.id });
+          pushHistorySnapshot();
+          const world = screenToWorld(e.clientX, e.clientY);
+          setDraggingFurniture({
+            id: item.id,
+            offsetX: world.x - item.position.x,
+            offsetY: world.y - item.position.y,
+          });
+        }}
+        onClick={(e) => {
+          if (isGhost || activeTool !== 'select') return;
+          e.stopPropagation();
+          setSelection({ type: 'furniture', id: item.id });
+          if (window.innerWidth < 1024) setMobileSheetOpen(true);
+        }}
+        className={!isGhost && activeTool === 'select' ? 'cursor-move' : ''}
+      >
+        <rect
+          x={-wPx / 2}
+          y={-dPx / 2}
+          width={wPx}
+          height={dPx}
+          rx={Math.min(6, Math.min(wPx, dPx) * 0.12)}
+          fill={fillColor}
+          fillOpacity={isGhost ? 0.28 : isDemolish ? 0.25 : 0.42}
+          stroke={strokeColor}
+          strokeWidth={isSelected ? 2.5 : 1.6}
+          strokeDasharray={isGhost || isDemolish ? '5 3' : undefined}
+        />
+
+        {/* Architectural plan details per preset */}
+        {(item.presetId === 'sofa_3' || item.presetId === 'sofa_l') && (
+          <rect
+            x={-wPx / 2 + 2}
+            y={-dPx / 2 + 2}
+            width={Math.max(4, wPx - 4)}
+            height={Math.max(4, dPx * 0.26)}
+            rx={2}
+            fill={fillColor}
+            fillOpacity={0.75}
+            pointerEvents="none"
+          />
+        )}
+
+        {(item.presetId === 'bed_queen' || item.presetId === 'bed_single') && (
+          <>
+            <rect
+              x={-wPx * 0.4}
+              y={-dPx / 2 + 4}
+              width={item.presetId === 'bed_queen' ? wPx * 0.36 : wPx * 0.8}
+              height={Math.max(5, dPx * 0.16)}
+              rx={2}
+              fill="#F8FAFC"
+              fillOpacity={0.85}
+              pointerEvents="none"
+            />
+            {item.presetId === 'bed_queen' && (
+              <rect
+                x={wPx * 0.04}
+                y={-dPx / 2 + 4}
+                width={wPx * 0.36}
+                height={Math.max(5, dPx * 0.16)}
+                rx={2}
+                fill="#F8FAFC"
+                fillOpacity={0.85}
+                pointerEvents="none"
+              />
+            )}
+            <line
+              x1={-wPx / 2 + 2}
+              y1={-dPx * 0.1}
+              x2={wPx / 2 - 2}
+              y2={-dPx * 0.1}
+              stroke="#F8FAFC"
+              strokeOpacity={0.6}
+              strokeWidth={1.2}
+              pointerEvents="none"
+            />
+          </>
+        )}
+
+        {item.presetId === 'stair_straight' && (
+          <g pointerEvents="none">
+            {Array.from({ length: 8 }).map((_, idx) => {
+              const ly = -dPx / 2 + (dPx / 9) * (idx + 1);
+              return (
+                <line
+                  key={idx}
+                  x1={-wPx / 2}
+                  y1={ly}
+                  x2={wPx / 2}
+                  y2={ly}
+                  stroke={strokeColor}
+                  strokeOpacity={0.75}
+                  strokeWidth={1}
+                />
+              );
+            })}
+            <line x1={0} y1={-dPx * 0.35} x2={0} y2={dPx * 0.35} stroke="#38BDF8" strokeWidth={1.6} />
+            <path d={`M -5 ${dPx * 0.25} L 0 ${dPx * 0.36} L 5 ${dPx * 0.25}`} fill="none" stroke="#38BDF8" strokeWidth={1.6} />
+          </g>
+        )}
+
+        {item.presetId === 'kitchen_counter' && (
+          <g pointerEvents="none">
+            <rect
+              x={-wPx * 0.38}
+              y={-dPx * 0.3}
+              width={wPx * 0.24}
+              height={dPx * 0.6}
+              rx={2}
+              fill="#64748B"
+              fillOpacity={0.7}
+            />
+            <circle cx={wPx * 0.22} cy={-dPx * 0.14} r={Math.max(2, dPx * 0.1)} fill="#1E293B" />
+            <circle cx={wPx * 0.34} cy={-dPx * 0.14} r={Math.max(2, dPx * 0.1)} fill="#1E293B" />
+            <circle cx={wPx * 0.22} cy={dPx * 0.14} r={Math.max(2, dPx * 0.1)} fill="#1E293B" />
+            <circle cx={wPx * 0.34} cy={dPx * 0.14} r={Math.max(2, dPx * 0.1)} fill="#1E293B" />
+          </g>
+        )}
+
+        {item.presetId === 'custom_model' && (
+          <g pointerEvents="none">
+            <line
+              x1={-wPx / 2 + 3}
+              y1={-dPx / 2 + 3}
+              x2={wPx / 2 - 3}
+              y2={dPx / 2 - 3}
+              stroke={strokeColor}
+              strokeOpacity={0.35}
+              strokeWidth={1}
+            />
+            <line
+              x1={wPx / 2 - 3}
+              y1={-dPx / 2 + 3}
+              x2={-wPx / 2 + 3}
+              y2={dPx / 2 - 3}
+              stroke={strokeColor}
+              strokeOpacity={0.35}
+              strokeWidth={1}
+            />
+          </g>
+        )}
+
+        {/* Direction indicator notch on front (+Y) */}
+        <line
+          x1={-Math.min(8, wPx * 0.2)}
+          y1={dPx / 2}
+          x2={Math.min(8, wPx * 0.2)}
+          y2={dPx / 2}
+          stroke={isSelected ? '#60A5FA' : '#38BDF8'}
+          strokeWidth={2.5}
+          pointerEvents="none"
+        />
+
+        {wPx > 36 && dPx > 22 && (
+          <text
+            x={0}
+            y={3}
+            textAnchor="middle"
+            className="font-sans text-[9px] font-semibold pointer-events-none"
+            fill={sunlightMode ? '#0F172A' : '#F8FAFC'}
+          >
+            {item.name.slice(0, 14)}
+          </text>
+        )}
+      </g>
+    );
+  };
+
   return (
-    <div className="relative w-full h-full bg-surface-canvas overflow-hidden select-none">
+    <div
+      className={`relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
+        dragOverFurniturePreset ? 'ring-2 ring-inset ring-violet-500/80' : ''
+      }`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       {/* Top-Left Status Badge */}
       <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
         <div className="px-2.5 py-1 rounded-lg bg-surface-panel/90 backdrop-blur-sm border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-brand-500" />
-          Mặt bằng 2D
+          2D • {floor.name.replace(/\s*\(.*?\)/, '')}
           <span className="text-ink-muted font-normal">•</span>
           <span className="text-ink-secondary font-normal">
             {activeTool === 'wall'
@@ -505,7 +837,9 @@ export const Canvas2D: React.FC = () => {
                         ? 'Chạm vào tường để đặt Cửa sổ'
                         : activeTool === 'pin'
                           ? 'Chạm vị trí bất kỳ để gắn Ghim hiện trường'
-                          : 'Chạm đối tượng để chỉnh • Kéo nền để di chuyển'}
+                          : activeTool === 'furniture'
+                            ? 'Chạm sàn để đặt Nội thất • Nhấn Space để xoay 90°'
+                            : 'Chạm đối tượng để chỉnh • Kéo nội thất/đầu tường để di chuyển'}
           </span>
         </div>
 
@@ -518,6 +852,22 @@ export const Canvas2D: React.FC = () => {
             <Check className="w-3.5 h-3.5" /> Xong nét vẽ
           </button>
         )}
+
+        {(activeTool === 'furniture' || selection?.type === 'furniture') && (
+          <button
+            type="button"
+            onClick={() =>
+              activeTool === 'furniture'
+                ? rotateFurniturePlacement()
+                : selection?.type === 'furniture'
+                  ? rotateFurniture(selection.id, Math.PI / 2)
+                  : undefined
+            }
+            className="pointer-events-auto px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCw className="w-3.5 h-3.5" /> Xoay 90° (Space)
+          </button>
+        )}
       </div>
 
       {/* Interactive SVG Drafting Canvas */}
@@ -528,9 +878,13 @@ export const Canvas2D: React.FC = () => {
             ? 'cursor-grabbing'
             : activeTool === 'pan'
               ? 'cursor-grab'
-              : activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure' || activeTool === 'pin'
+              : activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure' || activeTool === 'pin' || activeTool === 'furniture'
                 ? 'cursor-crosshair'
-                : 'cursor-default'
+                : activeTool === 'door' || activeTool === 'window'
+                  ? openingPreview?.canFit
+                    ? 'cursor-pointer'
+                    : 'cursor-crosshair'
+                  : 'cursor-default'
         }`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
@@ -580,6 +934,28 @@ export const Canvas2D: React.FC = () => {
             );
           })}
         </g>
+
+        {/* Architectural Underlay (Ghost Walls of Below Floor for Multi-Floor Alignment) */}
+        {belowFloor && (
+          <g pointerEvents="none" opacity={0.3}>
+            {belowFloor.walls.map((w) => {
+              const s1 = worldToScreen(w.start);
+              const s2 = worldToScreen(w.end);
+              return (
+                <line
+                  key={`below-${w.id}`}
+                  x1={s1.x}
+                  y1={s1.y}
+                  x2={s2.x}
+                  y2={s2.y}
+                  stroke="#94A3B8"
+                  strokeWidth={Math.max(4, w.thickness * scale)}
+                  strokeDasharray="6 4"
+                />
+              );
+            })}
+          </g>
+        )}
 
         {/* Detected Rooms Fill + Area Labels */}
         <g>
@@ -638,7 +1014,7 @@ export const Canvas2D: React.FC = () => {
 
         {/* Architectural Walls */}
         <g>
-          {floor.walls.map((wall) => {
+          {visibleWalls.map((wall) => {
             const s1 = worldToScreen(wall.start);
             const s2 = worldToScreen(wall.end);
             const len = wallLength(wall);
@@ -712,7 +1088,7 @@ export const Canvas2D: React.FC = () => {
                       className="font-mono text-[10px] font-semibold"
                       fill={sunlightMode ? '#0F172A' : '#F8FAFC'}
                     >
-                      {formatDim(len, project.displayUnit)}
+                      {formatDimension(len, project.displayUnit)}
                     </text>
                   </g>
                 )}
@@ -730,6 +1106,7 @@ export const Canvas2D: React.FC = () => {
                       className="cursor-move"
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        pushHistorySnapshot();
                         setDraggingHandle({ wallId: wall.id, endpoint: 'start' });
                       }}
                     />
@@ -743,6 +1120,7 @@ export const Canvas2D: React.FC = () => {
                       className="cursor-move"
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        pushHistorySnapshot();
                         setDraggingHandle({ wallId: wall.id, endpoint: 'end' });
                       }}
                     />
@@ -754,22 +1132,94 @@ export const Canvas2D: React.FC = () => {
         </g>
 
         {/* Doors & Windows */}
-        <g>{floor.openings.map(renderOpeningSymbol)}</g>
+        <g>{visibleOpenings.map(renderOpeningSymbol)}</g>
+
+        {/* Furniture Elements (2D Plan Symbols, Draggable in Select Mode) */}
+        <g>{visibleFurniture.map((item) => renderFurniture2D(item, false))}</g>
+
+        {/* Live Furniture / Custom 3D Model Placement & Drag-Over Ghost Preview */}
+        {(activeTool === 'furniture' || dragOverFurniturePreset || dragOverCustomModelId) && cursorWorld && (() => {
+          const targetCustomId =
+            dragOverCustomModelId ??
+            (activeFurniturePresetId === 'custom_model' ? activeCustomModelId : null);
+          const customAsset = targetCustomId
+            ? (project.customModels ?? []).find((m) => m.id === targetCustomId)
+            : undefined;
+
+          if (customAsset) {
+            const ghostItem: FurnitureElement = {
+              id: 'ghost-custom',
+              presetId: 'custom_model',
+              customModelId: customAsset.id,
+              name: customAsset.name,
+              category: customAsset.category,
+              position: cursorWorld,
+              width: customAsset.width,
+              depth: customAsset.depth,
+              height: customAsset.height,
+              rotation: furniturePlaceRotation,
+              color: customAsset.defaultColor,
+              unitPrice: customAsset.defaultPrice,
+              phase: 'new',
+            };
+            return renderFurniture2D(ghostItem, true);
+          }
+
+          const preset = getFurniturePreset(
+            dragOverFurniturePreset && dragOverFurniturePreset !== 'custom_model'
+              ? dragOverFurniturePreset
+              : activeFurniturePresetId
+          );
+          const ghostItem: FurnitureElement = {
+            id: 'ghost',
+            presetId: preset.presetId,
+            name: preset.shortName,
+            category: preset.category,
+            position: cursorWorld,
+            width: preset.width,
+            depth: preset.depth,
+            height: preset.height,
+            rotation: furniturePlaceRotation,
+            color: preset.defaultColor,
+            unitPrice: preset.defaultPrice,
+            phase: 'new',
+          };
+          return renderFurniture2D(ghostItem, true);
+        })()}
 
         {/* Hover Preview for Opening Placement */}
         {(activeTool === 'door' || activeTool === 'window') && openingPreview && (
           <g pointerEvents="none">
             {(() => {
-              const p = worldToScreen(openingPreview.projected);
+              const p = worldToScreen(openingPreview.clampedPoint);
+              const deg = (wallAngle(openingPreview.wall) * 180) / Math.PI;
+              const wPx = openingPreview.defaultWidth * scale;
+              const tPx = Math.max(10, openingPreview.wall.thickness * scale + 6);
+              const stroke = !openingPreview.canFit
+                ? '#F43F5E'
+                : activeTool === 'door'
+                  ? '#F59E0B'
+                  : '#0EA5E9';
+              const fill = !openingPreview.canFit
+                ? 'rgba(244,63,94,0.28)'
+                : activeTool === 'door'
+                  ? 'rgba(245,158,11,0.32)'
+                  : 'rgba(14,165,233,0.32)';
               return (
-                <circle
-                  cx={p.x}
-                  cy={p.y}
-                  r={10}
-                  fill={activeTool === 'door' ? 'rgba(245,158,11,0.35)' : 'rgba(14,165,233,0.35)'}
-                  stroke={activeTool === 'door' ? '#F59E0B' : '#0EA5E9'}
-                  strokeWidth={2}
-                />
+                <g transform={`translate(${p.x}, ${p.y}) rotate(${deg})`}>
+                  <rect
+                    x={-wPx / 2}
+                    y={-tPx / 2}
+                    width={wPx}
+                    height={tPx}
+                    rx={3}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={2}
+                    strokeDasharray="4 3"
+                  />
+                  <circle cx={0} cy={0} r={4} fill={stroke} />
+                </g>
               );
             })()}
           </g>
@@ -785,12 +1235,14 @@ export const Canvas2D: React.FC = () => {
               <g
                 key={pin.id}
                 transform={`translate(${p.x}, ${p.y})`}
+                pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
                 onClick={(e) => {
+                  if (activeTool !== 'select') return;
                   e.stopPropagation();
                   setSelection({ type: 'pin', id: pin.id });
                   if (window.innerWidth < 1024) setMobileSheetOpen(true);
                 }}
-                className="cursor-pointer"
+                className={activeTool === 'select' ? 'cursor-pointer' : ''}
               >
                 {pin.severity !== 'info' && (
                   <circle r={15} fill={color} fillOpacity={0.22} />
@@ -806,6 +1258,21 @@ export const Canvas2D: React.FC = () => {
             );
           })}
         </g>
+
+        {/* Live Pin Placement Preview */}
+        {activeTool === 'pin' && cursorWorld && (
+          <g pointerEvents="none">
+            {(() => {
+              const c = worldToScreen(cursorWorld);
+              return (
+                <g transform={`translate(${c.x}, ${c.y})`}>
+                  <circle r={13} fill="rgba(139, 92, 246, 0.2)" stroke="#8B5CF6" strokeWidth={1.5} strokeDasharray="3 3" />
+                  <circle r={6} fill="#8B5CF6" fillOpacity={0.85} stroke="#FFFFFF" strokeWidth={1.8} />
+                </g>
+              );
+            })()}
+          </g>
+        )}
 
         {/* Live Wall / Room / Measure Rubber-Band Preview */}
         {(activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') && cursorWorld && (
@@ -831,7 +1298,7 @@ export const Canvas2D: React.FC = () => {
                   <g transform={`translate(${midX}, ${midY - 18})`}>
                     <rect x={-34} y={-11} width={68} height={22} rx={6} fill="#2563EB" />
                     <text x={0} y={4} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
-                      {formatDim(len, project.displayUnit)}
+                      {formatDimension(len, project.displayUnit)}
                     </text>
                   </g>
                 </>
@@ -862,7 +1329,7 @@ export const Canvas2D: React.FC = () => {
                   <g transform={`translate(${rx + rw / 2}, ${ry + rh / 2})`}>
                     <rect x={-64} y={-18} width={128} height={36} rx={8} fill="#1E293B" stroke="#3B82F6" strokeWidth={1.5} />
                     <text x={0} y={-2} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
-                      {formatDim(wM, project.displayUnit)} × {formatDim(hM, project.displayUnit)}
+                      {formatDimension(wM, project.displayUnit)} × {formatDimension(hM, project.displayUnit)}
                     </text>
                     <text x={0} y={13} textAnchor="middle" fill="#34D399" className="font-mono text-[10px] font-semibold">
                       {(wM * hM).toFixed(2)} m²
@@ -912,7 +1379,7 @@ export const Canvas2D: React.FC = () => {
               <g transform={`translate(${midX}, ${midY - 18})`}>
                 <rect x={-42} y={-12} width={84} height={24} rx={6} fill="#D97706" />
                 <text x={0} y={4} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[11px] font-bold">
-                  {formatDim(dist, project.displayUnit)}
+                  {formatDimension(dist, project.displayUnit)}
                 </text>
               </g>
             </g>

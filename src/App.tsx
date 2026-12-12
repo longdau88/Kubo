@@ -1,12 +1,15 @@
 import React, { useEffect } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
+import { DesignBar } from './components/DesignBar';
 import { ToolPalette } from './components/ToolPalette';
+import { FurnitureLibraryPanel } from './components/FurnitureLibraryPanel';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { CameraScanModal } from './components/CameraScanModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
+import { ImportModelModal } from './components/ImportModelModal';
 import { useKuboStore } from './store/useKuboStore';
 
 export const App: React.FC = () => {
@@ -47,6 +50,40 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const state = useKuboStore.getState();
+        if (state.selection) {
+          e.preventDefault();
+          if (state.selection.type === 'wall') state.deleteWall(state.selection.id);
+          else if (state.selection.type === 'opening') state.deleteOpening(state.selection.id);
+          else if (state.selection.type === 'pin') state.deletePin(state.selection.id);
+          else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
+        }
+        return;
+      }
+
+      if (e.key === ' ') {
+        const state = useKuboStore.getState();
+        if (state.activeTool === 'furniture') {
+          e.preventDefault();
+          state.rotateFurniturePlacement();
+          return;
+        }
+        if (state.selection?.type === 'furniture') {
+          e.preventDefault();
+          state.rotateFurniture(state.selection.id, Math.PI / 2);
+          return;
+        }
+      }
+
+      if (e.key.toLowerCase() === 'f') {
+        const state = useKuboStore.getState();
+        const nextOpen = state.activeTool === 'furniture' ? !state.furniturePanelOpen : true;
+        state.setFurniturePanelOpen(nextOpen);
+        state.setActiveTool('furniture');
+        return;
+      }
+
       const keyMap: Record<string, Parameters<typeof setActiveTool>[0]> = {
         v: 'select',
         h: 'pan',
@@ -73,9 +110,11 @@ export const App: React.FC = () => {
       }`}
     >
       <TopBar />
+      <DesignBar />
 
       <div className="flex-1 flex min-h-0 overflow-hidden pb-16 md:pb-0">
         <ToolPalette />
+        <FurnitureLibraryPanel />
 
         {/* Central Adaptive Workspace (2D, Split 2D/3D, or Full 3D) */}
         <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -104,6 +143,7 @@ export const App: React.FC = () => {
 
       <CameraScanModal />
       <ProjectManagerModal />
+      <ImportModelModal />
 
       {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
       {toastMessage && (

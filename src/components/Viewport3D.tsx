@@ -1,10 +1,39 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Eye, RotateCcw, Box } from 'lucide-react';
-import { useKuboStore } from '../store/useKuboStore';
-import { computeWallSolidBoxes, wallAngle } from '../core/geometry/geometryEngine';
-import type { SitePin } from '../core/schema/kuboSchema';
+import { Box, Check, Compass, Eye, Magnet, RotateCcw, RotateCw, X } from 'lucide-react';
+import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
+import {
+  applyOrthoSnap,
+  computeSnappedPoint,
+  computeWallSolidBoxes,
+  distance2D,
+  findNearestWallForOpening,
+  formatDimension,
+  roundToMm,
+  snapPoint,
+  wallAngle,
+  wallLength,
+  type OpeningSnapPreview,
+} from '../core/geometry/geometryEngine';
+import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
+import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
+import {
+  buildCustomModel3DGroup,
+  subscribeCustomModelLoaded,
+} from '../core/models/customModelLoader';
+import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
+import type {
+  CustomModelAsset,
+  FloorLevel,
+  FurnitureElement,
+  FurniturePresetId,
+  MaterialItem,
+  PhaseFilter,
+  Point2D,
+  Point3D,
+  SitePin,
+} from '../core/schema/kuboSchema';
 
 const PIN_HEX_MAP: Record<SitePin['category'], number> = {
   mep_electric: 0xf59e0b,
@@ -14,351 +43,293 @@ const PIN_HEX_MAP: Record<SitePin['category'], number> = {
   photo: 0x10b981,
 };
 
-export const Viewport3D: React.FC = () => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const { project, selection, setSelection, sunlightMode, setMobileSheetOpen } = useKuboStore();
-  const floor = project.floors[0];
+const SNAP_HEX_MAP: Record<'endpoint' | 'wall' | 'grid', number> = {
+  endpoint: 0x10b981,
+  wall: 0xf59e0b,
+  grid: 0x3b82f6,
+};
 
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const modelGroupRef = useRef<THREE.Group | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const gridRef = useRef<THREE.GridHelper | null>(null);
+interface FloatingBadgeState {
+  primary: string;
+  secondary?: string;
+  variant: 'blue' | 'amber' | 'violet' | 'rose';
+}
 
-  // Initialize Three.js WebGL Engine once
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
+interface Measure3DState {
+  start: THREE.Vector3;
+  end: THREE.Vector3 | null;
+}
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f172a);
-    sceneRef.current = scene;
-
-    const camera = new THREE.PerspectiveCamera(
-      46,
-      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.1,
-      200
-    );
-    camera.position.set(8.2, 11.5, 11.2);
-    cameraRef.current = camera;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    container.appendChild(renderer.domElement);
-    rendererRef.current = renderer;
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 2.5;
-    controls.maxDistance = 45;
-    controls.target.set(0, 1.0, 0);
-    controlsRef.current = controls;
-
-    // Architectural Studio Lighting
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.95);
-    scene.add(hemiLight);
-
-    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
-    dirLight.position.set(10, 16, 8);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 1024;
-    dirLight.shadow.mapSize.height = 1024;
-    dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 45;
-    const d = 14;
-    dirLight.shadow.camera.left = -d;
-    dirLight.shadow.camera.right = d;
-    dirLight.shadow.camera.top = d;
-    dirLight.shadow.camera.bottom = -d;
-    dirLight.shadow.bias = -0.0005;
-    scene.add(dirLight);
-
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    fillLight.position.set(-10, 8, -8);
-    scene.add(fillLight);
-
-    // Subtle ground grid
-    const grid = new THREE.GridHelper(32, 32, 0x3b82f6, 0x334155);
-    grid.position.y = -0.01;
-    scene.add(grid);
-    gridRef.current = grid;
-
-    // Ground plane to catch crisp architectural shadows
-    const groundGeo = new THREE.PlaneGeometry(60, 60);
-    const groundMat = new THREE.ShadowMaterial({ opacity: 0.22 });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.008;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    const modelGroup = new THREE.Group();
-    scene.add(modelGroup);
-    modelGroupRef.current = modelGroup;
-
-    // Raycasting for 3D selection
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let downPos = { x: 0, y: 0 };
-
-    const onPointerDown = (e: PointerEvent) => {
-      downPos = { x: e.clientX, y: e.clientY };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      // Only treat as click if user didn't drag orbit camera
-      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-
-      const hits = raycaster.intersectObjects(modelGroup.children, true);
-      for (const hit of hits) {
-        let obj: THREE.Object3D | null = hit.object;
-        while (obj) {
-          if (obj.userData?.kuboType && obj.userData?.kuboId) {
-            setSelection({ type: obj.userData.kuboType, id: obj.userData.kuboId });
-            if (window.innerWidth < 1024) setMobileSheetOpen(true);
-            return;
-          }
-          obj = obj.parent;
-        }
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => m.dispose());
+      } else {
+        mesh.material.dispose();
       }
-    };
+    }
+  });
+}
 
-    renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+function clearGroup(group: THREE.Group | null): void {
+  if (!group) return;
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    disposeObject3D(child);
+  }
+}
 
-    // ResizeObserver for smooth split-view / mobile orientation changes
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          camera.aspect = width / height;
-          camera.updateProjectionMatrix();
-          renderer.setSize(width, height);
-        }
-      }
+function createCylinderBetween(
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  radius: number,
+  material: THREE.Material
+): THREE.Mesh | null {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  if (len < 0.005) return null;
+  const geo = new THREE.CylinderGeometry(radius, radius, len, 10);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  mesh.renderOrder = 998;
+  return mesh;
+}
+
+function createPreviewWallBox(
+  start: Point2D,
+  end: Point2D,
+  height: number,
+  thickness: number,
+  fillMat: THREE.Material,
+  edgeMat: THREE.LineBasicMaterial
+): THREE.Group | null {
+  const len = distance2D(start, end);
+  if (len < 0.05) return null;
+  const angle = Math.atan2(end.y - start.y, end.x - start.x);
+  const g = new THREE.Group();
+  g.position.set(start.x, 0, start.y);
+  g.rotation.y = -angle;
+
+  const geo = new THREE.BoxGeometry(len, height, thickness);
+  const mesh = new THREE.Mesh(geo, fillMat);
+  mesh.position.set(len / 2, height / 2, 0);
+  g.add(mesh);
+
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+  edges.position.copy(mesh.position);
+  g.add(edges);
+  return g;
+}
+
+function buildFloor3DGroup(
+  floor: FloorLevel,
+  materials: MaterialItem[],
+  customModels: CustomModelAsset[],
+  phaseFilter: PhaseFilter,
+  selection: { type: string; id: string } | null,
+  options: { isActiveFloor: boolean; opacityOverride?: number }
+): THREE.Group {
+  const { isActiveFloor, opacityOverride } = options;
+  const group = new THREE.Group();
+  group.position.y = floor.elevation;
+
+  const matLookup = new Map(materials.map((m) => [m.id, m]));
+  const isFaded = opacityOverride !== undefined && opacityOverride < 0.99;
+
+  // 1. Floor Slabs from detected/defined Rooms
+  for (const room of floor.rooms) {
+    if (room.polygon.length < 3) continue;
+    const shape = new THREE.Shape();
+    shape.moveTo(room.polygon[0].x, -room.polygon[0].y);
+    for (let i = 1; i < room.polygon.length; i++) {
+      shape.lineTo(room.polygon[i].x, -room.polygon[i].y);
+    }
+    shape.closePath();
+
+    const floorGeo = new THREE.ShapeGeometry(shape);
+    const matDef = matLookup.get(room.floorMaterialId);
+    const isSelected = isActiveFloor && selection?.type === 'room' && selection.id === room.id;
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: isSelected ? 0x3b82f6 : new THREE.Color(matDef?.color ?? '#C29B6F'),
+      roughness: room.floorMaterialId.includes('tile') ? 0.35 : 0.72,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      transparent: isFaded,
+      opacity: opacityOverride ?? 1,
     });
-    ro.observe(container);
 
-    let rafId = 0;
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro.disconnect();
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      controls.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
-    };
-  }, [setSelection, setMobileSheetOpen]);
-
-  // Update background color when toggling Sunlight Mode
-  useEffect(() => {
-    if (sceneRef.current) {
-      sceneRef.current.background = new THREE.Color(sunlightMode ? 0xf1f5f9 : 0x0f172a);
-    }
-    if (gridRef.current) {
-      const mat = gridRef.current.material as THREE.Material | THREE.Material[];
-      if (Array.isArray(mat)) {
-        mat.forEach((m) => ((m as THREE.LineBasicMaterial).opacity = sunlightMode ? 0.3 : 0.45));
-      }
-    }
-  }, [sunlightMode]);
-
-  // Rebuild 3D parametric geometry whenever FloorLevel or selection changes
-  useEffect(() => {
-    const group = modelGroupRef.current;
-    if (!group) return;
-
-    // Dispose previous meshes cleanly
-    while (group.children.length > 0) {
-      const child = group.children[0];
-      group.remove(child);
-      child.traverse((node) => {
-        if ((node as THREE.Mesh).isMesh) {
-          const mesh = node as THREE.Mesh;
-          mesh.geometry.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material.dispose();
-          }
-        }
-      });
-    }
-
-    const matLookup = new Map(project.materials.map((m) => [m.id, m]));
-
-    // 1. Floor Slabs from detected/defined Rooms
-    for (const room of floor.rooms) {
-      if (room.polygon.length < 3) continue;
-      const shape = new THREE.Shape();
-      // Map 2D (x, y) to 3D ground (x, -y) before rotating -90deg around X so 3D matches 2D plan orientation!
-      shape.moveTo(room.polygon[0].x, -room.polygon[0].y);
-      for (let i = 1; i < room.polygon.length; i++) {
-        shape.lineTo(room.polygon[i].x, -room.polygon[i].y);
-      }
-      shape.closePath();
-
-      const floorGeo = new THREE.ShapeGeometry(shape);
-      const matDef = matLookup.get(room.floorMaterialId);
-      const isSelected = selection?.type === 'room' && selection.id === room.id;
-
-      const floorMat = new THREE.MeshStandardMaterial({
-        color: isSelected ? 0x3b82f6 : new THREE.Color(matDef?.color ?? '#C29B6F'),
-        roughness: room.floorMaterialId.includes('tile') ? 0.35 : 0.72,
-        metalness: 0.05,
-        side: THREE.DoubleSide,
-      });
-
-      const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-      floorMesh.rotation.x = -Math.PI / 2;
-      floorMesh.position.y = 0.015;
-      floorMesh.receiveShadow = true;
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.015;
+    floorMesh.receiveShadow = !isFaded;
+    if (isActiveFloor) {
       floorMesh.userData = { kuboType: 'room', kuboId: room.id };
-      group.add(floorMesh);
+    }
+    group.add(floorMesh);
+  }
+
+  // 2. Walls (filtered by PhaseFilter) with real 3D cutouts around Doors & Windows
+  const visibleWalls = floor.walls.filter((w) => phaseFilter === 'all' || w.phase === phaseFilter);
+
+  for (const wall of visibleWalls) {
+    const wallOpenings = floor.openings.filter((o) => o.wallId === wall.id);
+    const boxes = computeWallSolidBoxes(wall, wallOpenings);
+    const angle = wallAngle(wall);
+    const isSelected = isActiveFloor && selection?.type === 'wall' && selection.id === wall.id;
+    const matDef = matLookup.get(wall.materialId);
+
+    const wallColor = isSelected
+      ? new THREE.Color(0x3b82f6)
+      : wall.phase === 'demolish'
+        ? new THREE.Color(0xf43f5e)
+        : wall.phase === 'new'
+          ? new THREE.Color(0xd1fae5)
+          : new THREE.Color(matDef?.color ?? '#E2E8F0');
+
+    const baseOpacity = wall.phase === 'demolish' ? 0.45 : 1;
+    const finalOpacity = opacityOverride !== undefined ? Math.min(baseOpacity, opacityOverride) : baseOpacity;
+
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: wallColor,
+      roughness: 0.85,
+      metalness: 0.02,
+      transparent: finalOpacity < 0.99,
+      opacity: finalOpacity,
+    });
+
+    const wallGroup = new THREE.Group();
+    wallGroup.position.set(wall.start.x, 0, wall.start.y);
+    wallGroup.rotation.y = -angle;
+    if (isActiveFloor) {
+      wallGroup.userData = { kuboType: 'wall', kuboId: wall.id };
     }
 
-    // 2. Walls with real 3D cutouts around Doors & Windows
-    for (const wall of floor.walls) {
-      const wallOpenings = floor.openings.filter((o) => o.wallId === wall.id);
-      const boxes = computeWallSolidBoxes(wall, wallOpenings);
-      const angle = wallAngle(wall);
-      const isSelected = selection?.type === 'wall' && selection.id === wall.id;
-      const matDef = matLookup.get(wall.materialId);
+    for (const box of boxes) {
+      const segW = box.xEnd - box.xStart;
+      const segH = box.yTop - box.yBottom;
+      if (segW < 0.005 || segH < 0.005) continue;
 
-      const wallColor = isSelected
-        ? new THREE.Color(0x3b82f6)
-        : wall.phase === 'demolish'
-          ? new THREE.Color(0xf43f5e)
-          : wall.phase === 'new'
-            ? new THREE.Color(0xd1fae5)
-            : new THREE.Color(matDef?.color ?? '#E2E8F0');
+      const geo = new THREE.BoxGeometry(segW, segH, wall.thickness);
+      const mesh = new THREE.Mesh(geo, wallMat);
+      mesh.position.set(box.xStart + segW / 2, box.yBottom + segH / 2, 0);
+      mesh.castShadow = !isFaded;
+      mesh.receiveShadow = !isFaded;
+      if (isActiveFloor) {
+        mesh.userData = { kuboType: 'wall', kuboId: wall.id };
+      }
+      wallGroup.add(mesh);
+    }
 
-      const wallMat = new THREE.MeshStandardMaterial({
-        color: wallColor,
-        roughness: 0.85,
-        metalness: 0.02,
-        transparent: wall.phase === 'demolish',
-        opacity: wall.phase === 'demolish' ? 0.45 : 1,
+    // 3. Render 3D Door / Window frames & glass inside the wall cutouts
+    for (const op of wallOpenings) {
+      const opSelected = isActiveFloor && selection?.type === 'opening' && selection.id === op.id;
+      const opGroup = new THREE.Group();
+      opGroup.position.set(op.offsetFromStart, op.sillHeight + op.height / 2, 0);
+      if (isActiveFloor) {
+        opGroup.userData = { kuboType: 'opening', kuboId: op.id };
+      }
+
+      const frameThick = 0.05;
+      const frameDepth = wall.thickness + 0.03;
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: opSelected ? 0x2563eb : op.type === 'door' ? 0x78350f : 0x334155,
+        roughness: 0.5,
+        metalness: op.type === 'window' ? 0.45 : 0.1,
+        transparent: isFaded,
+        opacity: opacityOverride ?? 1,
       });
 
-      const wallGroup = new THREE.Group();
-      // Position at wall.start on 3D plane (x, 0, y) and rotate by -angle around Y
-      wallGroup.position.set(wall.start.x, 0, wall.start.y);
-      wallGroup.rotation.y = -angle;
-      wallGroup.userData = { kuboType: 'wall', kuboId: wall.id };
+      const jambGeo = new THREE.BoxGeometry(frameThick, op.height, frameDepth);
+      const leftJamb = new THREE.Mesh(jambGeo, frameMat);
+      leftJamb.position.x = -op.width / 2 + frameThick / 2;
+      const rightJamb = new THREE.Mesh(jambGeo, frameMat);
+      rightJamb.position.x = op.width / 2 - frameThick / 2;
+      opGroup.add(leftJamb, rightJamb);
 
-      for (const box of boxes) {
-        const segW = box.xEnd - box.xStart;
-        const segH = box.yTop - box.yBottom;
-        if (segW < 0.005 || segH < 0.005) continue;
+      const headGeo = new THREE.BoxGeometry(op.width, frameThick, frameDepth);
+      const topHead = new THREE.Mesh(headGeo, frameMat);
+      topHead.position.y = op.height / 2 - frameThick / 2;
+      opGroup.add(topHead);
 
-        const geo = new THREE.BoxGeometry(segW, segH, wall.thickness);
-        const mesh = new THREE.Mesh(geo, wallMat);
-        mesh.position.set(box.xStart + segW / 2, box.yBottom + segH / 2, 0);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.userData = { kuboType: 'wall', kuboId: wall.id };
-        wallGroup.add(mesh);
-      }
-
-      // 3. Render 3D Door / Window frames & glass inside the wall cutouts
-      for (const op of wallOpenings) {
-        const opSelected = selection?.type === 'opening' && selection.id === op.id;
-        const opGroup = new THREE.Group();
-        opGroup.position.set(op.offsetFromStart, op.sillHeight + op.height / 2, 0);
-        opGroup.userData = { kuboType: 'opening', kuboId: op.id };
-
-        const frameThick = 0.05;
-        const frameDepth = wall.thickness + 0.03;
-        const frameMat = new THREE.MeshStandardMaterial({
-          color: opSelected ? 0x2563eb : op.type === 'door' ? 0x78350f : 0x334155,
-          roughness: 0.5,
-          metalness: op.type === 'window' ? 0.45 : 0.1,
+      if (op.type === 'door') {
+        const panelW = Math.max(0.1, op.width - frameThick * 2);
+        const panelH = Math.max(0.1, op.height - frameThick);
+        const panelGeo = new THREE.BoxGeometry(panelW, panelH, 0.045);
+        const panelMat = new THREE.MeshStandardMaterial({
+          color: opSelected ? 0x60a5fa : 0xb45309,
+          roughness: 0.6,
+          transparent: isFaded,
+          opacity: opacityOverride ?? 1,
         });
+        const pivot = new THREE.Group();
+        pivot.position.set(-panelW / 2, -frameThick / 2, 0);
+        pivot.rotation.y = 0.48;
+        const panelMesh = new THREE.Mesh(panelGeo, panelMat);
+        panelMesh.position.x = panelW / 2;
+        panelMesh.castShadow = !isFaded;
+        pivot.add(panelMesh);
+        opGroup.add(pivot);
+      } else {
+        const sillMesh = new THREE.Mesh(headGeo, frameMat);
+        sillMesh.position.y = -op.height / 2 + frameThick / 2;
+        opGroup.add(sillMesh);
 
-        // Left & Right Jambs
-        const jambGeo = new THREE.BoxGeometry(frameThick, op.height, frameDepth);
-        const leftJamb = new THREE.Mesh(jambGeo, frameMat);
-        leftJamb.position.x = -op.width / 2 + frameThick / 2;
-        const rightJamb = new THREE.Mesh(jambGeo, frameMat);
-        rightJamb.position.x = op.width / 2 - frameThick / 2;
-        opGroup.add(leftJamb, rightJamb);
-
-        // Top Header Frame
-        const headGeo = new THREE.BoxGeometry(op.width, frameThick, frameDepth);
-        const topHead = new THREE.Mesh(headGeo, frameMat);
-        topHead.position.y = op.height / 2 - frameThick / 2;
-        opGroup.add(topHead);
-
-        if (op.type === 'door') {
-          // Slightly ajar realistic wood door panel
-          const panelW = Math.max(0.1, op.width - frameThick * 2);
-          const panelH = Math.max(0.1, op.height - frameThick);
-          const panelGeo = new THREE.BoxGeometry(panelW, panelH, 0.045);
-          const panelMat = new THREE.MeshStandardMaterial({
-            color: opSelected ? 0x60a5fa : 0xb45309,
-            roughness: 0.6,
-          });
-          const pivot = new THREE.Group();
-          pivot.position.set(-panelW / 2, -frameThick / 2, 0);
-          pivot.rotation.y = 0.48; // open ~27 degrees
-          const panelMesh = new THREE.Mesh(panelGeo, panelMat);
-          panelMesh.position.x = panelW / 2;
-          panelMesh.castShadow = true;
-          pivot.add(panelMesh);
-          opGroup.add(pivot);
-        } else {
-          // Bottom sill frame + translucent architectural glass pane
-          const sillMesh = new THREE.Mesh(headGeo, frameMat);
-          sillMesh.position.y = -op.height / 2 + frameThick / 2;
-          opGroup.add(sillMesh);
-
-          const glassGeo = new THREE.BoxGeometry(
-            Math.max(0.1, op.width - frameThick * 2),
-            Math.max(0.1, op.height - frameThick * 2),
-            0.02
-          );
-          const glassMat = new THREE.MeshPhysicalMaterial({
-            color: opSelected ? 0x3b82f6 : 0x7dd3fc,
-            transparent: true,
-            opacity: 0.36,
-            roughness: 0.1,
-            metalness: 0.1,
-          });
-          const glassMesh = new THREE.Mesh(glassGeo, glassMat);
-          opGroup.add(glassMesh);
-        }
-
-        wallGroup.add(opGroup);
+        const glassGeo = new THREE.BoxGeometry(
+          Math.max(0.1, op.width - frameThick * 2),
+          Math.max(0.1, op.height - frameThick * 2),
+          0.02
+        );
+        const glassMat = new THREE.MeshPhysicalMaterial({
+          color: opSelected ? 0x3b82f6 : 0x7dd3fc,
+          transparent: true,
+          opacity: isFaded ? Math.min(0.2, opacityOverride ?? 0.2) : 0.36,
+          roughness: 0.1,
+          metalness: 0.1,
+        });
+        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+        opGroup.add(glassMesh);
       }
 
-      group.add(wallGroup);
+      wallGroup.add(opGroup);
     }
 
-    // 4. 3D Site Pins (MEP / Defect / Notes)
+    group.add(wallGroup);
+  }
+
+  // 4. 3D Furniture & Custom Imported 3D Model Elements (filtered by PhaseFilter)
+  const visibleFurniture = (floor.furniture ?? []).filter(
+    (f) => phaseFilter === 'all' || f.phase === phaseFilter
+  );
+  const customModelMap = new Map(customModels.map((m) => [m.id, m]));
+  for (const item of visibleFurniture) {
+    const isSelected = isActiveFloor && selection?.type === 'furniture' && selection.id === item.id;
+    const furnGroup =
+      item.presetId === 'custom_model'
+        ? buildCustomModel3DGroup(
+            item,
+            item.customModelId ? customModelMap.get(item.customModelId) : undefined,
+            { isSelected, opacityOverride }
+          )
+        : buildFurniture3DGroup(item, {
+            isSelected,
+            opacityOverride,
+          });
+    if (!isActiveFloor) {
+      furnGroup.userData = {};
+    }
+    group.add(furnGroup);
+  }
+
+  // 5. 3D Site Pins (active floor only so multi-floor stays clean)
+  if (isActiveFloor) {
     for (const pin of floor.pins) {
       const isSelected = selection?.type === 'pin' && selection.id === pin.id;
       const color = isSelected ? 0x2563eb : PIN_HEX_MAP[pin.category];
@@ -367,7 +338,7 @@ export const Viewport3D: React.FC = () => {
       pinGroup.position.set(pin.position.x, 0, pin.position.y);
       pinGroup.userData = { kuboType: 'pin', kuboId: pin.id };
 
-      const height = Math.max(0.5, pin.position.z);
+      const height = Math.max(0.3, pin.position.z);
       const stemGeo = new THREE.CylinderGeometry(0.02, 0.02, height, 8);
       const stemMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.25 });
       const stem = new THREE.Mesh(stemGeo, stemMat);
@@ -388,36 +359,1699 @@ export const Viewport3D: React.FC = () => {
 
       group.add(pinGroup);
     }
-  }, [floor, project.materials, selection]);
+  }
 
-  const setCameraPreset = (preset: 'iso' | 'top' | 'front') => {
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-    ctrl.target.set(0, 1.0, 0);
-    if (preset === 'iso') {
-      cam.position.set(9.5, 9.2, 10.5);
-    } else if (preset === 'top') {
-      cam.position.set(0, 16, 0.01);
-    } else {
-      cam.position.set(0, 4.2, 12.5);
-    }
-    ctrl.update();
+  return group;
+}
+
+export const Viewport3D: React.FC = () => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const floatingLabelElRef = useRef<HTMLDivElement>(null);
+
+  const {
+    project,
+    activeFloorIndex,
+    showAllFloors3D,
+    phaseFilter,
+    activeTool,
+    activeFurniturePresetId,
+    activeCustomModelId,
+    furniturePlaceRotation,
+    rotateFurniturePlacement,
+    selection,
+    setSelection,
+    sunlightMode,
+    orthoSnap,
+    toggleOrthoSnap,
+    gridSnap,
+    toggleGridSnap,
+    defaultWallThickness,
+    setDefaultWallThickness,
+    addWall,
+    addRectangularRoom,
+    updateWall,
+    pushHistorySnapshot,
+    addOpening,
+    addPin,
+    addFurniture,
+    addCustomModelInstance,
+    updateFurniture,
+    rotateFurniture,
+    showToast,
+    cameraFitNonce,
+    setMobileSheetOpen,
+  } = useKuboStore();
+
+  const floor = getActiveFloor(project, activeFloorIndex);
+  const floorElevation = floor.elevation;
+
+  const visibleWalls = useMemo(
+    () => floor.walls.filter((w) => phaseFilter === 'all' || w.phase === phaseFilter),
+    [floor.walls, phaseFilter]
+  );
+
+  // Three.js persistent refs
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const contextFloorsGroupRef = useRef<THREE.Group | null>(null);
+  const modelGroupRef = useRef<THREE.Group | null>(null);
+  const handlesGroupRef = useRef<THREE.Group | null>(null);
+  const previewGroupRef = useRef<THREE.Group | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const shadowGroundRef = useRef<THREE.Mesh | null>(null);
+  const prevElevationRef = useRef<number>(floorElevation);
+
+  // Interactive 3D drafting states
+  const [drawStart, setDrawStart] = useState<Point2D | null>(null);
+  const [roomStart, setRoomStart] = useState<Point2D | null>(null);
+  const [measurePts, setMeasurePts] = useState<Measure3DState | null>(null);
+  const [cursor2D, setCursor2D] = useState<Point2D | null>(null);
+  const [cursor3D, setCursor3D] = useState<THREE.Vector3 | null>(null);
+  const [snapKind, setSnapKind] = useState<'endpoint' | 'wall' | 'grid'>('grid');
+  const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
+  const [pinPreview, setPinPreview] = useState<Point3D | null>(null);
+  const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
+  const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
+  const [customModelVersion, setCustomModelVersion] = useState(0);
+  const [floatingBadge, setFloatingBadge] = useState<FloatingBadgeState | null>(null);
+  const [hoveringHandle, setHoveringHandle] = useState(false);
+  const [isDraggingCamera, setIsDraggingCamera] = useState(false);
+
+  // Refs synced with latest state for WebGL DOM listeners & 60fps animation loop
+  const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
+  const draggingHandleRef = useRef<{ wallId: string; endpoint: 'start' | 'end' } | null>(null);
+  const draggingFurnitureRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+
+  const latestRef = useRef({
+    project,
+    floor,
+    visibleWalls,
+    floorElevation,
+    phaseFilter,
+    activeTool,
+    activeFurniturePresetId,
+    activeCustomModelId,
+    furniturePlaceRotation,
+    selection,
+    orthoSnap,
+    gridSnap,
+    defaultWallThickness,
+    drawStart,
+    roomStart,
+    measurePts,
+    setSelection,
+    setMobileSheetOpen,
+    addWall,
+    addRectangularRoom,
+    updateWall,
+    pushHistorySnapshot,
+    addOpening,
+    addPin,
+    addFurniture,
+    addCustomModelInstance,
+    updateFurniture,
+    showToast,
+  });
+
+  latestRef.current = {
+    project,
+    floor,
+    visibleWalls,
+    floorElevation,
+    phaseFilter,
+    activeTool,
+    activeFurniturePresetId,
+    activeCustomModelId,
+    furniturePlaceRotation,
+    selection,
+    orthoSnap,
+    gridSnap,
+    defaultWallThickness,
+    drawStart,
+    roomStart,
+    measurePts,
+    setSelection,
+    setMobileSheetOpen,
+    addWall,
+    addRectangularRoom,
+    updateWall,
+    pushHistorySnapshot,
+    addOpening,
+    addPin,
+    addFurniture,
+    addCustomModelInstance,
+    updateFurniture,
+    showToast,
   };
 
+  // Re-render 3D scene automatically when an async IndexedDB custom 3D model finishes loading
+  useEffect(() => {
+    return subscribeCustomModelLoaded(() => {
+      setCustomModelVersion((v) => v + 1);
+    });
+  }, []);
+
+  const clearDrafting = useCallback(() => {
+    setDrawStart(null);
+    setRoomStart(null);
+    setMeasurePts(null);
+    setOpeningPreview(null);
+    setPinPreview(null);
+    setFloatingBadge(null);
+    labelWorldPosRef.current = null;
+  }, []);
+
+  // Cancel active drafting chains on tool switch, floor switch, or Escape
+  useEffect(() => {
+    clearDrafting();
+    setCursor2D(null);
+    setCursor3D(null);
+  }, [activeTool, activeFloorIndex, clearDrafting]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearDrafting();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [clearDrafting]);
+
+  // Helper to raycast client coordinates onto active floor elevation plane
+  const raycastClientToActiveFloor = useCallback((clientX: number, clientY: number): Point2D | null => {
+    const renderer = rendererRef.current;
+    const camera = cameraRef.current;
+    if (!renderer || !camera) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -latestRef.current.floorElevation);
+    const out = new THREE.Vector3();
+    if (!rc.ray.intersectPlane(plane, out)) return null;
+    if (Math.hypot(out.x, out.z) > 120) return null;
+    return { x: out.x, y: out.z };
+  }, []);
+
+  // Initialize Three.js WebGL Engine once
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f172a);
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(
+      46,
+      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
+      0.1,
+      250
+    );
+    camera.position.set(8.2, 11.5, 11.2);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.screenSpacePanning = false;
+    controls.maxPolarAngle = Math.PI / 2 - 0.04;
+    controls.minDistance = 2.0;
+    controls.maxDistance = 75;
+    controls.target.set(0, 1.0, 0);
+    controlsRef.current = controls;
+
+    // Architectural Studio Lighting
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.95);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    dirLight.position.set(12, 22, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 1024;
+    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 65;
+    const d = 16;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    fillLight.position.set(-10, 10, -8);
+    scene.add(fillLight);
+
+    // Subtle ground grid (tracks active floor elevation)
+    const grid = new THREE.GridHelper(36, 36, 0x3b82f6, 0x334155);
+    grid.position.y = -0.01;
+    scene.add(grid);
+    gridRef.current = grid;
+
+    // Ground plane to catch crisp architectural shadows
+    const groundGeo = new THREE.PlaneGeometry(80, 80);
+    const groundMat = new THREE.ShadowMaterial({ opacity: 0.22 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.008;
+    ground.receiveShadow = true;
+    scene.add(ground);
+    shadowGroundRef.current = ground;
+
+    const contextFloorsGroup = new THREE.Group();
+    scene.add(contextFloorsGroup);
+    contextFloorsGroupRef.current = contextFloorsGroup;
+
+    const modelGroup = new THREE.Group();
+    scene.add(modelGroup);
+    modelGroupRef.current = modelGroup;
+
+    const handlesGroup = new THREE.Group();
+    scene.add(handlesGroup);
+    handlesGroupRef.current = handlesGroup;
+
+    const previewGroup = new THREE.Group();
+    scene.add(previewGroup);
+    previewGroupRef.current = previewGroup;
+
+    // Raycasting helpers
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    const hitVec = new THREE.Vector3();
+
+    const setRayFromClient = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      return true;
+    };
+
+    const raycastGround = (clientX: number, clientY: number): Point2D | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -latestRef.current.floorElevation);
+      const intersected = raycaster.ray.intersectPlane(plane, hitVec);
+      if (!intersected) return null;
+      if (Math.hypot(hitVec.x, hitVec.z) > 120) return null;
+      return { x: hitVec.x, y: hitVec.z };
+    };
+
+    const raycastOpening = (clientX: number, clientY: number, type: 'door' | 'window'): OpeningSnapPreview | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const { visibleWalls: currWalls } = latestRef.current;
+
+      const hits = raycaster.intersectObjects(modelGroup.children, true);
+      for (const hit of hits) {
+        let obj: THREE.Object3D | null = hit.object;
+        while (obj) {
+          if (obj.userData?.kuboType === 'wall' && obj.userData?.kuboId) {
+            return findNearestWallForOpening(
+              { x: hit.point.x, y: hit.point.z },
+              currWalls,
+              type,
+              0.75,
+              obj.userData.kuboId
+            );
+          }
+          obj = obj.parent;
+        }
+      }
+
+      const groundPt = raycastGround(clientX, clientY);
+      if (!groundPt) return null;
+      return findNearestWallForOpening(groundPt, currWalls, type, 0.55);
+    };
+
+    const raycastPin = (clientX: number, clientY: number): Point3D | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const { visibleWalls: currWalls, floorElevation: elev, orthoSnap: currOrtho, gridSnap: currGrid } = latestRef.current;
+
+      const hits = raycaster.intersectObjects(modelGroup.children, true);
+      for (const hit of hits) {
+        let obj: THREE.Object3D | null = hit.object;
+        while (obj) {
+          if (obj.userData?.kuboType === 'wall' || obj.userData?.kuboType === 'opening') {
+            return {
+              x: roundToMm(hit.point.x),
+              y: roundToMm(hit.point.z),
+              z: roundToMm(Math.max(0.2, Math.min(4.0, hit.point.y - elev))),
+            };
+          }
+          obj = obj.parent;
+        }
+      }
+
+      const groundPt = raycastGround(clientX, clientY);
+      if (!groundPt) return null;
+      const snapped = computeSnappedPoint(groundPt, currWalls, {
+        orthoSnap: currOrtho,
+        gridSnap: currGrid,
+      });
+      return { x: snapped.point.x, y: snapped.point.y, z: 1.5 };
+    };
+
+    const raycastMeasure = (
+      clientX: number,
+      clientY: number,
+      anchor: THREE.Vector3 | null
+    ): { point3D: THREE.Vector3; kind: 'endpoint' | 'wall' | 'grid' } | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const { visibleWalls: currWalls, floorElevation: elev, orthoSnap: currOrtho, gridSnap: currGrid } = latestRef.current;
+
+      const hits = raycaster.intersectObjects(modelGroup.children, true);
+      for (const hit of hits) {
+        let obj: THREE.Object3D | null = hit.object;
+        while (obj) {
+          if (obj.userData?.kuboType === 'wall' && obj.userData?.kuboId) {
+            const wall = currWalls.find((w) => w.id === obj!.userData.kuboId);
+            const localY = hit.point.y - elev;
+            if (wall && localY > 0.12) {
+              const horiz = computeSnappedPoint(
+                { x: hit.point.x, y: hit.point.z },
+                currWalls,
+                { orthoSnap: false, gridSnap: currGrid, endpointTolerance: 0.25 }
+              );
+              let snappedLocalY = roundToMm(localY);
+              if (currGrid) {
+                if (Math.abs(snappedLocalY - wall.height) < 0.2) snappedLocalY = wall.height;
+                else if (Math.abs(snappedLocalY) < 0.2) snappedLocalY = 0;
+                else snappedLocalY = roundToMm(Math.round(snappedLocalY / 0.1) * 0.1);
+              }
+              return {
+                point3D: new THREE.Vector3(horiz.point.x, snappedLocalY, horiz.point.y),
+                kind: horiz.kind,
+              };
+            }
+          }
+          obj = obj.parent;
+        }
+      }
+
+      const groundPt = raycastGround(clientX, clientY);
+      if (!groundPt) return null;
+      const anchor2D = anchor && anchor.y <= 0.05 ? { x: anchor.x, y: anchor.z } : null;
+      const snapped = computeSnappedPoint(groundPt, currWalls, {
+        anchor: anchor2D,
+        orthoSnap: currOrtho,
+        gridSnap: currGrid,
+      });
+      return {
+        point3D: new THREE.Vector3(snapped.point.x, 0, snapped.point.y),
+        kind: snapped.kind,
+      };
+    };
+
+    let downPos = { x: 0, y: 0 };
+    let downButton = -1;
+    let pointerStartedOnCanvas = false;
+
+    // Capture-phase pointerdown so wall handles & selected furniture drag intercept BEFORE OrbitControls
+    const onPointerDownCapture = (e: PointerEvent) => {
+      pointerStartedOnCanvas = true;
+      downPos = { x: e.clientX, y: e.clientY };
+      downButton = e.button;
+
+      const state = latestRef.current;
+
+      if (e.button === 0 && state.activeTool === 'select') {
+        if (handlesGroup.children.length > 0 && setRayFromClient(e.clientX, e.clientY)) {
+          const handleHits = raycaster.intersectObjects(handlesGroup.children, true);
+          for (const hit of handleHits) {
+            let obj: THREE.Object3D | null = hit.object;
+            while (obj) {
+              if (obj.userData?.kuboHandle && obj.userData?.wallId) {
+                e.stopPropagation();
+                e.preventDefault();
+                state.pushHistorySnapshot();
+                draggingHandleRef.current = {
+                  wallId: obj.userData.wallId,
+                  endpoint: obj.userData.kuboHandle,
+                };
+                controls.enabled = false;
+                try {
+                  renderer.domElement.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+              obj = obj.parent;
+            }
+          }
+        }
+
+        // If a furniture item is already selected and user grabs it, drag it across the 3D floor!
+        if (state.selection?.type === 'furniture' && setRayFromClient(e.clientX, e.clientY)) {
+          const hits = raycaster.intersectObjects(modelGroup.children, true);
+          for (const hit of hits) {
+            let obj: THREE.Object3D | null = hit.object;
+            while (obj) {
+              if (obj.userData?.kuboType === 'furniture' && obj.userData?.kuboId === state.selection.id) {
+                const furn = (state.floor.furniture ?? []).find((f) => f.id === state.selection?.id);
+                const groundPt = raycastGround(e.clientX, e.clientY);
+                if (furn && groundPt) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  state.pushHistorySnapshot();
+                  draggingFurnitureRef.current = {
+                    id: furn.id,
+                    offsetX: groundPt.x - furn.position.x,
+                    offsetY: groundPt.y - furn.position.y,
+                  };
+                  controls.enabled = false;
+                  try {
+                    renderer.domElement.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  return;
+                }
+              }
+              obj = obj.parent;
+            }
+          }
+        }
+      }
+
+      if (state.activeTool === 'pan' && e.button === 0) {
+        setIsDraggingCamera(true);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const state = latestRef.current;
+
+      // 1a. Active 3D furniture drag
+      if (draggingFurnitureRef.current) {
+        const drag = draggingFurnitureRef.current;
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const rawX = groundPt.x - drag.offsetX;
+        const rawY = groundPt.y - drag.offsetY;
+        const nextPos = state.gridSnap
+          ? { x: roundToMm(Math.round(rawX / 0.1) * 0.1), y: roundToMm(Math.round(rawY / 0.1) * 0.1) }
+          : { x: roundToMm(rawX), y: roundToMm(rawY) };
+        state.updateFurniture(drag.id, { position: nextPos }, { skipHistory: true });
+
+        const furn = (state.floor.furniture ?? []).find((f) => f.id === drag.id);
+        labelWorldPosRef.current = new THREE.Vector3(
+          nextPos.x,
+          state.floorElevation + (furn?.height ?? 1) + 0.35,
+          nextPos.y
+        );
+        setFloatingBadge({
+          primary: furn?.name ?? 'Nội thất',
+          secondary: `X: ${nextPos.x.toFixed(2)}m • Y: ${nextPos.y.toFixed(2)}m`,
+          variant: 'violet',
+        });
+        return;
+      }
+
+      // 1b. Active 3D wall endpoint handle drag
+      if (draggingHandleRef.current) {
+        const drag = draggingHandleRef.current;
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const wall = state.floor.walls.find((w) => w.id === drag.wallId);
+        if (!wall) return;
+        const otherWalls = state.floor.walls.filter((w) => w.id !== drag.wallId);
+        const anchor = drag.endpoint === 'start' ? wall.end : wall.start;
+        const orthoRaw = applyOrthoSnap(anchor, groundPt, state.orthoSnap);
+        const nextPt = state.gridSnap
+          ? snapPoint(orthoRaw, otherWalls, 0.1, 0.25).point
+          : { x: roundToMm(orthoRaw.x), y: roundToMm(orthoRaw.y) };
+
+        state.updateWall(drag.wallId, { [drag.endpoint]: nextPt }, { skipHistory: true });
+
+        const newLen = distance2D(anchor, nextPt);
+        labelWorldPosRef.current = new THREE.Vector3(
+          (anchor.x + nextPt.x) / 2,
+          state.floorElevation + wall.height + 0.35,
+          (anchor.y + nextPt.y) / 2
+        );
+        setFloatingBadge({
+          primary: formatDimension(newLen, state.project.displayUnit),
+          variant: 'blue',
+        });
+        return;
+      }
+
+      // Skip hover preview updates while user is dragging camera or hovering outside canvas
+      if (e.buttons !== 0 || e.target !== renderer.domElement) return;
+
+      // 2. Hover feedback on handles / selected furniture in Select mode
+      if (state.activeTool === 'select') {
+        if (handlesGroup.children.length > 0 && setRayFromClient(e.clientX, e.clientY)) {
+          const hits = raycaster.intersectObjects(handlesGroup.children, true);
+          setHoveringHandle(hits.length > 0);
+        } else {
+          setHoveringHandle(false);
+        }
+        return;
+      }
+
+      // 3. Wall / Room / Furniture drafting hover
+      if (state.activeTool === 'wall' || state.activeTool === 'room' || state.activeTool === 'furniture') {
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) {
+          setCursor2D(null);
+          return;
+        }
+        const anchor = state.activeTool === 'wall' ? state.drawStart : null;
+        const snapped = computeSnappedPoint(groundPt, state.visibleWalls, {
+          anchor,
+          orthoSnap: state.orthoSnap,
+          gridSnap: state.gridSnap,
+        });
+        setCursor2D(snapped.point);
+        setSnapKind(snapped.kind);
+        return;
+      }
+
+      // 4. Door / Window hover
+      if (state.activeTool === 'door' || state.activeTool === 'window') {
+        const best = raycastOpening(e.clientX, e.clientY, state.activeTool);
+        setOpeningPreview(best);
+        return;
+      }
+
+      // 5. Measure 3D hover
+      if (state.activeTool === 'measure') {
+        const anchor = state.measurePts && !state.measurePts.end ? state.measurePts.start : null;
+        const res = raycastMeasure(e.clientX, e.clientY, anchor);
+        if (res) {
+          setCursor3D(res.point3D);
+          setCursor2D({ x: res.point3D.x, y: res.point3D.z });
+          setSnapKind(res.kind);
+        } else {
+          setCursor3D(null);
+          setCursor2D(null);
+        }
+        return;
+      }
+
+      // 6. Pin 3D hover
+      if (state.activeTool === 'pin') {
+        const pos = raycastPin(e.clientX, e.clientY);
+        setPinPreview(pos);
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      setIsDraggingCamera(false);
+
+      if (draggingFurnitureRef.current) {
+        draggingFurnitureRef.current = null;
+        pointerStartedOnCanvas = false;
+        downButton = -1;
+        controls.enabled = true;
+        labelWorldPosRef.current = null;
+        setFloatingBadge(null);
+        return;
+      }
+
+      if (draggingHandleRef.current) {
+        draggingHandleRef.current = null;
+        pointerStartedOnCanvas = false;
+        downButton = -1;
+        controls.enabled = true;
+        labelWorldPosRef.current = null;
+        setFloatingBadge(null);
+        return;
+      }
+
+      if (!pointerStartedOnCanvas) return;
+      pointerStartedOnCanvas = false;
+      const button = downButton;
+      downButton = -1;
+
+      const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      const state = latestRef.current;
+
+      // Right-click tap cancels active drafting chain
+      if (button === 2 && moved < 6) {
+        setDrawStart(null);
+        setRoomStart(null);
+        setMeasurePts(null);
+        setFloatingBadge(null);
+        labelWorldPosRef.current = null;
+        return;
+      }
+
+      if (button !== 0 || moved > 6) return;
+      if (state.activeTool === 'pan') return;
+
+      // Select tool
+      if (state.activeTool === 'select') {
+        if (!setRayFromClient(e.clientX, e.clientY)) return;
+        const hits = raycaster.intersectObjects(modelGroup.children, true);
+        for (const hit of hits) {
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj) {
+            if (obj.userData?.kuboType && obj.userData?.kuboId) {
+              state.setSelection({ type: obj.userData.kuboType, id: obj.userData.kuboId });
+              if (window.innerWidth < 1024) state.setMobileSheetOpen(true);
+              return;
+            }
+            obj = obj.parent;
+          }
+        }
+        state.setSelection(null);
+        return;
+      }
+
+      // Wall tool
+      if (state.activeTool === 'wall') {
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const { point } = computeSnappedPoint(groundPt, state.visibleWalls, {
+          anchor: state.drawStart,
+          orthoSnap: state.orthoSnap,
+          gridSnap: state.gridSnap,
+        });
+        if (!state.drawStart) {
+          setDrawStart(point);
+          setCursor2D(point);
+        } else {
+          const created = state.addWall(state.drawStart, point, 'manual');
+          if (created) {
+            setDrawStart(created.end);
+            setCursor2D(created.end);
+          }
+        }
+        return;
+      }
+
+      // Room tool
+      if (state.activeTool === 'room') {
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const { point } = computeSnappedPoint(groundPt, state.visibleWalls, {
+          orthoSnap: state.orthoSnap,
+          gridSnap: state.gridSnap,
+        });
+        if (!state.roomStart) {
+          setRoomStart(point);
+          setCursor2D(point);
+        } else {
+          const created = state.addRectangularRoom(state.roomStart, point);
+          if (!created) {
+            state.showToast('Phòng quá nhỏ (tối thiểu 0.4m × 0.4m)');
+          }
+          setRoomStart(null);
+        }
+        return;
+      }
+
+      // Furniture / Custom 3D Model click-to-place tool
+      if (state.activeTool === 'furniture') {
+        const groundPt = raycastGround(e.clientX, e.clientY);
+        if (!groundPt) return;
+        const { point } = computeSnappedPoint(groundPt, state.visibleWalls, {
+          orthoSnap: false,
+          gridSnap: state.gridSnap,
+        });
+        if (state.activeFurniturePresetId === 'custom_model' && state.activeCustomModelId) {
+          state.addCustomModelInstance(state.activeCustomModelId, point);
+        } else {
+          state.addFurniture(state.activeFurniturePresetId, point);
+        }
+        return;
+      }
+
+      // Door / Window tool
+      if (state.activeTool === 'door' || state.activeTool === 'window') {
+        const target = raycastOpening(e.clientX, e.clientY, state.activeTool);
+        if (target) {
+          const created = state.addOpening(target.wall.id, state.activeTool, target.offset);
+          if (!created) {
+            state.showToast(
+              state.activeTool === 'door'
+                ? 'Đoạn tường quá ngắn để đặt Cửa đi (cần ≥ 1.05m)'
+                : 'Đoạn tường quá ngắn để đặt Cửa sổ (cần ≥ 1.55m)'
+            );
+          }
+        } else {
+          state.showToast('Hãy chạm trực tiếp lên tường 3D để đặt cửa');
+        }
+        return;
+      }
+
+      // Measure tool
+      if (state.activeTool === 'measure') {
+        const anchor = state.measurePts && !state.measurePts.end ? state.measurePts.start : null;
+        const res = raycastMeasure(e.clientX, e.clientY, anchor);
+        if (!res) return;
+        if (!state.measurePts || state.measurePts.end) {
+          setMeasurePts({ start: res.point3D.clone(), end: null });
+          setCursor3D(res.point3D.clone());
+        } else {
+          setMeasurePts({ start: state.measurePts.start.clone(), end: res.point3D.clone() });
+        }
+        return;
+      }
+
+      // Pin tool
+      if (state.activeTool === 'pin') {
+        const pos = raycastPin(e.clientX, e.clientY);
+        if (!pos) return;
+        state.addPin(pos, 'note');
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (draggingHandleRef.current || draggingFurnitureRef.current) return;
+      setHoveringHandle(false);
+      setOpeningPreview(null);
+      setPinPreview(null);
+      setCursor2D(null);
+      setCursor3D(null);
+    };
+
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          camera.aspect = width / height;
+          camera.updateProjectionMatrix();
+          renderer.setSize(width, height);
+        }
+      }
+    });
+    ro.observe(container);
+
+    const projected = new THREE.Vector3();
+    let rafId = 0;
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+
+      const labelEl = floatingLabelElRef.current;
+      const worldPos = labelWorldPosRef.current;
+      if (labelEl) {
+        if (worldPos) {
+          projected.copy(worldPos).project(camera);
+          if (projected.z >= -1 && projected.z <= 1) {
+            const sx = (projected.x * 0.5 + 0.5) * container.clientWidth;
+            const sy = (-projected.y * 0.5 + 0.5) * container.clientHeight;
+            labelEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -120%)`;
+            labelEl.style.opacity = '1';
+          } else {
+            labelEl.style.opacity = '0';
+          }
+        } else {
+          labelEl.style.opacity = '0';
+        }
+      }
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+      clearGroup(contextFloorsGroup);
+      clearGroup(modelGroup);
+      clearGroup(handlesGroup);
+      clearGroup(previewGroup);
+      controls.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  // Configure OrbitControls mouse & touch bindings per active tool
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    controls.screenSpacePanning = false;
+    if (activeTool === 'pan') {
+      controls.mouseButtons = {
+        LEFT: THREE.MOUSE.PAN,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.ROTATE,
+      };
+      controls.touches = {
+        ONE: THREE.TOUCH.PAN,
+        TWO: THREE.TOUCH.DOLLY_ROTATE,
+      };
+    } else {
+      controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+      controls.touches = {
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN,
+      };
+    }
+    controls.update();
+  }, [activeTool]);
+
+  // Shift grid, shadow plane, and camera elevation smoothly when active floor changes
+  useEffect(() => {
+    if (gridRef.current) {
+      gridRef.current.position.y = floorElevation - 0.01;
+    }
+    if (shadowGroundRef.current) {
+      shadowGroundRef.current.position.y = floorElevation - 0.008;
+    }
+    const deltaY = floorElevation - prevElevationRef.current;
+    if (Math.abs(deltaY) > 0.001 && cameraRef.current && controlsRef.current) {
+      cameraRef.current.position.y += deltaY;
+      controlsRef.current.target.y += deltaY;
+      controlsRef.current.update();
+    }
+    prevElevationRef.current = floorElevation;
+  }, [floorElevation]);
+
+  // Update background color when toggling Sunlight Mode
+  useEffect(() => {
+    if (sceneRef.current) {
+      sceneRef.current.background = new THREE.Color(sunlightMode ? 0xf1f5f9 : 0x0f172a);
+    }
+    if (gridRef.current) {
+      const mat = gridRef.current.material as THREE.Material | THREE.Material[];
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => ((m as THREE.LineBasicMaterial).opacity = sunlightMode ? 0.3 : 0.45));
+      }
+    }
+  }, [sunlightMode]);
+
+  // Rebuild 3D parametric geometry for Active Floor + Multi-Floor Context Floors
+  useEffect(() => {
+    const activeGroup = modelGroupRef.current;
+    const contextGroup = contextFloorsGroupRef.current;
+    if (!activeGroup || !contextGroup) return;
+
+    clearGroup(activeGroup);
+    clearGroup(contextGroup);
+
+    // Active floor (interactive)
+    const customModels = project.customModels ?? [];
+    const activeBuilt = buildFloor3DGroup(floor, project.materials, customModels, phaseFilter, selection, {
+      isActiveFloor: true,
+    });
+    activeGroup.add(activeBuilt);
+
+    // Other floors stacked at their real elevation when showAllFloors3D is ON
+    if (showAllFloors3D && project.floors.length > 1) {
+      project.floors.forEach((fl, idx) => {
+        if (idx === activeFloorIndex) return;
+        const isAbove = idx > activeFloorIndex;
+        const built = buildFloor3DGroup(fl, project.materials, customModels, phaseFilter, null, {
+          isActiveFloor: false,
+          opacityOverride: isAbove ? 0.22 : 0.88,
+        });
+        contextGroup.add(built);
+      });
+    }
+  }, [
+    project.floors,
+    project.materials,
+    project.customModels,
+    floor,
+    activeFloorIndex,
+    showAllFloors3D,
+    phaseFilter,
+    selection,
+    customModelVersion,
+  ]);
+
+  // Render draggable 3D wall endpoint handles when a Wall is selected in Select mode
+  useEffect(() => {
+    const handles = handlesGroupRef.current;
+    if (!handles) return;
+    clearGroup(handles);
+    handles.position.y = floorElevation;
+
+    if (activeTool !== 'select' || selection?.type !== 'wall') {
+      setHoveringHandle(false);
+      return;
+    }
+
+    const wall = visibleWalls.find((w) => w.id === selection.id);
+    if (!wall) return;
+
+    const endpoints: Array<{ key: 'start' | 'end'; pt: Point2D }> = [
+      { key: 'start', pt: wall.start },
+      { key: 'end', pt: wall.end },
+    ];
+
+    for (const ep of endpoints) {
+      const handleGroup = new THREE.Group();
+      handleGroup.position.set(ep.pt.x, 0, ep.pt.y);
+      handleGroup.userData = { kuboHandle: ep.key, wallId: wall.id };
+
+      const topY = wall.height + 0.24;
+
+      const poleGeo = new THREE.CylinderGeometry(0.035, 0.035, topY, 12);
+      const poleMat = new THREE.MeshStandardMaterial({
+        color: 0x3b82f6,
+        emissive: 0x2563eb,
+        emissiveIntensity: 0.55,
+      });
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.y = topY / 2;
+      handleGroup.add(pole);
+
+      const knobGeo = new THREE.SphereGeometry(0.18, 18, 18);
+      const knobMat = new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        emissive: 0x3b82f6,
+        emissiveIntensity: 0.55,
+        roughness: 0.25,
+      });
+      const knob = new THREE.Mesh(knobGeo, knobMat);
+      knob.position.y = topY;
+      handleGroup.add(knob);
+
+      const ringGeo = new THREE.RingGeometry(0.18, 0.26, 24);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.03;
+      handleGroup.add(ring);
+
+      handles.add(handleGroup);
+    }
+  }, [activeTool, selection, visibleWalls, floorElevation]);
+
+  // Render live 3D interactive previews for Wall, Room, Door, Window, Measure, Pin, Furniture
+  useEffect(() => {
+    const preview = previewGroupRef.current;
+    if (!preview) return;
+    clearGroup(preview);
+    preview.position.y = floorElevation;
+
+    if (draggingHandleRef.current || draggingFurnitureRef.current) return;
+
+    const ceilingH = floor.defaultCeilingHeight;
+
+    // 1. Live 3D Furniture / Custom 3D Model Ghost Preview (click-to-place OR HTML5 drag-over!)
+    if ((activeTool === 'furniture' || dragOverFurniturePreset || dragOverCustomModelId) && cursor2D) {
+      const targetCustomId =
+        dragOverCustomModelId ??
+        (activeFurniturePresetId === 'custom_model' ? activeCustomModelId : null);
+      const customAsset = targetCustomId
+        ? (project.customModels ?? []).find((m) => m.id === targetCustomId)
+        : undefined;
+      const rotDeg = Math.round(((furniturePlaceRotation * 180) / Math.PI) % 360);
+
+      if (customAsset) {
+        const ghostElem: FurnitureElement = {
+          id: 'ghost-custom-3d',
+          presetId: 'custom_model',
+          customModelId: customAsset.id,
+          name: customAsset.name,
+          category: customAsset.category,
+          position: cursor2D,
+          elevationOffset: 0,
+          width: customAsset.width,
+          depth: customAsset.depth,
+          height: customAsset.height,
+          rotation: furniturePlaceRotation,
+          color: customAsset.defaultColor,
+          unitPrice: customAsset.defaultPrice,
+          phase: 'new',
+        };
+        const ghostGroup = buildCustomModel3DGroup(ghostElem, customAsset, { isGhost: true });
+        preview.add(ghostGroup);
+
+        labelWorldPosRef.current = new THREE.Vector3(
+          cursor2D.x,
+          floorElevation + ghostElem.height + 0.3,
+          cursor2D.y
+        );
+        setFloatingBadge({
+          primary: `${customAsset.name} (3D)`,
+          secondary: `${customAsset.width.toFixed(2)}×${customAsset.depth.toFixed(2)}m • Xoay ${rotDeg}°`,
+          variant: 'violet',
+        });
+        return;
+      }
+
+      const preset = getFurniturePreset(
+        dragOverFurniturePreset && dragOverFurniturePreset !== 'custom_model'
+          ? dragOverFurniturePreset
+          : activeFurniturePresetId
+      );
+      const ghostElem: FurnitureElement = {
+        id: 'ghost-3d',
+        presetId: preset.presetId,
+        name: preset.shortName,
+        category: preset.category,
+        position: cursor2D,
+        width: preset.width,
+        depth: preset.depth,
+        height: preset.presetId === 'stair_straight' ? ceilingH : preset.height,
+        rotation: furniturePlaceRotation,
+        color: preset.defaultColor,
+        unitPrice: preset.defaultPrice,
+        phase: 'new',
+      };
+      const ghostGroup = buildFurniture3DGroup(ghostElem, { isGhost: true });
+      preview.add(ghostGroup);
+
+      labelWorldPosRef.current = new THREE.Vector3(
+        cursor2D.x,
+        floorElevation + ghostElem.height + 0.3,
+        cursor2D.y
+      );
+      setFloatingBadge({
+        primary: preset.shortName,
+        secondary: `${preset.summary} • Xoay ${rotDeg}°`,
+        variant: 'violet',
+      });
+      return;
+    }
+
+    // 2. Snap cursor marker on ground plane for Wall / Room / Measure
+    if ((activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') && cursor2D) {
+      const snapHex = SNAP_HEX_MAP[snapKind];
+      const cursorGroup = new THREE.Group();
+      const markerY = activeTool === 'measure' && cursor3D ? Math.max(0.025, cursor3D.y + 0.02) : 0.025;
+      cursorGroup.position.set(cursor2D.x, markerY, cursor2D.y);
+
+      const ringGeo = new THREE.RingGeometry(0.14, 0.21, 24);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: snapHex,
+        side: THREE.DoubleSide,
+        depthTest: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.renderOrder = 995;
+      cursorGroup.add(ring);
+
+      const dotGeo = new THREE.SphereGeometry(0.06, 12, 12);
+      const dotMat = new THREE.MeshBasicMaterial({ color: snapHex, depthTest: false });
+      const dot = new THREE.Mesh(dotGeo, dotMat);
+      dot.renderOrder = 996;
+      cursorGroup.add(dot);
+
+      preview.add(cursorGroup);
+    }
+
+    // 3. Wall live 3D rubber-band extrusion preview
+    if (activeTool === 'wall' && drawStart) {
+      const anchorGeo = new THREE.CylinderGeometry(0.06, 0.06, ceilingH, 12);
+      const anchorMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.75 });
+      const anchorMesh = new THREE.Mesh(anchorGeo, anchorMat);
+      anchorMesh.position.set(drawStart.x, ceilingH / 2, drawStart.y);
+      preview.add(anchorMesh);
+
+      if (cursor2D) {
+        const len = distance2D(drawStart, cursor2D);
+        if (len >= 0.08) {
+          const fillMat = new THREE.MeshStandardMaterial({
+            color: 0x3b82f6,
+            transparent: true,
+            opacity: 0.45,
+            roughness: 0.4,
+          });
+          const edgeMat = new THREE.LineBasicMaterial({ color: 0x93c5fd });
+          const wallBox = createPreviewWallBox(drawStart, cursor2D, ceilingH, defaultWallThickness, fillMat, edgeMat);
+          if (wallBox) preview.add(wallBox);
+
+          labelWorldPosRef.current = new THREE.Vector3(
+            (drawStart.x + cursor2D.x) / 2,
+            floorElevation + ceilingH + 0.25,
+            (drawStart.y + cursor2D.y) / 2
+          );
+          setFloatingBadge({
+            primary: formatDimension(len, project.displayUnit),
+            variant: 'blue',
+          });
+          return;
+        }
+      }
+    }
+
+    // 4. Room live 3D 4-wall + floor preview
+    if (activeTool === 'room' && roomStart && cursor2D) {
+      const minX = Math.min(roomStart.x, cursor2D.x);
+      const maxX = Math.max(roomStart.x, cursor2D.x);
+      const minY = Math.min(roomStart.y, cursor2D.y);
+      const maxY = Math.max(roomStart.y, cursor2D.y);
+      const wM = maxX - minX;
+      const hM = maxY - minY;
+
+      if (wM >= 0.08 && hM >= 0.08) {
+        const valid = wM >= 0.4 && hM >= 0.4;
+        const accentHex = valid ? 0x3b82f6 : 0xf43f5e;
+
+        const floorGeo = new THREE.PlaneGeometry(wM, hM);
+        const floorMat = new THREE.MeshBasicMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide,
+        });
+        const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+        floorMesh.rotation.x = -Math.PI / 2;
+        floorMesh.position.set((minX + maxX) / 2, 0.03, (minY + maxY) / 2);
+        preview.add(floorMesh);
+
+        const wallFillMat = new THREE.MeshStandardMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.36,
+          roughness: 0.4,
+        });
+        const edgeMat = new THREE.LineBasicMaterial({ color: valid ? 0x93c5fd : 0xfda4af });
+
+        const corners: Array<[Point2D, Point2D]> = [
+          [{ x: minX, y: minY }, { x: maxX, y: minY }],
+          [{ x: maxX, y: minY }, { x: maxX, y: maxY }],
+          [{ x: maxX, y: maxY }, { x: minX, y: maxY }],
+          [{ x: minX, y: maxY }, { x: minX, y: minY }],
+        ];
+        for (const [a, b] of corners) {
+          const seg = createPreviewWallBox(a, b, ceilingH, defaultWallThickness, wallFillMat, edgeMat);
+          if (seg) preview.add(seg);
+        }
+
+        labelWorldPosRef.current = new THREE.Vector3(
+          (minX + maxX) / 2,
+          floorElevation + ceilingH + 0.3,
+          (minY + maxY) / 2
+        );
+        setFloatingBadge({
+          primary: `${formatDimension(wM, project.displayUnit)} × ${formatDimension(hM, project.displayUnit)}`,
+          secondary: `${(wM * hM).toFixed(2)} m²`,
+          variant: valid ? 'blue' : 'rose',
+        });
+        return;
+      }
+    }
+
+    // 5. Door / Window live 3D ghost cutout preview on wall
+    if ((activeTool === 'door' || activeTool === 'window') && openingPreview) {
+      const { wall, clampedOffset, canFit, defaultWidth } = openingPreview;
+      const opH = activeTool === 'door' ? 2.15 : 1.4;
+      const sillH = activeTool === 'door' ? 0 : 0.9;
+      const angle = wallAngle(wall);
+      const colorHex = !canFit ? 0xf43f5e : activeTool === 'door' ? 0xf59e0b : 0x0ea5e9;
+
+      const opGroup = new THREE.Group();
+      opGroup.position.set(wall.start.x, 0, wall.start.y);
+      opGroup.rotation.y = -angle;
+
+      const geo = new THREE.BoxGeometry(defaultWidth, opH, wall.thickness + 0.09);
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.5,
+        roughness: 0.3,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(clampedOffset, sillH + opH / 2, 0);
+      opGroup.add(mesh);
+
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color: 0xffffff })
+      );
+      edges.position.copy(mesh.position);
+      opGroup.add(edges);
+
+      preview.add(opGroup);
+
+      labelWorldPosRef.current = new THREE.Vector3(
+        openingPreview.clampedPoint.x,
+        floorElevation + sillH + opH + 0.28,
+        openingPreview.clampedPoint.y
+      );
+      setFloatingBadge({
+        primary: !canFit
+          ? 'Tường quá ngắn'
+          : activeTool === 'door'
+            ? `Cửa đi ${formatDimension(defaultWidth, project.displayUnit)}`
+            : `Cửa sổ ${formatDimension(defaultWidth, project.displayUnit)}`,
+        secondary: canFit ? `Cách đầu tường ${formatDimension(clampedOffset, project.displayUnit)}` : undefined,
+        variant: !canFit ? 'rose' : activeTool === 'door' ? 'amber' : 'blue',
+      });
+      return;
+    }
+
+    // 6. 3D Distance Measurement Tape
+    if (activeTool === 'measure' && measurePts) {
+      const endVec = measurePts.end ?? cursor3D;
+      const dotMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false });
+      const startRender = measurePts.start.clone();
+      if (startRender.y < 0.02) startRender.y = 0.02;
+      const startDot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), dotMat);
+      startDot.position.copy(startRender);
+      startDot.renderOrder = 999;
+      preview.add(startDot);
+
+      if (endVec) {
+        const endRender = endVec.clone();
+        if (endRender.y < 0.02) endRender.y = 0.02;
+        const endDot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), dotMat);
+        endDot.position.copy(endRender);
+        endDot.renderOrder = 999;
+        preview.add(endDot);
+
+        const tapeMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false });
+        const cyl = createCylinderBetween(startRender, endRender, 0.025, tapeMat);
+        if (cyl) preview.add(cyl);
+
+        const dist = measurePts.start.distanceTo(endVec);
+        const deltaH = Math.abs(endVec.y - measurePts.start.y);
+        const mid = new THREE.Vector3().addVectors(startRender, endRender).multiplyScalar(0.5);
+        mid.y += floorElevation + 0.22;
+
+        if (deltaH > 0.05) {
+          const corner = new THREE.Vector3(endRender.x, startRender.y, endRender.z);
+          const guideGeo = new THREE.BufferGeometry().setFromPoints([startRender, corner, endRender]);
+          const guideMat = new THREE.LineBasicMaterial({
+            color: 0xfde68a,
+            transparent: true,
+            opacity: 0.75,
+            depthTest: false,
+          });
+          const guideLine = new THREE.Line(guideGeo, guideMat);
+          guideLine.renderOrder = 997;
+          preview.add(guideLine);
+        }
+
+        labelWorldPosRef.current = mid;
+        setFloatingBadge({
+          primary: formatDimension(dist, project.displayUnit),
+          secondary: deltaH > 0.05 ? `ΔCao độ ${formatDimension(deltaH, project.displayUnit)}` : undefined,
+          variant: 'amber',
+        });
+        return;
+      }
+    }
+
+    // 7. 3D Pin ghost preview
+    if (activeTool === 'pin' && pinPreview) {
+      const height = Math.max(0.3, pinPreview.z);
+      const pinGroup = new THREE.Group();
+      pinGroup.position.set(pinPreview.x, 0, pinPreview.y);
+
+      const stemGeo = new THREE.CylinderGeometry(0.018, 0.018, height, 8);
+      const stemMat = new THREE.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true, opacity: 0.7 });
+      const stem = new THREE.Mesh(stemGeo, stemMat);
+      stem.position.y = height / 2;
+      pinGroup.add(stem);
+
+      const headGeo = new THREE.SphereGeometry(0.14, 16, 16);
+      const headMat = new THREE.MeshStandardMaterial({
+        color: 0x8b5cf6,
+        emissive: 0x8b5cf6,
+        emissiveIntensity: 0.45,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.y = height;
+      pinGroup.add(head);
+
+      const ringGeo = new THREE.RingGeometry(0.12, 0.19, 20);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x8b5cf6, side: THREE.DoubleSide });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.025;
+      pinGroup.add(ring);
+
+      preview.add(pinGroup);
+
+      labelWorldPosRef.current = new THREE.Vector3(pinPreview.x, floorElevation + height + 0.28, pinPreview.y);
+      setFloatingBadge({
+        primary: `Ghim cao độ +${formatDimension(height, project.displayUnit)}`,
+        variant: 'violet',
+      });
+      return;
+    }
+
+    labelWorldPosRef.current = null;
+    setFloatingBadge(null);
+  }, [
+    activeTool,
+    activeFurniturePresetId,
+    activeCustomModelId,
+    furniturePlaceRotation,
+    dragOverFurniturePreset,
+    dragOverCustomModelId,
+    project.customModels,
+    customModelVersion,
+    cursor2D,
+    cursor3D,
+    snapKind,
+    drawStart,
+    roomStart,
+    openingPreview,
+    measurePts,
+    pinPreview,
+    defaultWallThickness,
+    floor.defaultCeilingHeight,
+    floorElevation,
+    project.displayUnit,
+  ]);
+
+  // HTML5 Drag-and-Drop handlers for dropping built-in furniture OR imported 3D models onto 3D scene
+  const handleDragOver3D = (e: React.DragEvent<HTMLDivElement>) => {
+    const hasCustom = e.dataTransfer.types.includes(CUSTOM_MODEL_DRAG_MIME);
+    const hasBuiltin = e.dataTransfer.types.includes(FURNITURE_DRAG_MIME);
+    const hasText = e.dataTransfer.types.includes('text/plain');
+    if (hasCustom || hasBuiltin || hasText) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const groundPt = raycastClientToActiveFloor(e.clientX, e.clientY);
+      if (groundPt) {
+        const snapped = computeSnappedPoint(groundPt, visibleWalls, {
+          orthoSnap: false,
+          gridSnap,
+        });
+        setCursor2D(snapped.point);
+        if (hasCustom || (activeFurniturePresetId === 'custom_model' && activeCustomModelId)) {
+          setDragOverCustomModelId(activeCustomModelId);
+          setDragOverFurniturePreset('custom_model');
+        } else {
+          setDragOverCustomModelId(null);
+          setDragOverFurniturePreset(activeFurniturePresetId);
+        }
+      }
+    }
+  };
+
+  const handleDragLeave3D = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOverFurniturePreset(null);
+    setDragOverCustomModelId(null);
+    setCursor2D(null);
+  };
+
+  const handleDrop3D = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const customId =
+      e.dataTransfer.getData(CUSTOM_MODEL_DRAG_MIME) ||
+      (e.dataTransfer.getData('text/plain').startsWith('custom:')
+        ? e.dataTransfer.getData('text/plain').slice(7)
+        : '') ||
+      dragOverCustomModelId;
+    const rawPreset =
+      (e.dataTransfer.getData(FURNITURE_DRAG_MIME) ||
+        e.dataTransfer.getData('text/plain') ||
+        dragOverFurniturePreset) as FurniturePresetId;
+
+    setDragOverFurniturePreset(null);
+    setDragOverCustomModelId(null);
+
+    const groundPt = raycastClientToActiveFloor(e.clientX, e.clientY);
+    if (!groundPt) return;
+    const snapped = computeSnappedPoint(groundPt, visibleWalls, {
+      orthoSnap: false,
+      gridSnap,
+    });
+    if (customId) {
+      addCustomModelInstance(customId, snapped.point);
+      return;
+    }
+    if (rawPreset && rawPreset !== 'custom_model') {
+      addFurniture(rawPreset, snapped.point);
+    }
+  };
+
+  const computeSceneBounds = useCallback(() => {
+    const allWalls = showAllFloors3D
+      ? project.floors.flatMap((fl) => fl.walls)
+      : floor.walls;
+    if (allWalls.length === 0) {
+      return { cx: 0, cz: 0, radius: 6 };
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const w of allWalls) {
+      minX = Math.min(minX, w.start.x, w.end.x);
+      maxX = Math.max(maxX, w.start.x, w.end.x);
+      minZ = Math.min(minZ, w.start.y, w.end.y);
+      maxZ = Math.max(maxZ, w.start.y, w.end.y);
+    }
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const radius = Math.max(3.5, Math.hypot(maxX - minX, maxZ - minZ) * 0.65);
+    return { cx, cz, radius };
+  }, [floor.walls, project.floors, showAllFloors3D]);
+
+  const setCameraPreset = useCallback(
+    (preset: 'iso' | 'top' | 'front') => {
+      const cam = cameraRef.current;
+      const ctrl = controlsRef.current;
+      if (!cam || !ctrl) return;
+      const { cx, cz, radius } = computeSceneBounds();
+      const targetY = floorElevation + 1.0;
+      ctrl.target.set(cx, targetY, cz);
+      if (preset === 'iso') {
+        cam.position.set(cx + radius * 1.45, targetY + radius * 1.35, cz + radius * 1.55);
+      } else if (preset === 'top') {
+        cam.position.set(cx, targetY + radius * 2.4, cz + 0.01);
+      } else {
+        cam.position.set(cx, targetY + Math.max(2.5, radius * 0.6), cz + radius * 2.0);
+      }
+      ctrl.update();
+    },
+    [computeSceneBounds, floorElevation]
+  );
+
+  useEffect(() => {
+    if (cameraFitNonce === 0) return;
+    setCameraPreset('iso');
+  }, [cameraFitNonce, setCameraPreset]);
+
+  const statusText =
+    activeTool === 'wall'
+      ? drawStart
+        ? 'Chạm điểm tiếp theo trên sàn 3D để nối tường (Esc / chuột phải để dừng)'
+        : 'Chạm vào lưới 3D để vẽ tường • Kéo để xoay góc nhìn'
+      : activeTool === 'room'
+        ? roomStart
+          ? 'Chạm góc đối diện trên sàn 3D để dựng phòng 4 tường'
+          : 'Chạm góc thứ nhất trên sàn 3D để vẽ phòng chữ nhật'
+        : activeTool === 'door'
+          ? 'Chạm trực tiếp vào tường 3D để đặt Cửa đi'
+          : activeTool === 'window'
+            ? 'Chạm trực tiếp vào tường 3D để đặt Cửa sổ'
+            : activeTool === 'measure'
+              ? 'Chạm 2 điểm bất kỳ trên sàn hoặc tường 3D để đo khoảng cách'
+              : activeTool === 'pin'
+                ? 'Chạm lên tường hoặc sàn 3D để gắn Ghim đúng cao độ'
+                : activeTool === 'furniture'
+                  ? 'Chạm sàn 3D để đặt Nội thất hoặc kéo-thả từ Thư viện • Space xoay 90°'
+                  : activeTool === 'pan'
+                    ? 'Kéo chuột trái để di chuyển mặt bằng 3D • Chuột phải để xoay'
+                    : 'Chạm đối tượng 3D để chọn & kéo chỉnh • Kéo nền để xoay';
+
+  const canvasCursor =
+    activeTool === 'pan'
+      ? isDraggingCamera
+        ? 'cursor-grabbing'
+        : 'cursor-grab'
+      : hoveringHandle
+        ? 'cursor-move'
+        : activeTool === 'wall' ||
+            activeTool === 'room' ||
+            activeTool === 'measure' ||
+            activeTool === 'pin' ||
+            activeTool === 'furniture'
+          ? 'cursor-crosshair'
+          : activeTool === 'door' || activeTool === 'window'
+            ? openingPreview?.canFit
+              ? 'cursor-pointer'
+              : 'cursor-crosshair'
+            : 'cursor-default';
+
+  const selectedWall =
+    selection?.type === 'wall'
+      ? visibleWalls.find((w) => w.id === selection.id)
+      : undefined;
+
   return (
-    <div className="relative w-full h-full bg-surface-canvas overflow-hidden select-none">
-      {/* Top-Left 3D Status Pill */}
-      <div className="absolute top-3 left-3 z-10 pointer-events-none">
+    <div
+      className={`relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
+        dragOverFurniturePreset ? 'ring-2 ring-inset ring-violet-500/80' : ''
+      }`}
+      onDragOver={handleDragOver3D}
+      onDragLeave={handleDragLeave3D}
+      onDrop={handleDrop3D}
+    >
+      {/* Top-Left 3D Status Pill + Quick Actions */}
+      <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
         <div className="px-2.5 py-1 rounded-lg bg-surface-panel/90 backdrop-blur-sm border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5">
-          <Box className="w-3.5 h-3.5 text-emerald-500" />
-          Mô hình 3D Thời gian thực
-          <span className="text-ink-muted font-normal hidden sm:inline">• Kéo để xoay • Cuộn để thu phóng</span>
+          <Box className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          <span>3D • {floor.name.replace(/\s*\(.*?\)/, '')}</span>
+          <span className="text-ink-muted font-normal">•</span>
+          <span className="text-ink-secondary font-normal">{statusText}</span>
         </div>
+
+        {activeTool === 'wall' && drawStart && (
+          <button
+            type="button"
+            onClick={() => setDrawStart(null)}
+            className="pointer-events-auto px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" /> Xong nét vẽ
+          </button>
+        )}
+
+        {(activeTool === 'furniture' || selection?.type === 'furniture') && (
+          <button
+            type="button"
+            onClick={() =>
+              activeTool === 'furniture'
+                ? rotateFurniturePlacement()
+                : selection?.type === 'furniture'
+                  ? rotateFurniture(selection.id, Math.PI / 2)
+                  : undefined
+            }
+            className="pointer-events-auto px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCw className="w-3.5 h-3.5" /> Xoay 90° (Space)
+          </button>
+        )}
+
+        {activeTool === 'select' && selectedWall && (
+          <div className="px-2 py-1 rounded-lg bg-brand-600/90 text-white text-[10px] font-mono font-semibold shadow-sm">
+            Tường đang chọn: {formatDimension(wallLength(selectedWall), project.displayUnit)} • Kéo cột xanh để chỉnh
+          </div>
+        )}
       </div>
 
-      {/* Camera Preset Controls */}
-      <div className="absolute bottom-20 md:bottom-4 right-3 z-10 flex items-center gap-1.5 p-1.5 rounded-xl bg-surface-panel/90 backdrop-blur-md border border-surface-border shadow-lg">
+      {/* 60fps 3D-Projected Floating Dimension / Elevation / Furniture Badge */}
+      <div
+        ref={floatingLabelElRef}
+        style={{ opacity: 0 }}
+        className="pointer-events-none absolute top-0 left-0 z-20 will-change-transform transition-opacity duration-75"
+      >
+        {floatingBadge && (
+          <div
+            className={`px-2.5 py-1 rounded-lg shadow-xl border text-center whitespace-nowrap ${
+              floatingBadge.variant === 'amber'
+                ? 'bg-amber-600 border-amber-400 text-white'
+                : floatingBadge.variant === 'violet'
+                  ? 'bg-violet-600 border-violet-400 text-white'
+                  : floatingBadge.variant === 'rose'
+                    ? 'bg-rose-600 border-rose-400 text-white'
+                    : 'bg-brand-600 border-brand-400 text-white'
+            }`}
+          >
+            <div className="font-mono text-[11px] font-bold leading-tight">{floatingBadge.primary}</div>
+            {floatingBadge.secondary && (
+              <div className="font-mono text-[10px] font-semibold opacity-90 leading-tight mt-0.5">
+                {floatingBadge.secondary}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Left 3D Drafting Controls HUD */}
+      <div className="absolute bottom-20 md:bottom-4 left-3 z-10 flex items-center gap-1 p-1.5 rounded-xl bg-surface-panel/90 backdrop-blur-md border border-surface-border shadow-lg">
+        {(activeTool === 'wall' || activeTool === 'room') && (
+          <div className="hidden xl:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
+            <span className="text-[10px] text-ink-muted px-0.5">Dày:</span>
+            {[0.11, 0.15, 0.22].map((th) => (
+              <button
+                key={th}
+                type="button"
+                onClick={() => setDefaultWallThickness(th)}
+                className={`h-7 px-1.5 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                  Math.abs(defaultWallThickness - th) < 0.01
+                    ? 'bg-brand-600 text-white'
+                    : 'text-ink-secondary hover:bg-surface-elevated'
+                }`}
+              >
+                {Math.round(th * 1000)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleOrthoSnap}
+          title="Khóa góc vuông 90° / 45° (Ortho)"
+          className={`h-8 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            orthoSnap ? 'bg-brand-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
+          }`}
+        >
+          <Compass className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">90°</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleGridSnap}
+          title="Bắt điểm đầu tường & lưới 10cm"
+          className={`h-8 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            gridSnap ? 'bg-emerald-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
+          }`}
+        >
+          <Magnet className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Bắt điểm</span>
+        </button>
+
+        {(drawStart || roomStart || measurePts) && (
+          <button
+            type="button"
+            onClick={clearDrafting}
+            title="Hủy thao tác hiện tại (Esc)"
+            className="h-8 px-2 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white flex items-center gap-1 text-xs font-semibold cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Bottom-Right Camera Preset Controls */}
+      <div className="absolute bottom-20 md:bottom-4 right-3 z-10 flex items-center gap-1 p-1.5 rounded-xl bg-surface-panel/90 backdrop-blur-md border border-surface-border shadow-lg">
         <button
           type="button"
           onClick={() => setCameraPreset('iso')}
@@ -444,7 +2078,7 @@ export const Viewport3D: React.FC = () => {
       </div>
 
       {/* Three.js Canvas Mount */}
-      <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div ref={containerRef} className={`w-full h-full touch-none ${canvasCursor}`} />
     </div>
   );
 };
