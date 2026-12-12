@@ -4,13 +4,19 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
-import type { CustomModelAsset, CustomModelFormat, FurnitureElement } from '../schema/kuboSchema';
+import type {
+  CustomModelAsset,
+  CustomModelFormat,
+  FurnitureElement,
+  ImageTo3DConfig,
+} from '../schema/kuboSchema';
 import { roundToMm } from '../geometry/geometryEngine';
 import {
   buildThreeGroupFromDxf,
   parseDxfText,
   type DxfItemOrientation,
 } from './dxfImporter';
+import { buildThreeGroupFromImageBuffer } from './imageTo3DBuilder';
 import { dataUrlToArrayBuffer, loadModelBinary, saveModelBinary } from './customModelStorage';
 
 export interface ParsedCustomModel {
@@ -18,6 +24,7 @@ export interface ParsedCustomModel {
   naturalSize: { width: number; depth: number; height: number };
   detectedUnit: 'm' | 'cm' | 'mm';
   hasEmbeddedMaterial: boolean;
+  maskPreviews?: { front?: string; side?: string; top?: string };
 }
 
 const modelCache = new Map<string, ParsedCustomModel>();
@@ -44,6 +51,14 @@ export function detectModelFormat(fileName: string): CustomModelFormat | null {
   if (lower.endsWith('.fbx')) return 'fbx';
   if (lower.endsWith('.dxf')) return 'dxf';
   if (lower.endsWith('.svg')) return 'svg';
+  if (
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.webp')
+  ) {
+    return 'image';
+  }
   return null;
 }
 
@@ -77,8 +92,27 @@ export async function parseCustomModelBuffer(
   unitOverride: 'auto' | 'm' | 'cm' | 'mm' = 'auto',
   defaultColor = '#94A3B8',
   extrudeHeight = 0.85,
-  dxfOptions?: ParseDxfAssetOptions
+  dxfOptions?: ParseDxfAssetOptions,
+  imageOptions?: {
+    config: ImageTo3DConfig;
+    targetSize?: { width: number; depth: number; height: number };
+  }
 ): Promise<ParsedCustomModel> {
+  // Image Datasheet / Product Photo -> 3D path (Visual Hull / Extrude / Cutout Card)
+  if (format === 'image') {
+    const config: ImageTo3DConfig = imageOptions?.config ?? {
+      mode: 'extrude',
+      frontCrop: { x: 0.05, y: 0.05, w: 0.9, h: 0.9 },
+      threshold: 36,
+      applyTexture: false,
+      extrudeOrientation: 'elevation',
+    };
+    return buildThreeGroupFromImageBuffer(buffer, config, {
+      targetSize: imageOptions?.targetSize,
+      defaultColor,
+    });
+  }
+
   // AutoCAD DXF path (supports 3DFACE meshes, 2D plan extrusion, and upright front-elevation extrusion)
   if (format === 'dxf') {
     const text = new TextDecoder().decode(buffer);
@@ -313,6 +347,12 @@ export async function ensureCustomModelLoaded(asset: CustomModelAsset): Promise<
               selectedLayers: asset.dxfLayers,
               solidFill: asset.dxfSolidFill ?? true,
             }
+          : undefined,
+        asset.format === 'image' && asset.image3DConfig
+          ? {
+              config: asset.image3DConfig,
+              targetSize: { width: asset.width, depth: asset.depth, height: asset.height },
+            }
           : undefined
       );
       modelCache.set(asset.id, parsed);
@@ -363,6 +403,7 @@ export function renderModelThumbnail(parsed: ParsedCustomModel): string | undefi
     renderer.render(scene, camera);
     const dataUrl = renderer.domElement.toDataURL('image/png');
     renderer.dispose();
+    renderer.forceContextLoss();
     return dataUrl;
   } catch {
     return undefined;

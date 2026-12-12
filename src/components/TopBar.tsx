@@ -201,8 +201,8 @@ export const TopBar: React.FC = () => {
                 >
                   <Upload className="w-4 h-4 text-violet-500" />
                   <div>
-                    <div>Import AutoCAD (.DXF) / Mô hình 3D</div>
-                    <div className="text-[10px] text-ink-muted">Dựng mặt bằng CAD hoặc thêm vào Thư viện</div>
+                    <div>Import Ảnh 3D / AutoCAD (.DXF) / .GLB</div>
+                    <div className="text-[10px] text-ink-muted">Dựng 3D từ ảnh datasheet, bản vẽ CAD hoặc file 3D</div>
                   </div>
                 </button>
 

@@ -162,7 +162,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
           className="w-full h-9 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-brand-600 hover:from-violet-700 hover:to-brand-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-all"
         >
           <Upload className="w-3.5 h-3.5 shrink-0" />
-          <span>Import AutoCAD (.DXF) / 3D / .SVG</span>
+          <span>Import Ảnh 3D / AutoCAD (.DXF) / .GLB</span>
         </button>
       </div>
 

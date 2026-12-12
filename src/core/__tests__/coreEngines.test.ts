@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { createSampleApartmentProject } from '../schema/kuboSchema';
 import {
   computeSnappedPoint,
@@ -23,6 +24,14 @@ import {
   selectDefaultItemLayers,
 } from '../models/dxfImporter';
 import {
+  buildLathe3DGeometryFromMask,
+  buildSingleViewExtrudeGeometryFromMask,
+  buildVisualHullGeometryFromMasks,
+  detectDrawingViewRegionsFromRGBA,
+  extractSilhouetteMaskFromRGBA,
+  tightenCropRectToInkFromRGBA,
+} from '../models/imageTo3DBuilder';
+import {
   arrayBufferToDataUrl,
   dataUrlToArrayBuffer,
   loadModelBinary,
@@ -34,6 +43,17 @@ import {
   parseUploadedScanJson,
   type RawRoomScanPayload,
 } from '../scan/roomScanNormalizer';
+import {
+  isAllowedFalQueueUrl,
+  isAllowedGlbHost,
+  normalizeGeminiAnalysis,
+  rankGeminiVisionModels,
+} from '../ai/ai3dProxyHandler';
+import {
+  buildAutoProviderChain,
+  buildParametricGroupFromGeminiParts,
+  isQuotaOrTokenExhaustedError,
+} from '../ai/ai3dClient';
 
 describe('Kubo BIM-lite Core Engines', () => {
   it('auto-detects all 3 closed rooms including T-junction partitions with exact floor areas', () => {
@@ -496,5 +516,300 @@ describe('Kubo BIM-lite Core Engines', () => {
     // Cleanup underlay
     useKuboStore.getState().removeFloorUnderlay();
     expect(useKuboStore.getState().project.floors[0].underlay).toBeNull();
+  });
+
+  it('reconstructs smooth 3D Visual Hull & Extruded items from black-on-white technical datasheet silhouettes (AXIS camera style)', () => {
+    expect(detectModelFormat('axis-p1488-datasheet.jpg')).toBe('image');
+    expect(detectModelFormat('product.PNG')).toBe('image');
+    expect(detectModelFormat('chair.webp')).toBe('image');
+
+    // Helper: create a 32x32 white RGBA image and draw a hollow black outline shape
+    const makeWhiteRgba = (size: number) => {
+      const buf = new Uint8ClampedArray(size * size * 4);
+      buf.fill(255);
+      return buf;
+    };
+    const setBlack = (buf: Uint8ClampedArray, size: number, x: number, y: number) => {
+      if (x < 0 || x >= size || y < 0 || y >= size) return;
+      const o = (y * size + x) * 4;
+      buf[o] = 10;
+      buf[o + 1] = 10;
+      buf[o + 2] = 10;
+    };
+
+    // 1. Front view: hollow black circle outline (white interior, like AXIS front lens Ø134mm)
+    const size = 32;
+    const frontRgba = makeWhiteRgba(size);
+    for (let a = 0; a < 360; a += 2) {
+      const rad = (a * Math.PI) / 180;
+      const x = Math.round(16 + Math.cos(rad) * 10);
+      const y = Math.round(16 + Math.sin(rad) * 10);
+      setBlack(frontRgba, size, x, y);
+      setBlack(frontRgba, size, x + 1, y);
+    }
+    const frontMask = extractSilhouetteMaskFromRGBA(frontRgba, size, size, 36);
+    // Exterior corner must be 0 (air), center inside white circle must be 1 (solid body!)
+    expect(frontMask.data[0]).toBe(0);
+    expect(frontMask.data[16 * size + 16]).toBe(1);
+
+    // 2. Side view: hollow black rectangle outline (like AXIS bullet side 287mm) + floating stray dimension text above!
+    const sideRgba = makeWhiteRgba(size);
+    for (let x = 4; x <= 27; x++) {
+      setBlack(sideRgba, size, x, 10);
+      setBlack(sideRgba, size, x, 24);
+    }
+    for (let y = 10; y <= 24; y++) {
+      setBlack(sideRgba, size, 4, y);
+      setBlack(sideRgba, size, 27, y);
+    }
+    // Stray floating dimension text pixels at top (y=2..4) must be stripped automatically!
+    setBlack(sideRgba, size, 12, 3);
+    setBlack(sideRgba, size, 13, 3);
+    setBlack(sideRgba, size, 16, 3);
+
+    const sideMask = extractSilhouetteMaskFromRGBA(sideRgba, size, size, 90);
+    expect(sideMask.data[0]).toBe(0);
+    expect(sideMask.data[3 * size + 12]).toBe(0); // floating text stripped!
+    expect(sideMask.data[17 * size + 15]).toBe(1); // solid body preserved!
+    expect(sideMask.bounds.minY).toBeGreaterThanOrEqual(8); // bounds not polluted by y=3 text!
+
+    // 3. Lathe 360° revolved 3D bullet camera (exact AXIS P1488-LE dimensions 134 x 287 x 134 mm)
+    const latheGeo = buildLathe3DGeometryFromMask(
+      sideMask,
+      { width: 0.134, depth: 0.287, height: 0.134 },
+      'horizontal',
+      32
+    );
+    latheGeo.computeBoundingBox();
+    expect(latheGeo.boundingBox!.max.x - latheGeo.boundingBox!.min.x).toBeCloseTo(0.134, 2);
+    expect(latheGeo.boundingBox!.max.z - latheGeo.boundingBox!.min.z).toBeCloseTo(0.287, 2);
+    expect(latheGeo.boundingBox!.max.y - latheGeo.boundingBox!.min.y).toBeCloseTo(0.134, 2);
+    expect(latheGeo.boundingBox!.min.y).toBeCloseTo(0, 2);
+
+    // 4. Visual Hull 3D intersection with exact AXIS P1488-LE dimensions (134 x 287 x 134 mm)
+    const hullGeo = buildVisualHullGeometryFromMasks(
+      frontMask,
+      sideMask,
+      { width: 0.134, depth: 0.287, height: 0.134 },
+      24
+    );
+    hullGeo.computeBoundingBox();
+    const bb = hullGeo.boundingBox!;
+    expect(hullGeo.attributes.position.count).toBeGreaterThan(100);
+    expect(bb.max.x - bb.min.x).toBeCloseTo(0.134, 2);
+    expect(bb.max.z - bb.min.z).toBeCloseTo(0.287, 2);
+    expect(bb.max.y - bb.min.y).toBeCloseTo(0.134, 2);
+    expect(bb.min.y).toBeCloseTo(0, 2);
+
+    // 4. Single-view Extrude mode (plan orientation)
+    const extrudeGeo = buildSingleViewExtrudeGeometryFromMask(
+      frontMask,
+      { width: 0.5, depth: 0.5, height: 0.2 },
+      'plan',
+      20
+    );
+    extrudeGeo.computeBoundingBox();
+    expect(extrudeGeo.boundingBox!.max.y - extrudeGeo.boundingBox!.min.y).toBeCloseTo(0.2, 2);
+
+    // 5. Auto-detect multiple drawing views on a datasheet (ignoring bottom logo strip) & tighten crop
+    const sheetW = 120;
+    const sheetH = 80;
+    const sheetRgba = new Uint8ClampedArray(sheetW * sheetH * 4).fill(255);
+    const drawBlackBox = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const o = (y * sheetW + x) * 4;
+          sheetRgba[o] = 15;
+          sheetRgba[o + 1] = 15;
+          sheetRgba[o + 2] = 15;
+          sheetRgba[o + 3] = 255;
+        }
+      }
+    };
+    drawBlackBox(18, 28, 44, 52); // Left orthographic view
+    drawBlackBox(88, 10, 110, 34); // Top-right 3D isometric view
+    drawBlackBox(2, 74, 18, 78); // Bottom-left tiny logo (must be ignored!)
+
+    const detected = detectDrawingViewRegionsFromRGBA(sheetRgba, sheetW, sheetH);
+    expect(detected.views.length).toBe(2);
+    // Recommended AI crop should automatically pick the top-right 3D isometric view!
+    expect(detected.recommendedAiCrop.x).toBeGreaterThan(0.65);
+    expect(detected.recommendedAiCrop.y).toBeLessThan(0.25);
+    expect(detected.recommendedPrimaryCrop.x).toBeLessThan(0.25);
+
+    // Tightening a loose rough box around the left view snaps cleanly around x=18..44, y=28..52
+    const tight = tightenCropRectToInkFromRGBA(sheetRgba, sheetW, sheetH, {
+      x: 0.05,
+      y: 0.2,
+      w: 0.45,
+      h: 0.55,
+    });
+    expect(tight.x).toBeGreaterThan(0.1);
+    expect(tight.x + tight.w).toBeLessThan(0.45);
+    expect(tight.y).toBeGreaterThan(0.25);
+    expect(tight.y + tight.h).toBeLessThan(0.75);
+  });
+
+  it('validates AI 3D proxy SSRF allowlists, normalizes Gemini datasheet JSON, and builds dimension-calibrated CAD assemblies', () => {
+    // 1. SSRF allowlist checks for GLB download & Fal queue polling
+    expect(isAllowedGlbHost('https://tencent-hunyuan3d-2-1.hf.space/file=/tmp/gradio/abc/white_mesh.glb')).toBe(true);
+    expect(isAllowedGlbHost('https://v3.fal.media/files/monkey/camera.glb')).toBe(true);
+    expect(isAllowedGlbHost('https://assets.meshy.ai/tasks/123/model.glb')).toBe(true);
+    expect(isAllowedGlbHost('https://tripo-data.rg1.data.tripo3d.com/out/model.glb')).toBe(true);
+    expect(isAllowedGlbHost('http://v3.fal.media/files/model.glb')).toBe(false); // HTTP blocked
+    expect(isAllowedGlbHost('https://localhost:8080/secret.glb')).toBe(false); // localhost blocked
+    expect(isAllowedGlbHost('https://169.254.169.254/latest/meta-data')).toBe(false); // IP blocked
+    expect(isAllowedGlbHost('https://evil.example.com/model.glb')).toBe(false); // unknown host blocked
+    expect(isAllowedGlbHost('https://user:pass@v3.fal.media/model.glb')).toBe(false); // credentials blocked
+
+    expect(isAllowedFalQueueUrl('https://queue.fal.run/fal-ai/hunyuan3d/requests/abc/status')).toBe(true);
+    expect(isAllowedFalQueueUrl('https://evil.com/fal-ai/status')).toBe(false);
+
+    // 1b. Dynamic Gemini model ranking skips deprecated 2.0 & non-vision models and prefers newest flash
+    const ranked = rankGeminiVisionModels([
+      'models/gemini-2.0-flash',
+      'models/gemini-2.5-flash-tts',
+      'models/gemini-2.5-flash',
+      'models/gemini-3.0-flash',
+      'models/gemini-2.5-pro',
+      'models/gemma-3-27b-it',
+    ]);
+    expect(ranked[0]).toBe('gemini-3.0-flash');
+    expect(ranked).toContain('gemini-2.5-flash');
+    expect(ranked).not.toContain('gemini-2.0-flash');
+    expect(ranked).not.toContain('gemini-2.5-flash-tts');
+
+    // 2. Gemini datasheet normalization
+    const analysis = normalizeGeminiAnalysis({
+      name: 'AXIS P1488-LE Bullet Camera',
+      category: 'office',
+      widthMm: 134,
+      depthMm: 287,
+      heightMm: 134,
+      defaultPriceVnd: 18500000,
+      defaultColor: '#E2E8F0',
+      summary: 'Camera thân trụ AXIS P1488-LE kích thước Ø134 × 287 mm.',
+      perspectiveCrop: { x: 0.78, y: 0.08, w: 0.16, h: 0.28 },
+      cadParts: [
+        {
+          label: 'Mounting Flange',
+          shape: 'cylinder',
+          axis: 'z',
+          xMm: 0,
+          yMm: 67,
+          zMm: -124,
+          wMm: 134,
+          hMm: 134,
+          dMm: 38,
+          color: '#E2E8F0',
+        },
+        {
+          label: 'Bracket Neck',
+          shape: 'frustum',
+          axis: 'z',
+          topRatio: 0.78,
+          xMm: 0,
+          yMm: 67,
+          zMm: -65,
+          wMm: 46,
+          hMm: 46,
+          dMm: 82,
+          color: '#CBD5E1',
+        },
+        {
+          label: 'Camera Barrel',
+          shape: 'frustum',
+          axis: 'z',
+          topRatio: 1.12,
+          xMm: 0,
+          yMm: 67,
+          zMm: 50,
+          wMm: 96,
+          hMm: 96,
+          dMm: 151,
+          color: '#F1F5F9',
+        },
+        {
+          label: 'Curved Sunshield Visor',
+          shape: 'half_cylinder',
+          axis: 'z',
+          xMm: 0,
+          yMm: 100,
+          zMm: 62,
+          wMm: 102,
+          hMm: 42,
+          dMm: 162,
+          color: '#F8FAFC',
+        },
+        {
+          label: 'Optical Lens',
+          shape: 'cylinder',
+          axis: 'z',
+          xMm: 0,
+          yMm: 67,
+          zMm: 127,
+          wMm: 72,
+          hMm: 72,
+          dMm: 8,
+          color: '#0F172A',
+          roughness: 0.1,
+          metalness: 0.85,
+        },
+      ],
+    });
+
+    expect(analysis.name).toBe('AXIS P1488-LE Bullet Camera');
+    expect(analysis.widthMm).toBe(134);
+    expect(analysis.depthMm).toBe(287);
+    expect(analysis.cadParts.length).toBe(5);
+    expect(analysis.perspectiveCrop?.x).toBeCloseTo(0.78, 2);
+
+    // 3. Parametric CAD group normalized to exact AXIS P1488-LE real-world meters (0.134 x 0.287 x 0.134)
+    const group = buildParametricGroupFromGeminiParts(analysis.cadParts, {
+      width: 0.134,
+      depth: 0.287,
+      height: 0.134,
+    });
+    const box = new THREE.Box3().setFromObject(group);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    expect(size.x).toBeCloseTo(0.134, 2);
+    expect(size.z).toBeCloseTo(0.287, 2);
+    expect(size.y).toBeCloseTo(0.134, 2);
+    expect(box.min.y).toBeCloseTo(0, 2);
+    expect(center.x).toBeCloseTo(0, 2);
+    expect(center.z).toBeCloseTo(0, 2);
+
+    // 4. Auto provider failover chain skips exhausted providers & includes keyed fallbacks
+    expect(isQuotaOrTokenExhaustedError('User is locked. Reason: Exhausted balance.')).toBe(true);
+    expect(isQuotaOrTokenExhaustedError('HTTP 429 rate limit exceeded')).toBe(true);
+    expect(isQuotaOrTokenExhaustedError('Invalid image format')).toBe(false);
+
+    const autoChain = buildAutoProviderChain(
+      {
+        geminiKey: '',
+        provider: 'auto',
+        providerKeys: {
+          hf_hunyuan_shape: '',
+          hf_hunyuan2_shape: '',
+          hf_hunyuan_textured: '',
+          fal_hunyuan: 'fal_test_key',
+          fal_trellis: 'fal_test_key',
+          tripo: 'tsk_test_key',
+          meshy: '',
+        },
+      },
+      new Set(['hf_hunyuan_shape', 'fal_hunyuan'])
+    );
+    // Exhausted hf_hunyuan_shape & fal_hunyuan must be skipped in favor of healthy backups!
+    expect(autoChain[0]).toBe('hf_hunyuan2_shape');
+    expect(autoChain).toContain('tripo');
+    expect(autoChain).toContain('fal_trellis');
+    expect(autoChain).not.toContain('hf_hunyuan_shape');
+    expect(autoChain).not.toContain('fal_hunyuan');
+    expect(autoChain).not.toContain('meshy'); // no key provided
   });
 });

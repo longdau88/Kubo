@@ -17,7 +17,32 @@ export type CaptureSource = 'manual' | 'laser_ble' | 'lidar_ar';
 
 export type FurnitureCategory = 'living' | 'bedroom' | 'kitchen' | 'bathroom' | 'office';
 
-export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx' | 'dxf' | 'svg';
+export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx' | 'dxf' | 'svg' | 'image';
+
+export type ImageTo3DMode = 'dual_view' | 'lathe' | 'extrude' | 'card';
+
+export interface NormalizedCropRect {
+  /** Normalized 0..1 coordinates on the source image */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ImageTo3DConfig {
+  mode: ImageTo3DMode;
+  frontCrop: NormalizedCropRect;
+  sideCrop?: NormalizedCropRect;
+  topCrop?: NormalizedCropRect;
+  /** Axis orientation for Lathe 360° mode ('horizontal' for side-drawn bullet camera, 'vertical' for standing bottle/lamp/camera) */
+  latheAxis?: 'horizontal' | 'vertical';
+  /** Threshold 20..160 for separating dark object outlines from light-gray dimension lines & white background */
+  threshold: number;
+  /** Apply original cropped image/linework as tri-planar surface texture on the 3D mesh */
+  applyTexture: boolean;
+  /** Orientation when mode === 'extrude': upright front elevation or flat top plan */
+  extrudeOrientation: 'elevation' | 'plan';
+}
 
 export interface CustomModelAsset {
   id: string;
@@ -36,6 +61,8 @@ export interface CustomModelAsset {
   dxfLayers?: string[];
   /** Auto-close & solid-fill loops formed by separate DXF LINE segments */
   dxfSolidFill?: boolean;
+  /** Reconstruction parameters when format === 'image' (Datasheet / Product photo to 3D) */
+  image3DConfig?: ImageTo3DConfig;
   defaultColor: string;
   defaultPrice: number;
   fileSizeBytes: number;
