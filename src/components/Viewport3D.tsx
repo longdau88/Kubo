@@ -2337,7 +2337,7 @@ export const Viewport3D: React.FC = () => {
 
   return (
     <div
-      className={`relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
+      className={`@container relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
         dragOverFurniturePreset ? 'ring-2 ring-inset ring-violet-500/80' : ''
       }`}
       onDragOver={handleDragOver3D}
@@ -2346,11 +2346,11 @@ export const Viewport3D: React.FC = () => {
     >
       {/* Top-Left 3D Status Pill + Quick Actions */}
       <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded-lg bg-surface-panel/90 backdrop-blur-sm border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5">
+        <div className="max-w-full px-2.5 py-1 rounded-xl bg-surface-panel/92 backdrop-blur-md border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5 min-w-0">
           <Box className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-          <span>3D • {floor.name.replace(/\s*\(.*?\)/, '')}</span>
-          <span className="text-ink-muted font-normal">•</span>
-          <span className="text-ink-secondary font-normal">{statusText}</span>
+          <span className="shrink-0">3D • {floor.name.replace(/\s*\(.*?\)/, '')}</span>
+          <span className="text-ink-muted font-normal shrink-0">•</span>
+          <span className="text-ink-secondary font-normal truncate">{statusText}</span>
         </div>
 
         {activeTool === 'wall' && drawStart && (
@@ -2465,89 +2465,94 @@ export const Viewport3D: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom-Left 3D Drafting Controls HUD */}
-      <div className="absolute bottom-20 md:bottom-4 left-3 z-10 flex items-center gap-1 p-1.5 rounded-xl bg-surface-panel/90 backdrop-blur-md border border-surface-border shadow-lg">
-        {(activeTool === 'wall' || activeTool === 'room') && (
-          <div className="hidden xl:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
-            <span className="text-[10px] text-ink-muted px-0.5">Dày:</span>
-            {[0.11, 0.15, 0.22].map((th) => (
-              <button
-                key={th}
-                type="button"
-                onClick={() => setDefaultWallThickness(th)}
-                className={`h-7 px-1.5 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
-                  Math.abs(defaultWallThickness - th) < 0.01
-                    ? 'bg-brand-600 text-white'
-                    : 'text-ink-secondary hover:bg-surface-elevated'
-                }`}
-              >
-                {Math.round(th * 1000)}
-              </button>
-            ))}
-          </div>
-        )}
+      {/* Unified Bottom 3D HUD Bar (uses CSS container queries so narrow Split panes never clip) */}
+      <div className="absolute bottom-3 md:bottom-4 inset-x-3 z-10 flex items-center justify-between gap-2 pointer-events-none">
+        {/* Left: Drafting Snap Controls */}
+        <div className="pointer-events-auto flex items-center gap-1 p-1.5 rounded-2xl bg-surface-panel/94 backdrop-blur-md border border-surface-border shadow-kubo-float shrink-0">
+          {(activeTool === 'wall' || activeTool === 'room') && (
+            <div className="hidden @min-[620px]:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
+              <span className="text-[10px] text-ink-muted px-0.5">Dày:</span>
+              {[0.11, 0.15, 0.22].map((th) => (
+                <button
+                  key={th}
+                  type="button"
+                  onClick={() => setDefaultWallThickness(th)}
+                  className={`h-7 px-1.5 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                    Math.abs(defaultWallThickness - th) < 0.01
+                      ? 'bg-brand-600 text-white'
+                      : 'text-ink-secondary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {Math.round(th * 1000)}
+                </button>
+              ))}
+            </div>
+          )}
 
-        <button
-          type="button"
-          onClick={toggleOrthoSnap}
-          title="Khóa góc vuông 90° / 45° (Ortho)"
-          className={`h-8 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            orthoSnap ? 'bg-brand-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
-          }`}
-        >
-          <Compass className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">90°</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={toggleGridSnap}
-          title="Bắt điểm đầu tường & lưới 10cm"
-          className={`h-8 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            gridSnap ? 'bg-emerald-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
-          }`}
-        >
-          <Magnet className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Bắt điểm</span>
-        </button>
-
-        {(drawStart || roomStart || measurePts) && (
           <button
             type="button"
-            onClick={clearDrafting}
-            title="Hủy thao tác hiện tại (Esc)"
-            className="h-8 px-2 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white flex items-center gap-1 text-xs font-semibold cursor-pointer"
+            onClick={toggleOrthoSnap}
+            title="Khóa góc vuông 90° / 45° (Ortho)"
+            className={`h-8 px-2 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-all active:scale-95 ${
+              orthoSnap ? 'bg-brand-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
+            <Compass className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @min-[480px]:inline">90°</span>
           </button>
-        )}
-      </div>
 
-      {/* Bottom-Right Camera Preset Controls */}
-      <div className="absolute bottom-20 md:bottom-4 right-3 z-10 flex items-center gap-1 p-1.5 rounded-xl bg-surface-panel/90 backdrop-blur-md border border-surface-border shadow-lg">
-        <button
-          type="button"
-          onClick={() => setCameraPreset('iso')}
-          className="h-8 px-2.5 rounded-lg text-xs font-semibold text-ink-primary hover:bg-surface-elevated flex items-center gap-1 cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5 text-brand-500" />
-          <span>Iso</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setCameraPreset('top')}
-          className="h-8 px-2.5 rounded-lg text-xs font-semibold text-ink-primary hover:bg-surface-elevated flex items-center gap-1 cursor-pointer"
-        >
-          <Eye className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Mặt bằng</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setCameraPreset('front')}
-          className="h-8 px-2.5 rounded-lg text-xs font-semibold text-ink-primary hover:bg-surface-elevated cursor-pointer"
-        >
-          Mặt đứng
-        </button>
+          <button
+            type="button"
+            onClick={toggleGridSnap}
+            title="Bắt điểm đầu tường & lưới 10cm"
+            className={`h-8 px-2 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-all active:scale-95 ${
+              gridSnap ? 'bg-emerald-600 text-white' : 'text-ink-secondary hover:bg-surface-elevated'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @min-[480px]:inline">Bắt điểm</span>
+          </button>
+
+          {(drawStart || roomStart || measurePts) && (
+            <button
+              type="button"
+              onClick={clearDrafting}
+              title="Hủy thao tác hiện tại (Esc)"
+              className="h-8 px-2 rounded-xl bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white flex items-center gap-1 text-xs font-semibold cursor-pointer transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Right: Camera Preset Controls */}
+        <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 p-1.5 rounded-2xl bg-surface-panel/94 backdrop-blur-md border border-surface-border shadow-kubo-float overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setCameraPreset('iso')}
+            className="h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold text-ink-primary hover:bg-surface-elevated active:scale-95 flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-brand-500 shrink-0" />
+            <span>Iso</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCameraPreset('top')}
+            className="h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold text-ink-primary hover:bg-surface-elevated active:scale-95 flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all"
+          >
+            <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span className="@min-[480px]:hidden">Bằng</span>
+            <span className="hidden @min-[480px]:inline">Mặt bằng</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCameraPreset('front')}
+            className="h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold text-ink-primary hover:bg-surface-elevated active:scale-95 whitespace-nowrap cursor-pointer transition-all"
+          >
+            <span className="@min-[480px]:hidden">Đứng</span>
+            <span className="hidden @min-[480px]:inline">Mặt đứng</span>
+          </button>
+        </div>
       </div>
 
       {/* Three.js Canvas Mount */}

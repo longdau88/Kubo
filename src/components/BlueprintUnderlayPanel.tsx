@@ -105,8 +105,18 @@ export const BlueprintUnderlayPanel: React.FC = () => {
   const signedRotDeg = rotDeg > 180 ? rotDeg - 360 : rotDeg;
 
   return (
-    <div className="fixed top-[102px] left-3 md:left-[80px] z-40 w-[312px] max-w-[calc(100vw-24px)] rounded-2xl border border-brand-500/40 bg-surface-panel/96 backdrop-blur-md shadow-2xl p-3.5 space-y-3 select-none">
-      {/* Header */}
+    <div
+      className="fixed inset-0 z-40 flex flex-col justify-end bg-black/45 backdrop-blur-xs md:pointer-events-none md:bg-transparent md:backdrop-blur-none md:block kubo-fade-in md:animate-none"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setUnderlayPanelOpen(false);
+      }}
+    >
+      <div className="pointer-events-auto w-full max-h-[78dvh] overflow-y-auto pb-safe md:pb-3.5 md:fixed md:top-[106px] md:left-[84px] md:w-[324px] md:max-h-[calc(100dvh-132px)] rounded-t-3xl md:rounded-2xl border-t md:border border-brand-500/40 bg-surface-panel/98 backdrop-blur-md shadow-kubo-float p-4 md:p-3.5 space-y-3 select-none kubo-slide-up md:kubo-pop-in">
+        {/* Mobile Grab Handle */}
+        <div className="md:hidden flex justify-center -mt-1.5 pb-0.5">
+          <div className="w-10 h-1 rounded-full bg-surface-border" />
+        </div>
+        {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <ImagePlus className="w-4 h-4 text-brand-500 shrink-0" />
@@ -346,6 +356,7 @@ export const BlueprintUnderlayPanel: React.FC = () => {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };

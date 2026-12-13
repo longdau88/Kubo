@@ -12,6 +12,8 @@ import {
   FolderOpen,
   LayoutGrid,
   Moon,
+  PanelRightClose,
+  PanelRightOpen,
   Redo2,
   Save,
   Sun,
@@ -56,6 +58,8 @@ export const TopBar: React.FC = () => {
     saveCurrentProject,
     setProjectModalMode,
     setImportModelModalOpen,
+    rightPanelOpen,
+    toggleRightPanel,
     setMobileSheetOpen,
     setRightTab,
     showToast,
@@ -81,6 +85,8 @@ export const TopBar: React.FC = () => {
       saveCurrentProject: s.saveCurrentProject,
       setProjectModalMode: s.setProjectModalMode,
       setImportModelModalOpen: s.setImportModelModalOpen,
+      rightPanelOpen: s.rightPanelOpen,
+      toggleRightPanel: s.toggleRightPanel,
       setMobileSheetOpen: s.setMobileSheetOpen,
       setRightTab: s.setRightTab,
       showToast: s.showToast,
@@ -130,15 +136,15 @@ export const TopBar: React.FC = () => {
   ];
 
   return (
-    <header className="h-14 shrink-0 border-b border-surface-border bg-surface-panel px-2 sm:px-3 flex items-center justify-between gap-2 z-30 select-none">
+    <header className="h-14 shrink-0 border-b border-surface-border bg-surface-panel/95 backdrop-blur-md px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2 z-30 select-none">
       {/* LEFT ZONE: Brand + File Menu + Quick Save + Undo/Redo + Editable Project Name */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0 md:min-w-0 md:shrink">
         {/* Brand + Unified File Dropdown */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setFileMenuOpen((v) => !v)}
-            className="h-9 px-2 rounded-xl hover:bg-surface-elevated border border-transparent hover:border-surface-border flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-9 px-1.5 sm:px-2 rounded-xl hover:bg-surface-elevated active:scale-[0.97] border border-transparent hover:border-surface-border flex items-center gap-1.5 cursor-pointer transition-all duration-150"
             title="Menu Tệp (Tạo mới, Mở, Lưu, Xuất hồ sơ)"
           >
             <KuboLogo className="w-7 h-7 shrink-0" />
@@ -150,8 +156,21 @@ export const TopBar: React.FC = () => {
 
           {fileMenuOpen && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setFileMenuOpen(false)} />
-              <div className="absolute left-0 mt-2 w-68 rounded-xl border border-surface-border bg-surface-panel shadow-2xl p-2 z-50 space-y-1">
+              <div className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent" onClick={() => setFileMenuOpen(false)} />
+              <div className="absolute left-0 mt-2 w-[min(296px,calc(100vw-16px))] rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-2 z-50 space-y-1 kubo-pop-in">
+                {/* Inline Project Name Editor for Mobile screens */}
+                <div className="md:hidden px-2 pt-1 pb-2 border-b border-surface-border space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+                    Tên công trình
+                  </div>
+                  <input
+                    type="text"
+                    value={project.name}
+                    onChange={(e) => updateProjectMeta({ name: e.target.value })}
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface-elevated border border-surface-border focus:border-brand-500 text-xs font-semibold text-ink-primary focus:outline-none"
+                  />
+                </div>
+
                 <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                   Dự án
                 </div>
@@ -258,14 +277,14 @@ export const TopBar: React.FC = () => {
           )}
         </div>
 
-        <div className="h-5 w-px bg-surface-border" />
+        <div className="hidden sm:block h-5 w-px bg-surface-border" />
 
-        {/* Quick Save & Open Triggers */}
+        {/* Quick Save Trigger */}
         <button
           type="button"
           onClick={() => saveCurrentProject()}
           title="Lưu dự án (Ctrl+S)"
-          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`h-9 sm:h-8 px-2.5 rounded-xl sm:rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.97] ${
             isDirty
               ? 'border-emerald-500 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
               : 'border-surface-border bg-surface-elevated hover:border-emerald-500 text-ink-primary'
@@ -276,14 +295,15 @@ export const TopBar: React.FC = () => {
           {isDirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse" />}
         </button>
 
-        {/* Undo / Redo right beside File controls (CAD standard) */}
-        <div className="hidden sm:flex items-center bg-surface-elevated rounded-lg border border-surface-border p-0.5">
+        {/* Undo / Redo on Tablet & PC (on mobile <sm, shown cleanly in DesignBar to prevent TopBar crowding) */}
+        <div className="hidden sm:flex items-center bg-surface-elevated rounded-lg border border-surface-border p-0.5 shrink-0">
           <button
             type="button"
             onClick={undo}
             disabled={past.length === 0}
             title="Hoàn tác (Ctrl+Z)"
-            className="h-7 w-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            aria-label="Hoàn tác"
+            className="h-8 w-8 sm:h-7 sm:w-7 rounded-lg sm:rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary active:scale-95 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-all"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -292,7 +312,8 @@ export const TopBar: React.FC = () => {
             onClick={redo}
             disabled={future.length === 0}
             title="Làm lại (Ctrl+Y)"
-            className="h-7 w-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            aria-label="Làm lại"
+            className="h-8 w-8 sm:h-7 sm:w-7 rounded-lg sm:rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary active:scale-95 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-all"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
@@ -342,13 +363,13 @@ export const TopBar: React.FC = () => {
         ))}
       </div>
 
-      {/* RIGHT ZONE: Unit + Sunlight Mode + Mobile BOQ */}
-      <div className="flex items-center gap-1.5">
+      {/* RIGHT ZONE: Unit + Sunlight Mode + Desktop Right Panel Toggle + Mobile BOQ */}
+      <div className="flex items-center gap-1 sm:gap-1.5">
         <button
           type="button"
           onClick={() => setDisplayUnit(project.displayUnit === 'm' ? 'mm' : 'm')}
           title="Chuyển đơn vị hiển thị mét (m) / milimet (mm)"
-          className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary hover:border-brand-500 transition-colors cursor-pointer"
+          className="h-9 sm:h-8 px-2 sm:px-2.5 rounded-xl sm:rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary hover:border-brand-500 active:scale-[0.97] transition-all cursor-pointer"
         >
           {project.displayUnit}
         </button>
@@ -361,7 +382,7 @@ export const TopBar: React.FC = () => {
               ? 'Chuyển sang giao diện Studio tối'
               : 'Bật chế độ Ngoài trời tương phản cao (Sunlight Mode)'
           }
-          className={`h-8 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+          className={`h-9 sm:h-8 px-2 sm:px-2.5 rounded-xl sm:rounded-lg border flex items-center gap-1.5 text-xs font-medium active:scale-[0.97] transition-all cursor-pointer ${
             sunlightMode
               ? 'border-amber-500 bg-amber-500/15 text-amber-600'
               : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
@@ -371,6 +392,25 @@ export const TopBar: React.FC = () => {
           <span className="hidden xl:inline">{sunlightMode ? 'Ngoài trời' : 'Studio'}</span>
         </button>
 
+        {/* Desktop Collapsible BOQ/Inspector Toggle */}
+        <button
+          type="button"
+          onClick={toggleRightPanel}
+          title={rightPanelOpen ? 'Thu gọn bảng Dự toán & Thuộc tính' : 'Mở bảng Dự toán & Thuộc tính'}
+          className={`hidden lg:flex h-8 px-2.5 rounded-lg border items-center gap-1.5 text-xs font-semibold active:scale-[0.97] transition-all cursor-pointer ${
+            rightPanelOpen
+              ? 'border-brand-500/40 bg-brand-600/12 text-brand-400 hover:bg-brand-600/20'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          {rightPanelOpen ? (
+            <PanelRightClose className="w-3.5 h-3.5" />
+          ) : (
+            <PanelRightOpen className="w-3.5 h-3.5" />
+          )}
+          <span className="hidden xl:inline">BOQ</span>
+        </button>
+
         {/* Mobile BOQ Drawer Trigger */}
         <button
           type="button"
@@ -378,7 +418,7 @@ export const TopBar: React.FC = () => {
             setRightTab('boq');
             setMobileSheetOpen(true);
           }}
-          className="lg:hidden h-8 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 shadow-sm cursor-pointer"
+          className="lg:hidden h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.97] text-white text-xs font-semibold flex items-center gap-1 shadow-sm cursor-pointer transition-all"
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
           <span>BOQ</span>

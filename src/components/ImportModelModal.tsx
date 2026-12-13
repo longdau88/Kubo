@@ -1284,8 +1284,19 @@ export const ImportModelModal: React.FC = () => {
   const isCad2DExtrudable = format === 'dxf' || format === 'svg';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-3 sm:p-5 select-none">
-      <div className="w-full max-w-3xl max-h-[92vh] rounded-2xl border border-surface-border bg-surface-panel shadow-2xl flex flex-col overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-5 select-none kubo-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setImportModelModalOpen(false);
+      }}
+    >
+      <div className="w-full sm:max-w-3xl max-h-[94dvh] pb-safe sm:pb-0 rounded-t-3xl sm:rounded-2xl border-t sm:border border-surface-border bg-surface-panel shadow-kubo-float flex flex-col overflow-hidden kubo-slide-up sm:kubo-pop-in">
+        {/* Mobile Grab Handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-surface-border" />
+        </div>
         {/* Modal Header */}
         <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

@@ -150,8 +150,18 @@ export const FurnitureLibraryPanel: React.FC = () => {
   const rotDeg = Math.round(((furniturePlaceRotation * 180) / Math.PI) % 360);
 
   return (
-    <aside className="fixed md:static inset-x-2 bottom-18 md:inset-auto z-40 md:z-20 h-[65vh] md:h-full md:w-[280px] shrink-0 rounded-2xl md:rounded-none border md:border-y-0 md:border-l-0 border-surface-border bg-surface-panel shadow-2xl md:shadow-none flex flex-col overflow-hidden select-none">
-      {/* Header */}
+    <div
+      className="fixed inset-0 z-40 flex flex-col justify-end bg-black/50 backdrop-blur-xs md:static md:inset-auto md:z-20 md:bg-transparent md:backdrop-blur-none md:flex md:h-full md:shrink-0 kubo-fade-in md:animate-none"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setFurniturePanelOpen(false);
+      }}
+    >
+      <aside className="w-full h-[74dvh] pb-safe md:pb-0 md:h-full md:w-[292px] xl:w-[308px] shrink-0 rounded-t-3xl md:rounded-none border-t md:border-t-0 md:border-r border-surface-border bg-surface-panel shadow-kubo-float md:shadow-none flex flex-col overflow-hidden select-none kubo-slide-up md:animate-none">
+        {/* Mobile Bottom-Sheet Grab Handle */}
+        <div className="md:hidden flex justify-center pt-2 pb-1 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-surface-border" />
+        </div>
+        {/* Header */}
       <div className="px-3 py-2.5 border-b border-surface-border flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <Armchair className="w-4 h-4 text-violet-500 shrink-0" />
@@ -207,7 +217,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
         </div>
 
         {/* Category Pills including "Dự án (Custom 3D)" */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
           <button
             type="button"
             onClick={() => setCategory('all')}
@@ -268,7 +278,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 gap-2">
                 {filteredCustomModels.map((asset) => {
                   const isSelectedAsset =
                     activeTool === 'furniture' &&
@@ -398,5 +408,6 @@ export const FurnitureLibraryPanel: React.FC = () => {
         <span>Kéo thả vào 2D/3D hoặc chọn món rồi chạm sàn để đặt. Space để xoay 90°.</span>
       </div>
     </aside>
+    </div>
   );
 };

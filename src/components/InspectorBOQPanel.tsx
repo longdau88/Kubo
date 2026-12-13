@@ -70,6 +70,7 @@ export const InspectorBOQPanel: React.FC = () => {
     setRightTab,
     selection,
     setSelection,
+    rightPanelOpen,
     mobileSheetOpen,
     setMobileSheetOpen,
     updateProjectMeta,
@@ -105,6 +106,7 @@ export const InspectorBOQPanel: React.FC = () => {
       setRightTab: s.setRightTab,
       selection: s.selection,
       setSelection: s.setSelection,
+      rightPanelOpen: s.rightPanelOpen,
       mobileSheetOpen: s.mobileSheetOpen,
       setMobileSheetOpen: s.setMobileSheetOpen,
       updateProjectMeta: s.updateProjectMeta,
@@ -376,11 +378,11 @@ export const InspectorBOQPanel: React.FC = () => {
 
             {/* Detailed Editable BOQ Table */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
                   Bảng bóc tách & Đơn giá (VNĐ)
                 </h3>
-                <span className="text-[10px] text-ink-muted">Sửa đơn giá trực tiếp</span>
+                <span className="text-[10px] text-ink-muted shrink-0">Sửa đơn giá trực tiếp</span>
               </div>
 
               {boq.lineItems.length === 0 ? (
@@ -1612,16 +1614,26 @@ export const InspectorBOQPanel: React.FC = () => {
         }}
       />
 
-      {/* Desktop / Large Tablet Fixed Right Sidebar */}
-      <aside className="hidden lg:block w-[360px] xl:w-[392px] shrink-0 border-l border-surface-border h-full z-20">
-        {panelContent}
-      </aside>
+      {/* Desktop / Large Tablet Collapsible Right Sidebar */}
+      {rightPanelOpen && (
+        <aside className="hidden lg:block w-[360px] xl:w-[392px] shrink-0 border-l border-surface-border h-full z-20">
+          {panelContent}
+        </aside>
+      )}
 
-      {/* Mobile / Small Tablet Slide-up Bottom Sheet */}
+      {/* Mobile / Small Tablet Slide-up Bottom Sheet (click scrim to close + grab handle + safe-area) */}
       {mobileSheetOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/50 backdrop-blur-xs">
-          <div className="h-[80vh] rounded-t-3xl overflow-hidden border-t border-surface-border shadow-2xl">
-            {panelContent}
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/55 backdrop-blur-xs kubo-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileSheetOpen(false);
+          }}
+        >
+          <div className="h-[84dvh] pb-safe bg-surface-panel rounded-t-3xl overflow-hidden border-t border-surface-border shadow-kubo-float flex flex-col kubo-slide-up">
+            <div className="flex justify-center pt-2 pb-1 shrink-0 bg-surface-panel">
+              <div className="w-10 h-1 rounded-full bg-surface-border" />
+            </div>
+            <div className="flex-1 min-h-0">{panelContent}</div>
           </div>
         </div>
       )}

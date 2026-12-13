@@ -8,7 +8,9 @@ import {
   ImagePlus,
   Layers,
   Plus,
+  Redo2,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
@@ -70,6 +72,10 @@ export const DesignBar: React.FC = () => {
     setDefaultDrawPhase,
     underlayPanelOpen,
     setUnderlayPanelOpen,
+    undo,
+    redo,
+    pastCount,
+    futureCount,
   } = useKuboStore(
     useShallow((s) => ({
       project: s.project,
@@ -88,6 +94,10 @@ export const DesignBar: React.FC = () => {
       setDefaultDrawPhase: s.setDefaultDrawPhase,
       underlayPanelOpen: s.underlayPanelOpen,
       setUnderlayPanelOpen: s.setUnderlayPanelOpen,
+      undo: s.undo,
+      redo: s.redo,
+      pastCount: s.past.length,
+      futureCount: s.future.length,
     }))
   );
 
@@ -116,9 +126,33 @@ export const DesignBar: React.FC = () => {
   };
 
   return (
-    <div className="h-10 shrink-0 border-b border-surface-border bg-surface-panel/95 px-2.5 flex items-center justify-between gap-2 overflow-x-auto z-20 select-none">
-      {/* LEFT: Multi-Floor Switcher & Floor Manager */}
+    <div className="h-11 sm:h-10 shrink-0 border-b border-surface-border bg-surface-panel/95 px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar z-20 select-none">
+      {/* LEFT: Mobile Undo/Redo + Multi-Floor Switcher & Floor Manager */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {/* Mobile-only compact Undo/Redo (keeps TopBar uncluttered on 360-430px phones) */}
+        <div className="flex sm:hidden items-center bg-surface-elevated p-0.5 rounded-lg border border-surface-border shrink-0">
+          <button
+            type="button"
+            onClick={undo}
+            disabled={pastCount === 0}
+            aria-label="Hoàn tác"
+            title="Hoàn tác"
+            className="h-7 w-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary active:scale-95 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-all"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={futureCount === 0}
+            aria-label="Làm lại"
+            title="Làm lại"
+            className="h-7 w-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary active:scale-95 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-all"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted mr-0.5">
           <Building2 className="w-3.5 h-3.5 text-brand-500" />
           Tầng
@@ -164,8 +198,11 @@ export const DesignBar: React.FC = () => {
 
             {floorMenuOpen && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setFloorMenuOpen(false)} />
-                <div className="fixed left-3 md:left-[80px] top-[98px] w-72 rounded-xl border border-surface-border bg-surface-panel shadow-2xl p-3 z-50 space-y-3">
+                <div
+                  className="fixed inset-0 z-40 bg-black/35 sm:bg-transparent"
+                  onClick={() => setFloorMenuOpen(false)}
+                />
+                <div className="fixed inset-x-3 top-[106px] sm:inset-x-auto sm:left-3 md:left-[84px] sm:w-80 max-h-[calc(100dvh-132px)] overflow-y-auto rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-3.5 z-50 space-y-3 kubo-pop-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
                       <Building2 className="w-4 h-4 text-brand-500" />
@@ -230,11 +267,13 @@ export const DesignBar: React.FC = () => {
                         min={1.8}
                         max={8.0}
                         value={activeFloor.defaultCeilingHeight}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          if (!Number.isFinite(val)) return;
                           updateFloorMeta(activeFloorIndex, {
-                            defaultCeilingHeight: Number(e.target.value) || 2.8,
-                          })
-                        }
+                            defaultCeilingHeight: val,
+                          });
+                        }}
                         className="w-24 h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-right text-ink-primary focus:outline-none focus:border-brand-500"
                       />
                     </div>
@@ -343,7 +382,7 @@ export const DesignBar: React.FC = () => {
         </div>
 
         {/* Active Draw Phase Indicator / Picker */}
-        <div className="hidden 2xl:flex items-center gap-1 pl-2 border-l border-surface-border">
+        <div className="hidden xl:flex items-center gap-1.5 pl-2 border-l border-surface-border">
           <span className="text-[10px] text-ink-muted whitespace-nowrap">Vẽ mới:</span>
           <select
             value={defaultDrawPhase}

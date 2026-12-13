@@ -365,10 +365,21 @@ export const CameraScanModal: React.FC = () => {
     caps.capability === 'ios_roomplan' || caps.capability === 'android_arcore';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-6">
-      <div className="w-full max-w-4xl max-h-[92vh] rounded-2xl border border-surface-border bg-surface-panel text-ink-primary shadow-2xl flex flex-col overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-6 kubo-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setScanModalOpen(false);
+      }}
+    >
+      <div className="w-full sm:max-w-4xl max-h-[94dvh] pb-safe sm:pb-0 rounded-t-3xl sm:rounded-2xl border-t sm:border border-surface-border bg-surface-panel text-ink-primary shadow-kubo-float flex flex-col overflow-hidden kubo-slide-up sm:kubo-pop-in">
+        {/* Mobile Grab Handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-surface-border" />
+        </div>
         {/* Header */}
-        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
               <ScanLine className="w-5 h-5" />

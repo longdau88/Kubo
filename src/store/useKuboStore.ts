@@ -359,6 +359,7 @@ interface KuboStoreState {
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
   projectModalMode: 'new' | 'open' | null;
+  rightPanelOpen: boolean;
   mobileSheetOpen: boolean;
   past: KuboProject[];
   future: KuboProject[];
@@ -378,6 +379,8 @@ interface KuboStoreState {
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
+  setRightPanelOpen: (open: boolean) => void;
+  toggleRightPanel: () => void;
   setMobileSheetOpen: (open: boolean) => void;
   showToast: (msg: string) => void;
   clearToast: () => void;
@@ -550,6 +553,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     laserPanelOpen: false,
     scanModalOpen: false,
     projectModalMode: null,
+    rightPanelOpen: true,
     mobileSheetOpen: false,
     past: [],
     future: [],
@@ -576,6 +580,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
+    setRightPanelOpen: (open) => set({ rightPanelOpen: open }),
+    toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
     setMobileSheetOpen: (open) => set({ mobileSheetOpen: open }),
     showToast: triggerToast,
     clearToast: () => set({ toastMessage: null }),

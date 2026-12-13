@@ -126,34 +126,45 @@ export const ProjectManagerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-6">
-      <div className="w-full max-w-2xl max-h-[88vh] rounded-2xl border border-surface-border bg-surface-panel text-ink-primary shadow-2xl flex flex-col overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-6 kubo-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setProjectModalMode(null);
+      }}
+    >
+      <div className="w-full sm:max-w-2xl max-h-[92dvh] pb-safe sm:pb-0 rounded-t-3xl sm:rounded-2xl border-t sm:border border-surface-border bg-surface-panel text-ink-primary shadow-kubo-float flex flex-col overflow-hidden kubo-slide-up sm:kubo-pop-in">
+        {/* Mobile Grab Handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-surface-border" />
+        </div>
         {/* Header */}
-        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-surface-border flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setProjectModalMode('new')}
-              className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-colors ${
+              className={`h-9 px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap ${
                 projectModalMode === 'new'
                   ? 'bg-brand-600 text-white border-brand-600'
                   : 'bg-surface-elevated text-ink-secondary border-surface-border hover:text-ink-primary'
               }`}
             >
-              <FilePlus2 className="w-4 h-4" />
-              <span>Tạo dự án mới</span>
+              <FilePlus2 className="w-4 h-4 shrink-0" />
+              <span>Tạo mới</span>
             </button>
             <button
               type="button"
               onClick={() => setProjectModalMode('open')}
-              className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-colors ${
+              className={`h-9 px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap ${
                 projectModalMode === 'open'
                   ? 'bg-brand-600 text-white border-brand-600'
                   : 'bg-surface-elevated text-ink-secondary border-surface-border hover:text-ink-primary'
               }`}
             >
-              <FolderOpen className="w-4 h-4" />
-              <span>Mở dự án đã lưu</span>
+              <FolderOpen className="w-4 h-4 shrink-0" />
+              <span>Dự án đã lưu</span>
               <span
                 className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                   projectModalMode === 'open'

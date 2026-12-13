@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme inline {
-  /* Kubo Design System — Custom Palette (No default random hexes) */
+  /* Kubo Design System — Unified Architectural Palette */
   --color-brand-50: #eff6ff;
   --color-brand-100: #dbeafe;
   --color-brand-500: #2563eb;
@@ -31,35 +31,38 @@
 }
 
 :root {
-  /* Standard Studio Theme (Architectural Cool Slate) */
-  --kubo-canvas: #0f172a;
+  /* Standard Studio Theme (Architectural Deep Cool Slate) */
+  --kubo-canvas: #0b1120;
   --kubo-panel: #111827;
-  --kubo-elevated: #1e293b;
-  --kubo-border: #334155;
+  --kubo-elevated: #1c2536;
+  --kubo-border: #2a374c;
   --kubo-ink-primary: #f8fafc;
   --kubo-ink-secondary: #cbd5e1;
   --kubo-ink-muted: #94a3b8;
-  --kubo-grid-minor: rgba(148, 163, 184, 0.12);
-  --kubo-grid-major: rgba(148, 163, 184, 0.28);
+  --kubo-grid-minor: rgba(148, 163, 184, 0.11);
+  --kubo-grid-major: rgba(148, 163, 184, 0.26);
+  --kubo-shadow-float: 0 10px 30px -8px rgba(2, 6, 23, 0.55), 0 4px 10px -4px rgba(2, 6, 23, 0.35);
 }
 
 .sunlight-mode {
   /* High-Contrast Outdoor Field Survey Mode */
-  --kubo-canvas: #ffffff;
-  --kubo-panel: #f8fafc;
-  --kubo-elevated: #e2e8f0;
-  --kubo-border: #94a3b8;
-  --kubo-ink-primary: #09090b;
-  --kubo-ink-secondary: #1e293b;
-  --kubo-ink-muted: #475569;
-  --kubo-grid-minor: rgba(15, 23, 42, 0.08);
-  --kubo-grid-major: rgba(15, 23, 42, 0.22);
+  --kubo-canvas: #f8fafc;
+  --kubo-panel: #ffffff;
+  --kubo-elevated: #f1f5f9;
+  --kubo-border: #cbd5e1;
+  --kubo-ink-primary: #0f172a;
+  --kubo-ink-secondary: #334155;
+  --kubo-ink-muted: #64748b;
+  --kubo-grid-minor: rgba(15, 23, 42, 0.07);
+  --kubo-grid-major: rgba(15, 23, 42, 0.2);
+  --kubo-shadow-float: 0 12px 28px -8px rgba(15, 23, 42, 0.16), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
 }
 
 html,
 body,
 #root {
   height: 100%;
+  height: 100dvh;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -68,6 +71,84 @@ body,
   color: var(--kubo-ink-primary);
   font-family: var(--font-sans);
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Safe-area utilities for notched iOS / Android browsers */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Layered elevation utility */
+.shadow-kubo-float {
+  box-shadow: var(--kubo-shadow-float);
+}
+
+/* Hide scrollbars cleanly on touch strips & pill rails */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Accessible keyboard focus indicator */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 1px;
+}
+
+/* Micro-interaction entrance animations */
+@keyframes kubo-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kubo-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kubo-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kubo-fade-in {
+  animation: kubo-fade-in 150ms ease-out both;
+}
+
+.kubo-pop-in {
+  animation: kubo-pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.kubo-slide-up {
+  animation: kubo-slide-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Custom subtle scrollbars for Inspector & BOQ panels */
@@ -83,4 +164,8 @@ body,
 ::-webkit-scrollbar-thumb {
   background: var(--kubo-border);
   border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--kubo-ink-muted);
 }

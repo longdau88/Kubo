@@ -176,14 +176,14 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`h-screen w-screen flex flex-col overflow-hidden bg-surface-canvas text-ink-primary ${
+      className={`h-dvh w-screen flex flex-col overflow-hidden bg-surface-canvas text-ink-primary ${
         sunlightMode ? 'sunlight-mode' : ''
       }`}
     >
       <TopBar />
       <DesignBar />
 
-      <div className="flex-1 flex min-h-0 overflow-hidden pb-16 md:pb-0">
+      <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         <ToolPalette />
         <FurnitureLibraryPanel />
 
@@ -217,9 +217,9 @@ export const App: React.FC = () => {
 
       {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
       {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-2xl flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md whitespace-nowrap">
+        <div className="fixed top-[104px] sm:top-16 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] px-4 py-2 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-kubo-float flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md kubo-pop-in">
           <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-          <span>{toastMessage}</span>
+          <span className="truncate">{toastMessage}</span>
         </div>
       )}
     </div>

@@ -1181,7 +1181,7 @@ export const Canvas2D: React.FC = () => {
 
   return (
     <div
-      className={`relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
+      className={`@container relative w-full h-full bg-surface-canvas overflow-hidden select-none ${
         dragOverFurniturePreset ? 'ring-2 ring-inset ring-violet-500/80' : ''
       }`}
       onDragOver={handleDragOver}
@@ -1190,11 +1190,11 @@ export const Canvas2D: React.FC = () => {
     >
       {/* Top-Left Status Badge */}
       <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded-lg bg-surface-panel/90 backdrop-blur-sm border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-brand-500" />
-          2D • {floor.name.replace(/\s*\(.*?\)/, '')}
-          <span className="text-ink-muted font-normal">•</span>
-          <span className="text-ink-secondary font-normal">
+        <div className="max-w-full px-2.5 py-1 rounded-xl bg-surface-panel/92 backdrop-blur-md border border-surface-border text-[11px] font-semibold text-ink-primary shadow-sm flex items-center gap-1.5 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-brand-500 shrink-0" />
+          <span className="shrink-0">2D • {floor.name.replace(/\s*\(.*?\)/, '')}</span>
+          <span className="text-ink-muted font-normal shrink-0">•</span>
+          <span className="text-ink-secondary font-normal truncate">
             {activeTool === 'wall'
               ? drawStart
                 ? 'Chạm điểm tiếp theo để nối tường (Esc để dừng)'
@@ -1926,7 +1926,7 @@ export const Canvas2D: React.FC = () => {
 
       {/* Inline 2-Point Calibration Confirmation Card */}
       {underlayCalibrating && calPts?.end && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 w-76 rounded-2xl border border-cyan-500/60 bg-surface-panel/95 backdrop-blur-md shadow-2xl p-3.5 space-y-2.5">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 w-76 max-w-[calc(100vw-24px)] rounded-2xl border border-cyan-500/60 bg-surface-panel/96 backdrop-blur-md shadow-kubo-float p-3.5 space-y-2.5 kubo-pop-in">
           <div className="text-xs font-bold text-ink-primary">
             Nhập kích thước thực tế của đoạn vừa đo
           </div>
@@ -1970,11 +1970,11 @@ export const Canvas2D: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Floating Drafting Controls HUD */}
-      <div className="absolute bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-surface-panel/92 backdrop-blur-md border border-surface-border shadow-lg max-w-[96%] whitespace-nowrap">
+      {/* Bottom Floating Drafting Controls HUD (uses CSS container queries so narrow Split panes never clip) */}
+      <div className="absolute bottom-3 md:bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-surface-panel/94 backdrop-blur-md border border-surface-border shadow-kubo-float max-w-[calc(100%-24px)] overflow-x-auto no-scrollbar whitespace-nowrap">
         {(activeTool === 'wall' || activeTool === 'room') && (
           <>
-            <div className="hidden xl:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
+            <div className="hidden @min-[540px]:flex items-center gap-1 pr-1.5 border-r border-surface-border shrink-0">
               <span className="text-[10px] text-ink-muted px-0.5">Dày:</span>
               {[0.11, 0.15, 0.22].map((th) => (
                 <button
@@ -2003,7 +2003,7 @@ export const Canvas2D: React.FC = () => {
           }`}
         >
           <Compass className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">90°</span>
+          <span className="hidden @min-[420px]:inline">90°</span>
         </button>
 
         <button
@@ -2015,27 +2015,27 @@ export const Canvas2D: React.FC = () => {
           }`}
         >
           <Magnet className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Bắt điểm</span>
+          <span className="hidden @min-[420px]:inline">Bắt điểm</span>
         </button>
 
-        <div className="w-px h-5 bg-surface-border mx-0.5" />
+        <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
 
         <button
           type="button"
           onClick={() => setScale((s) => Math.max(20, s * 0.85))}
           title="Thu nhỏ"
-          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center cursor-pointer"
+          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center shrink-0 cursor-pointer"
         >
           <ZoomOut className="w-4 h-4" />
         </button>
-        <span className="hidden sm:inline text-[11px] font-mono text-ink-muted w-10 text-center">
+        <span className="hidden @min-[420px]:inline text-[11px] font-mono text-ink-muted w-10 text-center shrink-0">
           {Math.round((scale / 58) * 100)}%
         </span>
         <button
           type="button"
           onClick={() => setScale((s) => Math.min(180, s * 1.18))}
           title="Phóng to"
-          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center cursor-pointer"
+          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center shrink-0 cursor-pointer"
         >
           <ZoomIn className="w-4 h-4" />
         </button>
@@ -2043,7 +2043,7 @@ export const Canvas2D: React.FC = () => {
           type="button"
           onClick={fitToView}
           title="Căn giữa toàn bộ mặt bằng"
-          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center cursor-pointer"
+          className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center shrink-0 cursor-pointer"
         >
           <Maximize2 className="w-4 h-4" />
         </button>
@@ -2082,8 +2082,8 @@ export const Canvas2D: React.FC = () => {
         activeTool !== 'furniture' &&
         activeTool !== 'pin' &&
         activeTool !== 'measure' && (
-        <div className="absolute inset-x-0 top-12 bottom-20 flex items-center justify-center pointer-events-none p-4">
-          <div className="relative pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/92 backdrop-blur-md p-5 text-center shadow-2xl space-y-4">
+        <div className="absolute inset-x-0 top-12 bottom-16 flex items-center justify-center pointer-events-none p-4">
+          <div className="relative pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/95 backdrop-blur-md p-5 text-center shadow-kubo-float space-y-4 kubo-pop-in">
             <button
               type="button"
               onClick={() => setOnboardingDismissed(true)}

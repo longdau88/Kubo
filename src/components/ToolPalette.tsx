@@ -136,7 +136,7 @@ export const ToolPalette: React.FC = () => {
   return (
     <>
       {/* Desktop & Tablet Left Vertical CAD Tool Rail */}
-      <aside className="hidden md:flex flex-col items-center justify-between py-2 px-1.5 border-r border-surface-border bg-surface-panel z-20 select-none w-[68px] shrink-0 overflow-y-auto">
+      <aside className="hidden md:flex flex-col items-center justify-between py-2.5 px-1.5 border-r border-surface-border bg-surface-panel z-20 select-none w-[72px] shrink-0 overflow-y-auto no-scrollbar">
         <div className="flex flex-col items-center gap-1.5 w-full">
           {TOOL_GROUPS.map((group, gIdx) => (
             <React.Fragment key={group.name}>
@@ -150,7 +150,7 @@ export const ToolPalette: React.FC = () => {
                       type="button"
                       onClick={() => handleSelectTool(tool.id)}
                       title={`${tool.label} (${tool.shortcut})`}
-                      className={`w-13 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                      className={`w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                         active || (tool.id === 'furniture' && furniturePanelOpen)
                           ? tool.id === 'furniture'
                             ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-500/35'
@@ -169,12 +169,12 @@ export const ToolPalette: React.FC = () => {
         </div>
 
         {/* Bottom Group: Field Capture Devices (Camera 3D Scan + Precision Dimension Input) */}
-        <div className="flex flex-col items-center gap-1.5 w-full pt-2 mt-2 border-t border-surface-border">
+        <div className="flex flex-col items-center gap-1.5 w-full pt-2.5 mt-2 border-t border-surface-border">
           <button
             type="button"
             onClick={() => setScanModalOpen(true)}
             title="Quét Camera 3D / Nhập file LiDAR RoomPlan (.json)"
-            className="w-13 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
+            className="w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
           >
             <ScanLine className="w-4 h-4" />
             <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
@@ -184,7 +184,7 @@ export const ToolPalette: React.FC = () => {
             type="button"
             onClick={() => setLaserPanelOpen(!laserPanelOpen)}
             title="Nhập kích thước từng cạnh tường (Hỗ trợ số đo từ thước Laser)"
-            className={`w-13 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer border ${
+            className={`w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
               laserPanelOpen
                 ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
                 : 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25'
@@ -196,8 +196,8 @@ export const ToolPalette: React.FC = () => {
         </div>
       </aside>
 
-      {/* Mobile Touch-Friendly Scrollable Bottom Dock (>= 48x48px touch targets) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 h-16 border-t border-surface-border bg-surface-panel/95 backdrop-blur-md px-2 flex items-center gap-1.5 overflow-x-auto z-30 select-none">
+      {/* Mobile Touch-Friendly Scrollable Bottom Dock (>= 48x48px touch targets + safe-area) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 min-h-16 pb-safe border-t border-surface-border bg-surface-panel/96 backdrop-blur-md shadow-[0_-4px_20px_rgba(2,6,23,0.28)] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar z-30 select-none">
         {FLAT_MOBILE_TOOLS.map((tool) => {
           const active = activeTool === tool.id;
           return (
@@ -205,7 +205,7 @@ export const ToolPalette: React.FC = () => {
               key={tool.id}
               type="button"
               onClick={() => handleSelectTool(tool.id)}
-              className={`min-w-[52px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+              className={`min-w-[54px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
                 active || (tool.id === 'furniture' && furniturePanelOpen)
                   ? tool.id === 'furniture'
                     ? 'bg-violet-600 text-white shadow-sm'
@@ -214,7 +214,7 @@ export const ToolPalette: React.FC = () => {
               }`}
             >
               {tool.icon}
-              <span className="text-[10px] font-medium">{tool.short}</span>
+              <span className="text-[10px] font-medium leading-none">{tool.short}</span>
             </button>
           );
         })}
@@ -224,27 +224,34 @@ export const ToolPalette: React.FC = () => {
         <button
           type="button"
           onClick={() => setScanModalOpen(true)}
-          className="min-w-[54px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 cursor-pointer text-emerald-500 bg-emerald-500/12"
+          className="min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 active:scale-95 transition-all cursor-pointer text-emerald-500 bg-emerald-500/12 border border-emerald-500/25"
         >
           <ScanLine className="w-4 h-4" />
-          <span className="text-[10px] font-semibold">Quét 3D</span>
+          <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
         </button>
 
         <button
           type="button"
           onClick={() => setLaserPanelOpen(!laserPanelOpen)}
-          className={`min-w-[54px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 cursor-pointer ${
-            laserPanelOpen ? 'bg-amber-500 text-white' : 'text-amber-500 bg-amber-500/10'
+          className={`min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 active:scale-95 transition-all cursor-pointer border ${
+            laserPanelOpen
+              ? 'bg-amber-500 text-white border-amber-500'
+              : 'text-amber-500 bg-amber-500/10 border-amber-500/25'
           }`}
         >
           <Bluetooth className="w-4 h-4" />
-          <span className="text-[10px] font-semibold">Nhập số</span>
+          <span className="text-[10px] font-semibold leading-none">Nhập số</span>
         </button>
       </nav>
 
       {/* Directional Precision Wall Length Input Popover (Manual / Laser Meter readout) */}
       {laserPanelOpen && (
-        <div className="fixed bottom-20 left-3 md:left-[80px] md:bottom-4 w-72 rounded-2xl border border-amber-500/40 bg-surface-panel shadow-2xl p-4 z-40">
+        <>
+          <div
+            className="md:hidden fixed inset-0 z-30 bg-black/35"
+            onClick={() => setLaserPanelOpen(false)}
+          />
+          <div className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] sm:inset-x-auto sm:left-3 md:left-[84px] md:bottom-4 sm:w-80 rounded-2xl border border-amber-500/40 bg-surface-panel/98 backdrop-blur-md shadow-kubo-float p-4 z-40 kubo-slide-up md:kubo-pop-in">
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
               <Bluetooth className="w-4 h-4 text-amber-500" />
@@ -314,7 +321,8 @@ export const ToolPalette: React.FC = () => {
             </button>
             <div />
           </div>
-        </div>
+          </div>
+        </>
       )}
     </>
   );
