@@ -173,8 +173,10 @@ export const DesignBar: React.FC = () => {
                     : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-panel/60'
                 }`}
               >
-                <span>{fl.name.replace(/\s*\(.*?\)/, '')}</span>
-                <span className={`font-mono text-[9px] ${active ? 'text-brand-100' : 'text-ink-muted'}`}>
+                <span className="max-w-[92px] sm:max-w-[160px] truncate">
+                  {fl.name.replace(/\s*\(.*?\)/, '')}
+                </span>
+                <span className={`hidden sm:inline font-mono text-[9px] ${active ? 'text-brand-100' : 'text-ink-muted'}`}>
                   +{fl.elevation.toFixed(1)}m
                 </span>
               </button>

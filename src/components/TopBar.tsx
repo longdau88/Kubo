@@ -136,7 +136,7 @@ export const TopBar: React.FC = () => {
   ];
 
   return (
-    <header className="h-14 shrink-0 border-b border-surface-border bg-surface-panel/95 backdrop-blur-md px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2 z-30 select-none">
+    <header className="h-14 shrink-0 border-b border-surface-border bg-surface-panel/95 backdrop-blur-md px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-1.5 sm:gap-2 z-40 select-none">
       {/* LEFT ZONE: Brand + File Menu + Quick Save + Undo/Redo + Editable Project Name */}
       <div className="flex items-center gap-1 sm:gap-2 shrink-0 md:min-w-0 md:shrink">
         {/* Brand + Unified File Dropdown */}
@@ -157,18 +157,42 @@ export const TopBar: React.FC = () => {
           {fileMenuOpen && (
             <>
               <div className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent" onClick={() => setFileMenuOpen(false)} />
-              <div className="absolute left-0 mt-2 w-[min(296px,calc(100vw-16px))] rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-2 z-50 space-y-1 kubo-pop-in">
-                {/* Inline Project Name Editor for Mobile screens */}
-                <div className="md:hidden px-2 pt-1 pb-2 border-b border-surface-border space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
-                    Tên công trình
+              <div className="absolute left-0 mt-2 w-[min(296px,calc(100vw-16px))] max-h-[calc(100dvh-72px)] overflow-y-auto rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-2 z-50 space-y-1 kubo-pop-in">
+                {/* Inline Project Name + Quick Display Settings for Mobile (<640px) */}
+                <div className="md:hidden px-2 pt-1 pb-2 border-b border-surface-border space-y-2">
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+                      Tên công trình
+                    </div>
+                    <input
+                      type="text"
+                      value={project.name}
+                      onChange={(e) => updateProjectMeta({ name: e.target.value })}
+                      className="w-full h-9 px-2.5 rounded-lg bg-surface-elevated border border-surface-border focus:border-brand-500 text-xs font-semibold text-ink-primary focus:outline-none"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    value={project.name}
-                    onChange={(e) => updateProjectMeta({ name: e.target.value })}
-                    className="w-full h-9 px-2.5 rounded-lg bg-surface-elevated border border-surface-border focus:border-brand-500 text-xs font-semibold text-ink-primary focus:outline-none"
-                  />
+                  <div className="sm:hidden grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDisplayUnit(project.displayUnit === 'm' ? 'mm' : 'm')}
+                      className="h-9 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Đơn vị:</span>
+                      <span className="font-mono text-brand-400">{project.displayUnit}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleSunlightMode}
+                      className={`h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        sunlightMode
+                          ? 'border-amber-500 bg-amber-500/15 text-amber-600'
+                          : 'border-surface-border bg-surface-elevated text-ink-primary'
+                      }`}
+                    >
+                      {sunlightMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                      <span>{sunlightMode ? 'Ngoài trời' : 'Studio'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
@@ -327,7 +351,7 @@ export const TopBar: React.FC = () => {
             onChange={(e) => updateProjectMeta({ name: e.target.value })}
             aria-label="Tên dự án"
             title="Nhấn để đổi tên dự án"
-            className="w-40 lg:w-52 h-8 px-2 rounded-lg bg-transparent hover:bg-surface-elevated focus:bg-surface-elevated border border-transparent focus:border-brand-500 text-xs font-semibold text-ink-primary truncate focus:outline-none transition-colors"
+            className="w-28 lg:w-36 xl:w-52 h-8 px-2 rounded-lg bg-transparent hover:bg-surface-elevated focus:bg-surface-elevated border border-transparent focus:border-brand-500 text-xs font-semibold text-ink-primary truncate focus:outline-none transition-colors"
           />
           <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
             {isDirty ? (
@@ -345,13 +369,13 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* CENTER ZONE: 2D / Split / 3D Switcher */}
-      <div className="flex items-center bg-surface-elevated p-1 rounded-xl border border-surface-border shadow-xs">
+      <div className="flex items-center bg-surface-elevated p-0.5 sm:p-1 rounded-xl border border-surface-border shadow-xs shrink-0">
         {viewOptions.map((opt) => (
           <button
             key={opt.mode}
             type="button"
             onClick={() => setViewMode(opt.mode)}
-            className={`${opt.hideMobile ? 'hidden lg:flex' : 'flex'} items-center gap-1.5 px-2.5 sm:px-3 py-1 min-h-[32px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`${opt.hideMobile ? 'hidden lg:flex' : 'flex'} items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 min-h-[32px] rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               viewMode === opt.mode
                 ? 'bg-brand-600 text-white shadow-sm'
                 : 'text-ink-secondary hover:text-ink-primary'
@@ -363,13 +387,13 @@ export const TopBar: React.FC = () => {
         ))}
       </div>
 
-      {/* RIGHT ZONE: Unit + Sunlight Mode + Desktop Right Panel Toggle + Mobile BOQ */}
-      <div className="flex items-center gap-1 sm:gap-1.5">
+      {/* RIGHT ZONE: Unit + Sunlight Mode (sm+) + Desktop Right Panel Toggle + Mobile BOQ */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setDisplayUnit(project.displayUnit === 'm' ? 'mm' : 'm')}
           title="Chuyển đơn vị hiển thị mét (m) / milimet (mm)"
-          className="h-9 sm:h-8 px-2 sm:px-2.5 rounded-xl sm:rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary hover:border-brand-500 active:scale-[0.97] transition-all cursor-pointer"
+          className="hidden sm:inline-flex items-center justify-center h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary hover:border-brand-500 active:scale-[0.97] transition-all cursor-pointer"
         >
           {project.displayUnit}
         </button>
@@ -382,7 +406,7 @@ export const TopBar: React.FC = () => {
               ? 'Chuyển sang giao diện Studio tối'
               : 'Bật chế độ Ngoài trời tương phản cao (Sunlight Mode)'
           }
-          className={`h-9 sm:h-8 px-2 sm:px-2.5 rounded-xl sm:rounded-lg border flex items-center gap-1.5 text-xs font-medium active:scale-[0.97] transition-all cursor-pointer ${
+          className={`hidden sm:flex h-8 px-2.5 rounded-lg border items-center gap-1.5 text-xs font-medium active:scale-[0.97] transition-all cursor-pointer ${
             sunlightMode
               ? 'border-amber-500 bg-amber-500/15 text-amber-600'
               : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
@@ -411,16 +435,16 @@ export const TopBar: React.FC = () => {
           <span className="hidden xl:inline">BOQ</span>
         </button>
 
-        {/* Mobile BOQ Drawer Trigger */}
+        {/* Mobile BOQ Drawer Trigger (guaranteed never clipped even on 320px screens) */}
         <button
           type="button"
           onClick={() => {
             setRightTab('boq');
             setMobileSheetOpen(true);
           }}
-          className="lg:hidden h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.97] text-white text-xs font-semibold flex items-center gap-1 shadow-sm cursor-pointer transition-all"
+          className="lg:hidden h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.97] text-white text-xs font-semibold flex items-center gap-1 shadow-sm cursor-pointer transition-all whitespace-nowrap shrink-0"
         >
-          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
           <span>BOQ</span>
         </button>
       </div>

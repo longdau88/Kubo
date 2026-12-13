@@ -11,6 +11,7 @@ import {
   DoorOpen,
   Grid2x2,
   Hand,
+  LayoutGrid,
   MapPin,
   MousePointer2,
   PenTool,
@@ -58,6 +59,10 @@ const TOOL_GROUPS: Array<{ name: string; items: ToolDef[] }> = [
 ];
 
 const FLAT_MOBILE_TOOLS: ToolDef[] = TOOL_GROUPS.flatMap((g) => g.items);
+const PRIMARY_MOBILE_TOOL_IDS: EditorTool[] = ['select', 'wall', 'room', 'furniture'];
+const PRIMARY_MOBILE_TOOLS: ToolDef[] = PRIMARY_MOBILE_TOOL_IDS.map(
+  (id) => FLAT_MOBILE_TOOLS.find((t) => t.id === id)!
+);
 
 export const ToolPalette: React.FC = () => {
   const {
@@ -97,6 +102,7 @@ export const ToolPalette: React.FC = () => {
   };
 
   const [wallLengthInput, setWallLengthInput] = useState(displayUnit === 'mm' ? '4000' : '4.0');
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const prevUnitRef = useRef(displayUnit);
 
   useEffect(() => {
@@ -133,15 +139,19 @@ export const ToolPalette: React.FC = () => {
     addWallByLaser(dir, meters);
   };
 
+  const activeSecondaryTool = FLAT_MOBILE_TOOLS.find(
+    (t) => t.id === activeTool && !PRIMARY_MOBILE_TOOL_IDS.includes(t.id)
+  );
+
   return (
     <>
-      {/* Desktop & Tablet Left Vertical CAD Tool Rail */}
-      <aside className="hidden md:flex flex-col items-center justify-between py-2.5 px-1.5 border-r border-surface-border bg-surface-panel z-20 select-none w-[72px] shrink-0 overflow-y-auto no-scrollbar">
-        <div className="flex flex-col items-center gap-1.5 w-full">
+      {/* Desktop & Tablet Left Vertical CAD Tool Rail (compact height fits 768p laptops cleanly; bottom field tools always pinned) */}
+      <aside className="hidden md:flex flex-col border-r border-surface-border bg-surface-panel z-20 select-none w-[70px] shrink-0 overflow-hidden">
+        <div className="flex-1 min-h-0 overflow-y-auto py-1.5 px-1.5 flex flex-col items-center gap-0.5">
           {TOOL_GROUPS.map((group, gIdx) => (
             <React.Fragment key={group.name}>
-              {gIdx > 0 && <div className="w-8 h-px bg-surface-border my-1" />}
-              <div className="flex flex-col items-center gap-1 w-full">
+              {gIdx > 0 && <div className="w-8 h-px bg-surface-border my-1 shrink-0" />}
+              <div className="flex flex-col items-center gap-0.5 w-full">
                 {group.items.map((tool) => {
                   const active = activeTool === tool.id;
                   return (
@@ -150,7 +160,7 @@ export const ToolPalette: React.FC = () => {
                       type="button"
                       onClick={() => handleSelectTool(tool.id)}
                       title={`${tool.label} (${tool.shortcut})`}
-                      className={`w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer ${
+                      className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
                         active || (tool.id === 'furniture' && furniturePanelOpen)
                           ? tool.id === 'furniture'
                             ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-500/35'
@@ -168,13 +178,13 @@ export const ToolPalette: React.FC = () => {
           ))}
         </div>
 
-        {/* Bottom Group: Field Capture Devices (Camera 3D Scan + Precision Dimension Input) */}
-        <div className="flex flex-col items-center gap-1.5 w-full pt-2.5 mt-2 border-t border-surface-border">
+        {/* Pinned Bottom Group: Field Capture Devices (always visible even on short laptop screens) */}
+        <div className="shrink-0 flex flex-col items-center gap-1 w-full py-1.5 px-1.5 border-t border-surface-border bg-surface-panel">
           <button
             type="button"
             onClick={() => setScanModalOpen(true)}
             title="Quét Camera 3D / Nhập file LiDAR RoomPlan (.json)"
-            className="w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
+            className="w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
           >
             <ScanLine className="w-4 h-4" />
             <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
@@ -184,7 +194,7 @@ export const ToolPalette: React.FC = () => {
             type="button"
             onClick={() => setLaserPanelOpen(!laserPanelOpen)}
             title="Nhập kích thước từng cạnh tường (Hỗ trợ số đo từ thước Laser)"
-            className={`w-14 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
+            className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
               laserPanelOpen
                 ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
                 : 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25'
@@ -196,16 +206,19 @@ export const ToolPalette: React.FC = () => {
         </div>
       </aside>
 
-      {/* Mobile Touch-Friendly Scrollable Bottom Dock (>= 48x48px touch targets + safe-area) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 min-h-16 pb-safe border-t border-surface-border bg-surface-panel/96 backdrop-blur-md shadow-[0_-4px_20px_rgba(2,6,23,0.28)] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar z-30 select-none">
-        {FLAT_MOBILE_TOOLS.map((tool) => {
+      {/* Mobile Fixed 6-Slot Bottom Dock (100% fits 320px–767px with ZERO cut-off buttons + "Thêm" opens all 12 tools) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 min-h-16 pb-safe border-t border-surface-border bg-surface-panel/96 backdrop-blur-md shadow-[0_-4px_20px_rgba(2,6,23,0.28)] px-1.5 py-1.5 grid grid-cols-6 gap-1 z-30 select-none">
+        {PRIMARY_MOBILE_TOOLS.map((tool) => {
           const active = activeTool === tool.id;
           return (
             <button
               key={tool.id}
               type="button"
-              onClick={() => handleSelectTool(tool.id)}
-              className={`min-w-[54px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
+              onClick={() => {
+                setMobileToolsOpen(false);
+                handleSelectTool(tool.id);
+              }}
+              className={`min-h-[48px] px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                 active || (tool.id === 'furniture' && furniturePanelOpen)
                   ? tool.id === 'furniture'
                     ? 'bg-violet-600 text-white shadow-sm'
@@ -214,35 +227,125 @@ export const ToolPalette: React.FC = () => {
               }`}
             >
               {tool.icon}
-              <span className="text-[10px] font-medium leading-none">{tool.short}</span>
+              <span className="text-[10px] font-medium leading-none truncate max-w-full">
+                {tool.short}
+              </span>
             </button>
           );
         })}
 
-        <div className="w-px h-8 bg-surface-border shrink-0 mx-0.5" />
-
         <button
           type="button"
-          onClick={() => setScanModalOpen(true)}
-          className="min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 active:scale-95 transition-all cursor-pointer text-emerald-500 bg-emerald-500/12 border border-emerald-500/25"
+          onClick={() => {
+            setMobileToolsOpen(false);
+            setScanModalOpen(true);
+          }}
+          className="min-h-[48px] px-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-all cursor-pointer text-emerald-500 bg-emerald-500/12 border border-emerald-500/25"
         >
           <ScanLine className="w-4 h-4" />
-          <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
+          <span className="text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap">Quét 3D</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setLaserPanelOpen(!laserPanelOpen)}
-          className={`min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 active:scale-95 transition-all cursor-pointer border ${
-            laserPanelOpen
-              ? 'bg-amber-500 text-white border-amber-500'
-              : 'text-amber-500 bg-amber-500/10 border-amber-500/25'
+          onClick={() => setMobileToolsOpen((v) => !v)}
+          className={`relative min-h-[48px] px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-all cursor-pointer border ${
+            mobileToolsOpen || activeSecondaryTool || laserPanelOpen
+              ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
+              : 'text-ink-secondary bg-surface-elevated/70 border-surface-border'
           }`}
         >
-          <Bluetooth className="w-4 h-4" />
-          <span className="text-[10px] font-semibold leading-none">Nhập số</span>
+          {activeSecondaryTool ? activeSecondaryTool.icon : <LayoutGrid className="w-4 h-4" />}
+          <span className="text-[10px] font-semibold leading-none truncate max-w-full">
+            {activeSecondaryTool ? activeSecondaryTool.short : 'Công cụ'}
+          </span>
         </button>
       </nav>
+
+      {/* Mobile Full 12-Tool Grid Sheet (all CAD tools + Laser input cleanly organized with zero cutoff) */}
+      {mobileToolsOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/55 backdrop-blur-xs kubo-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileToolsOpen(false);
+          }}
+        >
+          <div className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-surface-border bg-surface-panel pb-safe shadow-kubo-float p-4 space-y-3.5 kubo-slide-up">
+            <div className="flex justify-center -mt-1.5">
+              <div className="w-10 h-1 rounded-full bg-surface-border" />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
+                <LayoutGrid className="w-4 h-4 text-brand-500" />
+                Tất cả công cụ khảo sát & vẽ CAD
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen(false)}
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-surface-elevated cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              {FLAT_MOBILE_TOOLS.map((tool) => {
+                const active = activeTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectTool(tool.id);
+                      setMobileToolsOpen(false);
+                    }}
+                    className={`min-h-[58px] p-2 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                      active
+                        ? tool.id === 'furniture'
+                          ? 'bg-violet-600 text-white border-violet-500 shadow-sm'
+                          : 'bg-brand-600 text-white border-brand-500 shadow-sm'
+                        : 'bg-surface-elevated/80 border-surface-border text-ink-primary hover:border-brand-500/60'
+                    }`}
+                  >
+                    {tool.icon}
+                    <span className="text-[11px] font-semibold leading-tight text-center">
+                      {tool.short}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileToolsOpen(false);
+                  setScanModalOpen(true);
+                }}
+                className="min-h-[58px] p-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 text-emerald-400 flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+              >
+                <ScanLine className="w-4 h-4" />
+                <span className="text-[11px] font-semibold leading-tight text-center">Quét 3D</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileToolsOpen(false);
+                  setLaserPanelOpen(!laserPanelOpen);
+                }}
+                className={`min-h-[58px] p-2 rounded-xl border flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${
+                  laserPanelOpen
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'border-amber-500/35 bg-amber-500/12 text-amber-400'
+                }`}
+              >
+                <Bluetooth className="w-4 h-4" />
+                <span className="text-[11px] font-semibold leading-tight text-center">Nhập số</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Directional Precision Wall Length Input Popover (Manual / Laser Meter readout) */}
       {laserPanelOpen && (
