@@ -2,9 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kubo.app/schemas/kubo-project-v1.schema.json",
   "title": "Kubo BIM-lite Project Schema",
-  "description": "Parametric spatial data format for Kubo on-site survey, 3D design, and automated BOQ estimation.",
+  "description": "Parametric spatial data format for Kubo on-site survey, 3D design, custom 3D library, and automated BOQ estimation.",
   "type": "object",
-  "required": ["schemaVersion", "id", "name", "displayUnit", "currency", "floors", "materials", "createdAt", "updatedAt"],
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "address",
+    "clientName",
+    "displayUnit",
+    "currency",
+    "floors",
+    "materials",
+    "createdAt",
+    "updatedAt"
+  ],
   "properties": {
     "schemaVersion": {
       "type": "string",
@@ -26,10 +38,65 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
-          "category": { "type": "string", "enum": ["wall_paint", "wall_masonry", "floor_finish", "door", "window", "skirting"] },
+          "category": {
+            "type": "string",
+            "enum": [
+              "wall_paint",
+              "wall_masonry",
+              "wall_demolish",
+              "floor_finish",
+              "door",
+              "window",
+              "skirting",
+              "furniture"
+            ]
+          },
           "color": { "type": "string" },
           "unit": { "type": "string", "enum": ["m2", "m3", "m", "bộ"] },
           "unitPrice": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "customModels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "fileName",
+          "format",
+          "category",
+          "width",
+          "depth",
+          "height",
+          "defaultColor",
+          "defaultPrice",
+          "fileSizeBytes",
+          "sourceUnit",
+          "createdAt"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "fileName": { "type": "string" },
+          "format": { "type": "string", "enum": ["glb", "gltf", "obj", "stl", "fbx", "dxf", "svg", "image"] },
+          "category": { "type": "string", "enum": ["living", "bedroom", "kitchen", "bathroom", "office"] },
+          "width": { "type": "number", "exclusiveMinimum": 0 },
+          "depth": { "type": "number", "exclusiveMinimum": 0 },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "extrudeHeight": { "type": "number", "exclusiveMinimum": 0 },
+          "dxfOrientation": { "type": "string", "enum": ["plan", "elevation"] },
+          "dxfLayers": { "type": "array", "items": { "type": "string" } },
+          "dxfSolidFill": { "type": "boolean" },
+          "image3DConfig": { "type": "object" },
+          "defaultColor": { "type": "string" },
+          "defaultPrice": { "type": "number", "minimum": 0 },
+          "fileSizeBytes": { "type": "number", "minimum": 0 },
+          "sourceUnit": { "type": "string", "enum": ["m", "cm", "mm"] },
+          "thumbnailDataUrl": { "type": "string" },
+          "dataUrl": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
         }
       }
     },
@@ -48,7 +115,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["id", "start", "end", "thickness", "height", "phase", "materialId"],
+              "required": ["id", "start", "end", "thickness", "height", "phase", "materialId", "captureSource"],
               "properties": {
                 "id": { "type": "string" },
                 "start": { "$ref": "#/$defs/point2d" },
@@ -100,7 +167,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["id", "position", "category", "severity", "title", "createdAt"],
+              "required": ["id", "position", "category", "severity", "title", "description", "createdAt"],
               "properties": {
                 "id": { "type": "string" },
                 "position": { "$ref": "#/$defs/point3d" },
@@ -108,8 +175,122 @@
                 "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
                 "title": { "type": "string" },
                 "description": { "type": "string" },
+                "photos": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "caption", "dataUrl", "capturedAt"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "caption": { "type": "string" },
+                      "dataUrl": { "type": "string" },
+                      "capturedAt": { "type": "string", "format": "date-time" }
+                    }
+                  }
+                },
                 "createdAt": { "type": "string", "format": "date-time" }
               }
+            }
+          },
+          "furniture": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "presetId",
+                "name",
+                "category",
+                "position",
+                "width",
+                "depth",
+                "height",
+                "rotation",
+                "color",
+                "unitPrice",
+                "phase"
+              ],
+              "properties": {
+                "id": { "type": "string" },
+                "presetId": { "type": "string" },
+                "customModelId": { "type": "string" },
+                "name": { "type": "string" },
+                "category": { "type": "string", "enum": ["living", "bedroom", "kitchen", "bathroom", "office"] },
+                "position": { "$ref": "#/$defs/point2d" },
+                "elevationOffset": { "type": "number" },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "depth": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 },
+                "rotation": { "type": "number" },
+                "color": { "type": "string" },
+                "unitPrice": { "type": "number", "minimum": 0 },
+                "phase": { "type": "string", "enum": ["existing", "demolish", "new"] }
+              }
+            }
+          },
+          "structures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "type",
+                "shape",
+                "name",
+                "position",
+                "width",
+                "depth",
+                "height",
+                "elevationOffset",
+                "rotation",
+                "phase"
+              ],
+              "properties": {
+                "id": { "type": "string" },
+                "type": { "type": "string", "enum": ["column", "beam", "shaft"] },
+                "shape": { "type": "string", "enum": ["rect", "round"] },
+                "name": { "type": "string" },
+                "position": { "$ref": "#/$defs/point2d" },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "depth": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 },
+                "elevationOffset": { "type": "number" },
+                "rotation": { "type": "number" },
+                "phase": { "type": "string", "enum": ["existing", "demolish", "new"] },
+                "note": { "type": "string" }
+              }
+            }
+          },
+          "underlay": {
+            "type": ["object", "null"],
+            "required": [
+              "id",
+              "name",
+              "widthMeters",
+              "heightMeters",
+              "aspectRatio",
+              "offsetX",
+              "offsetY",
+              "rotation",
+              "opacity",
+              "visible",
+              "locked",
+              "showIn3D"
+            ],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "widthMeters": { "type": "number", "exclusiveMinimum": 0 },
+              "heightMeters": { "type": "number", "exclusiveMinimum": 0 },
+              "aspectRatio": { "type": "number", "exclusiveMinimum": 0 },
+              "offsetX": { "type": "number" },
+              "offsetY": { "type": "number" },
+              "rotation": { "type": "number" },
+              "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+              "visible": { "type": "boolean" },
+              "locked": { "type": "boolean" },
+              "showIn3D": { "type": "boolean" },
+              "dataUrl": { "type": "string" }
             }
           }
         }

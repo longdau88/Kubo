@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Box, Check, Compass, Eye, Magnet, RotateCcw, RotateCw, X } from 'lucide-react';
@@ -20,6 +21,7 @@ import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
   buildCustomModel3DGroup,
+  disposeObject3DDeep,
   subscribeCustomModelLoaded,
 } from '../core/models/customModelLoader';
 import {
@@ -68,19 +70,7 @@ interface Measure3DState {
 }
 
 function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((node) => {
-    const mesh = node as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-    if (mesh.material) {
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else {
-        mesh.material.dispose();
-      }
-    }
-  });
+  disposeObject3DDeep(root);
 }
 
 function clearGroup(group: THREE.Group | null): void {
@@ -174,10 +164,13 @@ function buildStructure3DGroup(
 
   const geo =
     st.shape === 'round'
-      ? new THREE.CylinderGeometry(st.width / 2, st.width / 2, st.height, 24)
+      ? new THREE.CylinderGeometry(0.5, 0.5, st.height, 24)
       : new THREE.BoxGeometry(st.width, st.height, st.depth);
 
   const mesh = new THREE.Mesh(geo, mat);
+  if (st.shape === 'round') {
+    mesh.scale.set(st.width, 1, st.depth);
+  }
   mesh.position.y = st.height / 2;
   mesh.castShadow = !isGhost && finalOpacity > 0.6;
   mesh.receiveShadow = !isGhost && finalOpacity > 0.6;
@@ -197,6 +190,7 @@ function buildStructure3DGroup(
       new THREE.LineBasicMaterial({ color: edgeColor })
     );
     edges.position.copy(mesh.position);
+    edges.scale.copy(mesh.scale);
     group.add(edges);
   }
 
@@ -510,7 +504,50 @@ export const Viewport3D: React.FC = () => {
     showToast,
     cameraFitNonce,
     setMobileSheetOpen,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      showAllFloors3D: s.showAllFloors3D,
+      phaseFilter: s.phaseFilter,
+      activeTool: s.activeTool,
+      activeFurniturePresetId: s.activeFurniturePresetId,
+      activeCustomModelId: s.activeCustomModelId,
+      furniturePlaceRotation: s.furniturePlaceRotation,
+      rotateFurniturePlacement: s.rotateFurniturePlacement,
+      selection: s.selection,
+      setSelection: s.setSelection,
+      sunlightMode: s.sunlightMode,
+      orthoSnap: s.orthoSnap,
+      toggleOrthoSnap: s.toggleOrthoSnap,
+      gridSnap: s.gridSnap,
+      toggleGridSnap: s.toggleGridSnap,
+      defaultWallThickness: s.defaultWallThickness,
+      setDefaultWallThickness: s.setDefaultWallThickness,
+      addWall: s.addWall,
+      addRectangularRoom: s.addRectangularRoom,
+      updateWall: s.updateWall,
+      pushHistorySnapshot: s.pushHistorySnapshot,
+      addOpening: s.addOpening,
+      addPin: s.addPin,
+      addFurniture: s.addFurniture,
+      addCustomModelInstance: s.addCustomModelInstance,
+      updateFurniture: s.updateFurniture,
+      rotateFurniture: s.rotateFurniture,
+      activeStructureType: s.activeStructureType,
+      activeStructureShape: s.activeStructureShape,
+      structurePlaceRotation: s.structurePlaceRotation,
+      setActiveStructureType: s.setActiveStructureType,
+      setActiveStructureShape: s.setActiveStructureShape,
+      rotateStructurePlacement: s.rotateStructurePlacement,
+      addStructure: s.addStructure,
+      updateStructure: s.updateStructure,
+      rotateStructure: s.rotateStructure,
+      showToast: s.showToast,
+      cameraFitNonce: s.cameraFitNonce,
+      setMobileSheetOpen: s.setMobileSheetOpen,
+    }))
+  );
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const floorElevation = floor.elevation;
@@ -553,9 +590,24 @@ export const Viewport3D: React.FC = () => {
 
   // Refs synced with latest state for WebGL DOM listeners & 60fps animation loop
   const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
-  const draggingHandleRef = useRef<{ wallId: string; endpoint: 'start' | 'end' } | null>(null);
-  const draggingFurnitureRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
-  const draggingStructureRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const underlayTexCacheRef = useRef<{ url: string; texture: THREE.Texture } | null>(null);
+  const draggingHandleRef = useRef<{
+    wallId: string;
+    endpoint: 'start' | 'end';
+    hasPushedHistory: boolean;
+  } | null>(null);
+  const draggingFurnitureRef = useRef<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+    hasPushedHistory: boolean;
+  } | null>(null);
+  const draggingStructureRef = useRef<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+    hasPushedHistory: boolean;
+  } | null>(null);
 
   const latestRef = useRef({
     project,
@@ -713,6 +765,19 @@ export const Viewport3D: React.FC = () => {
     renderer.toneMappingExposure = 1.08;
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      latestRef.current.showToast(
+        'Ngữ cảnh đồ họa 3D (WebGL) tạm bị gián đoạn — đang chờ tự khôi phục...'
+      );
+    };
+    const onContextRestored = () => {
+      latestRef.current.showToast('Đã khôi phục khung nhìn 3D WebGL.');
+      renderer.render(scene, camera);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -932,10 +997,10 @@ export const Viewport3D: React.FC = () => {
               if (obj.userData?.kuboHandle && obj.userData?.wallId) {
                 e.stopPropagation();
                 e.preventDefault();
-                state.pushHistorySnapshot();
                 draggingHandleRef.current = {
                   wallId: obj.userData.wallId,
                   endpoint: obj.userData.kuboHandle,
+                  hasPushedHistory: false,
                 };
                 controls.enabled = false;
                 try {
@@ -950,66 +1015,68 @@ export const Viewport3D: React.FC = () => {
           }
         }
 
-        // If a structure element is already selected and user grabs it, drag it across the 3D floor!
+        // Check closest visible hit so selected objects behind an occluding wall cannot be grabbed through the wall
+        const resolveHitTarget = (hit: THREE.Intersection): { type?: string; id?: string } | null => {
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj) {
+            if (obj.userData?.kuboType && obj.userData?.kuboId) {
+              return { type: obj.userData.kuboType, id: obj.userData.kuboId };
+            }
+            obj = obj.parent;
+          }
+          return null;
+        };
+
+        // If a structure element is already selected and is the closest clicked object, drag it across the 3D floor!
         if (state.selection?.type === 'structure' && setRayFromClient(e.clientX, e.clientY)) {
           const hits = raycaster.intersectObjects(modelGroup.children, true);
-          for (const hit of hits) {
-            let obj: THREE.Object3D | null = hit.object;
-            while (obj) {
-              if (obj.userData?.kuboType === 'structure' && obj.userData?.kuboId === state.selection.id) {
-                const st = (state.floor.structures ?? []).find((s) => s.id === state.selection?.id);
-                const groundPt = raycastGround(e.clientX, e.clientY);
-                if (st && groundPt) {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  state.pushHistorySnapshot();
-                  draggingStructureRef.current = {
-                    id: st.id,
-                    offsetX: groundPt.x - st.position.x,
-                    offsetY: groundPt.y - st.position.y,
-                  };
-                  controls.enabled = false;
-                  try {
-                    renderer.domElement.setPointerCapture(e.pointerId);
-                  } catch {
-                    // ignore
-                  }
-                  return;
-                }
+          const firstTarget = hits[0] ? resolveHitTarget(hits[0]) : null;
+          if (firstTarget?.type === 'structure' && firstTarget.id === state.selection.id) {
+            const st = (state.floor.structures ?? []).find((s) => s.id === state.selection?.id);
+            const groundPt = raycastGround(e.clientX, e.clientY);
+            if (st && groundPt) {
+              e.stopPropagation();
+              e.preventDefault();
+              draggingStructureRef.current = {
+                id: st.id,
+                offsetX: groundPt.x - st.position.x,
+                offsetY: groundPt.y - st.position.y,
+                hasPushedHistory: false,
+              };
+              controls.enabled = false;
+              try {
+                renderer.domElement.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
               }
-              obj = obj.parent;
+              return;
             }
           }
         }
 
-        // If a furniture item is already selected and user grabs it, drag it across the 3D floor!
+        // If a furniture item is already selected and is the closest clicked object, drag it across the 3D floor!
         if (state.selection?.type === 'furniture' && setRayFromClient(e.clientX, e.clientY)) {
           const hits = raycaster.intersectObjects(modelGroup.children, true);
-          for (const hit of hits) {
-            let obj: THREE.Object3D | null = hit.object;
-            while (obj) {
-              if (obj.userData?.kuboType === 'furniture' && obj.userData?.kuboId === state.selection.id) {
-                const furn = (state.floor.furniture ?? []).find((f) => f.id === state.selection?.id);
-                const groundPt = raycastGround(e.clientX, e.clientY);
-                if (furn && groundPt) {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  state.pushHistorySnapshot();
-                  draggingFurnitureRef.current = {
-                    id: furn.id,
-                    offsetX: groundPt.x - furn.position.x,
-                    offsetY: groundPt.y - furn.position.y,
-                  };
-                  controls.enabled = false;
-                  try {
-                    renderer.domElement.setPointerCapture(e.pointerId);
-                  } catch {
-                    // ignore
-                  }
-                  return;
-                }
+          const firstTarget = hits[0] ? resolveHitTarget(hits[0]) : null;
+          if (firstTarget?.type === 'furniture' && firstTarget.id === state.selection.id) {
+            const furn = (state.floor.furniture ?? []).find((f) => f.id === state.selection?.id);
+            const groundPt = raycastGround(e.clientX, e.clientY);
+            if (furn && groundPt) {
+              e.stopPropagation();
+              e.preventDefault();
+              draggingFurnitureRef.current = {
+                id: furn.id,
+                offsetX: groundPt.x - furn.position.x,
+                offsetY: groundPt.y - furn.position.y,
+                hasPushedHistory: false,
+              };
+              controls.enabled = false;
+              try {
+                renderer.domElement.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
               }
-              obj = obj.parent;
+              return;
             }
           }
         }
@@ -1033,9 +1100,15 @@ export const Viewport3D: React.FC = () => {
         const nextPos = state.gridSnap
           ? { x: roundToMm(Math.round(rawX / 0.1) * 0.1), y: roundToMm(Math.round(rawY / 0.1) * 0.1) }
           : { x: roundToMm(rawX), y: roundToMm(rawY) };
-        state.updateStructure(drag.id, { position: nextPos }, { skipHistory: true });
-
         const st = (state.floor.structures ?? []).find((s) => s.id === drag.id);
+        if (st && (st.position.x !== nextPos.x || st.position.y !== nextPos.y)) {
+          if (!drag.hasPushedHistory) {
+            state.pushHistorySnapshot();
+            drag.hasPushedHistory = true;
+          }
+          state.updateStructure(drag.id, { position: nextPos }, { skipHistory: true });
+        }
+
         labelWorldPosRef.current = new THREE.Vector3(
           nextPos.x,
           state.floorElevation + (st ? st.elevationOffset + st.height : 1.5) + 0.3,
@@ -1050,16 +1123,6 @@ export const Viewport3D: React.FC = () => {
       }
 
       // 1b. Active 3D furniture drag
-      if (draggingStructureRef.current) {
-        draggingStructureRef.current = null;
-        pointerStartedOnCanvas = false;
-        downButton = -1;
-        controls.enabled = true;
-        labelWorldPosRef.current = null;
-        setFloatingBadge(null);
-        return;
-      }
-
       if (draggingFurnitureRef.current) {
         const drag = draggingFurnitureRef.current;
         const groundPt = raycastGround(e.clientX, e.clientY);
@@ -1069,12 +1132,18 @@ export const Viewport3D: React.FC = () => {
         const nextPos = state.gridSnap
           ? { x: roundToMm(Math.round(rawX / 0.1) * 0.1), y: roundToMm(Math.round(rawY / 0.1) * 0.1) }
           : { x: roundToMm(rawX), y: roundToMm(rawY) };
-        state.updateFurniture(drag.id, { position: nextPos }, { skipHistory: true });
-
         const furn = (state.floor.furniture ?? []).find((f) => f.id === drag.id);
+        if (furn && (furn.position.x !== nextPos.x || furn.position.y !== nextPos.y)) {
+          if (!drag.hasPushedHistory) {
+            state.pushHistorySnapshot();
+            drag.hasPushedHistory = true;
+          }
+          state.updateFurniture(drag.id, { position: nextPos }, { skipHistory: true });
+        }
+
         labelWorldPosRef.current = new THREE.Vector3(
           nextPos.x,
-          state.floorElevation + (furn?.height ?? 1) + 0.35,
+          state.floorElevation + (furn?.elevationOffset ?? 0) + (furn?.height ?? 1) + 0.35,
           nextPos.y
         );
         setFloatingBadge({
@@ -1085,7 +1154,7 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
-      // 1b. Active 3D wall endpoint handle drag
+      // 1c. Active 3D wall endpoint handle drag
       if (draggingHandleRef.current) {
         const drag = draggingHandleRef.current;
         const groundPt = raycastGround(e.clientX, e.clientY);
@@ -1099,7 +1168,14 @@ export const Viewport3D: React.FC = () => {
           ? snapPoint(orthoRaw, otherWalls, 0.1, 0.25).point
           : { x: roundToMm(orthoRaw.x), y: roundToMm(orthoRaw.y) };
 
-        state.updateWall(drag.wallId, { [drag.endpoint]: nextPt }, { skipHistory: true });
+        const currentEndpoint = wall[drag.endpoint];
+        if (currentEndpoint.x !== nextPt.x || currentEndpoint.y !== nextPt.y) {
+          if (!drag.hasPushedHistory) {
+            state.pushHistorySnapshot();
+            drag.hasPushedHistory = true;
+          }
+          state.updateWall(drag.wallId, { [drag.endpoint]: nextPt }, { skipHistory: true });
+        }
 
         const newLen = distance2D(anchor, nextPt);
         labelWorldPosRef.current = new THREE.Vector3(
@@ -1430,13 +1506,29 @@ export const Viewport3D: React.FC = () => {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       clearGroup(contextFloorsGroup);
       clearGroup(underlayGroup);
+      if (underlayTexCacheRef.current) {
+        underlayTexCacheRef.current.texture.dispose();
+        underlayTexCacheRef.current = null;
+      }
       clearGroup(modelGroup);
       clearGroup(handlesGroup);
       clearGroup(previewGroup);
+      grid.geometry.dispose();
+      if (Array.isArray(grid.material)) {
+        grid.material.forEach((m) => m.dispose());
+      } else {
+        grid.material.dispose();
+      }
+      groundGeo.dispose();
+      groundMat.dispose();
+      dirLight.shadow.map?.dispose();
       controls.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -1496,9 +1588,13 @@ export const Viewport3D: React.FC = () => {
     }
     if (gridRef.current) {
       const mat = gridRef.current.material as THREE.Material | THREE.Material[];
-      if (Array.isArray(mat)) {
-        mat.forEach((m) => ((m as THREE.LineBasicMaterial).opacity = sunlightMode ? 0.3 : 0.45));
-      }
+      const mats = Array.isArray(mat) ? mat : [mat];
+      mats.forEach((m) => {
+        const lineMat = m as THREE.LineBasicMaterial;
+        lineMat.transparent = true;
+        lineMat.opacity = sunlightMode ? 0.3 : 0.45;
+        lineMat.needsUpdate = true;
+      });
     }
   }, [sunlightMode]);
 
@@ -1530,38 +1626,6 @@ export const Viewport3D: React.FC = () => {
         contextGroup.add(built);
       });
     }
-    // Render Blueprint Underlay plane on active 3D floor when enabled
-    const ulGroup = underlayGroupRef.current;
-    if (ulGroup) {
-      clearGroup(ulGroup);
-      ulGroup.position.y = floorElevation + 0.005;
-      const ul = floor.underlay;
-      if (ul && ul.visible && ul.showIn3D) {
-        const url = ul.dataUrl ?? getCachedMediaDataUrl(ul.id);
-        if (url) {
-          const loader = new THREE.TextureLoader();
-          const texture = loader.load(url);
-          texture.colorSpace = THREE.SRGBColorSpace;
-          const geo = new THREE.PlaneGeometry(ul.widthMeters, ul.heightMeters);
-          const mat = new THREE.MeshBasicMaterial({
-            map: texture,
-            transparent: true,
-            opacity: ul.opacity,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-          });
-          const plane = new THREE.Mesh(geo, mat);
-          plane.rotation.x = -Math.PI / 2;
-          const wrap = new THREE.Group();
-          wrap.position.set(ul.offsetX, 0, ul.offsetY);
-          wrap.rotation.y = -ul.rotation;
-          wrap.add(plane);
-          ulGroup.add(wrap);
-        } else {
-          void loadMediaDataUrl(ul.id);
-        }
-      }
-    }
   }, [
     project.floors,
     project.materials,
@@ -1573,8 +1637,62 @@ export const Viewport3D: React.FC = () => {
     phaseFilter,
     selection,
     customModelVersion,
-    mediaVersion,
   ]);
+
+  // Dedicated Blueprint Underlay plane updater: caches GPU texture per URL to prevent 60fps VRAM leaks
+  useEffect(() => {
+    const ulGroup = underlayGroupRef.current;
+    if (!ulGroup) return;
+
+    clearGroup(ulGroup);
+    ulGroup.position.y = floorElevation + 0.005;
+
+    const ul = floor.underlay;
+    if (!ul || !ul.visible || !ul.showIn3D) {
+      if (underlayTexCacheRef.current) {
+        underlayTexCacheRef.current.texture.dispose();
+        underlayTexCacheRef.current = null;
+      }
+      return;
+    }
+
+    const url = ul.dataUrl ?? getCachedMediaDataUrl(ul.id);
+    if (!url) {
+      void loadMediaDataUrl(ul.id);
+      return;
+    }
+
+    let texture: THREE.Texture;
+    if (underlayTexCacheRef.current && underlayTexCacheRef.current.url === url) {
+      texture = underlayTexCacheRef.current.texture;
+    } else {
+      if (underlayTexCacheRef.current) {
+        underlayTexCacheRef.current.texture.dispose();
+      }
+      const loader = new THREE.TextureLoader();
+      texture = loader.load(url);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      underlayTexCacheRef.current = { url, texture };
+    }
+
+    const geo = new THREE.PlaneGeometry(ul.widthMeters, ul.heightMeters);
+    const mat = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      opacity: ul.opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const plane = new THREE.Mesh(geo, mat);
+    // Cached texture lifecycle is owned by underlayTexCacheRef
+    plane.userData.__sharedPrototypeTextures = true;
+    plane.rotation.x = -Math.PI / 2;
+    const wrap = new THREE.Group();
+    wrap.position.set(ul.offsetX, 0, ul.offsetY);
+    wrap.rotation.y = -ul.rotation;
+    wrap.add(plane);
+    ulGroup.add(wrap);
+  }, [floor.underlay, floorElevation, mediaVersion]);
 
   // Render draggable 3D wall endpoint handles when a Wall is selected in Select mode
   useEffect(() => {

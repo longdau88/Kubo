@@ -15,9 +15,12 @@ function notifyMediaUpdated(): void {
   mediaListeners.forEach((fn) => fn());
 }
 
+let cachedMediaDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openMediaDB(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedMediaDbPromise) return cachedMediaDbPromise;
+  cachedMediaDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -26,12 +29,31 @@ function openMediaDB(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedMediaDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedMediaDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedMediaDbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        cachedMediaDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedMediaDbPromise = null;
       resolve(null);
     }
   });
+  return cachedMediaDbPromise;
 }
 
 export async function saveMediaDataUrl(id: string, dataUrl: string): Promise<void> {
@@ -45,6 +67,7 @@ export async function saveMediaDataUrl(id: string, dataUrl: string): Promise<voi
       tx.objectStore(STORE_NAME).put(dataUrl, id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -75,6 +98,7 @@ export async function loadMediaDataUrl(id: string): Promise<string | null> {
         }
       };
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -92,6 +116,7 @@ export async function deleteMediaDataUrl(id: string): Promise<void> {
       tx.objectStore(STORE_NAME).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -139,12 +164,12 @@ export async function compressImageFile(
           resolve({ dataUrl: rawDataUrl, naturalWidth: nw, naturalHeight: nh, aspectRatio });
           return;
         }
-        if (!preferPng) {
+        const mime = preferPng && file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        if (mime === 'image/jpeg') {
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, targetW, targetH);
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const mime = preferPng && file.type === 'image/png' ? 'image/png' : 'image/jpeg';
         const compressed = canvas.toDataURL(mime, quality);
         resolve({ dataUrl: compressed, naturalWidth: nw, naturalHeight: nh, aspectRatio });
       } catch {

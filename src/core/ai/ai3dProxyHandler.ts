@@ -595,9 +595,15 @@ export async function callGeminiDatasheetApi(
       const firstBrace = cleaned.indexOf('{');
       const lastBrace = cleaned.lastIndexOf('}');
       if (firstBrace >= 0 && lastBrace > firstBrace) {
-        parsedJson = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        try {
+          parsedJson = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        } catch {
+          attemptErrors.push(`[${model}] trả về JSON không hợp lệ.`);
+          continue;
+        }
       } else {
-        throw new ProxyHttpError('Gemini trả về định dạng JSON không hợp lệ.', 502);
+        attemptErrors.push(`[${model}] trả về định dạng JSON không hợp lệ.`);
+        continue;
       }
     }
 
@@ -720,9 +726,15 @@ Return ONLY the complete improved JSON object with the exact same schema (name, 
       const firstBrace = cleaned.indexOf('{');
       const lastBrace = cleaned.lastIndexOf('}');
       if (firstBrace >= 0 && lastBrace > firstBrace) {
-        parsedJson = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        try {
+          parsedJson = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        } catch {
+          attemptErrors.push(`[${model}] trả về JSON tinh chỉnh không hợp lệ.`);
+          continue;
+        }
       } else {
-        throw new ProxyHttpError('Gemini trả về định dạng JSON tinh chỉnh không hợp lệ.', 502);
+        attemptErrors.push(`[${model}] trả về định dạng JSON tinh chỉnh không hợp lệ.`);
+        continue;
       }
     }
 
@@ -939,13 +951,15 @@ async function handleHfHunyuan3D(
     meta: { _type: 'gradio.FileData' },
   };
 
-  // 3. Run shape_generation (~18s) or generation_all (~45s) on Tencent's Hunyuan3D 2.1 GPU
+  // 3. Run shape_generation (~18s) or generation_all (~45s) within Vercel's 60s budget
+  const startedAt = Date.now();
+  const TOTAL_BUDGET_MS = 52000;
   const wantTexture = provider === 'hf_hunyuan_textured';
   const genOutput = await runGradioQueueCall({
     baseUrl,
     fnIndex: genDep.id,
     hfToken: hfToken || undefined,
-    timeoutMs: wantTexture ? 56000 : 48000,
+    timeoutMs: wantTexture ? 46000 : 40000,
     data: [
       null, // gr.State
       fileObj, // image
@@ -969,14 +983,15 @@ async function handleHfHunyuan3D(
     ? extractGradioFileUrl(genOutput[1], baseUrl) || extractGradioFileUrl(genOutput[0], baseUrl)
     : extractGradioFileUrl(genOutput[0], baseUrl);
 
-  // 4. Optional fast decimation via on_export_click -> lightweight ~1.5-2.5MB GLB for smooth 60 FPS!
-  if (exportDep && shapeFileVal) {
+  // 4. Optional fast decimation via on_export_click -> lightweight ~1.5-2.5MB GLB if budget allows
+  const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+  if (exportDep && shapeFileVal && remainingMs > 8000) {
     try {
       const expOut = await runGradioQueueCall({
         baseUrl,
         fnIndex: exportDep.id,
         hfToken: hfToken || undefined,
-        timeoutMs: 18000,
+        timeoutMs: Math.min(14000, remainingMs),
         data: [
           shapeFileVal,
           texturedFileVal,
@@ -1181,11 +1196,11 @@ async function handlePoll3D(
   statusUrl?: string,
   responseUrl?: string
 ): Promise<Record<string, unknown>> {
-  const key = apiKey.trim();
+  const key = sanitizeApiKey(apiKey);
 
   if (provider === 'fal_hunyuan' || provider === 'fal_trellis') {
     if (!statusUrl || !responseUrl || !isAllowedFalQueueUrl(statusUrl) || !isAllowedFalQueueUrl(responseUrl)) {
-      throw new Error('URL trạng thái Fal.ai không hợp lệ.');
+      throw new ProxyHttpError('URL trạng thái Fal.ai không hợp lệ.', 403);
     }
 
     const stRes = await fetch(statusUrl, {
@@ -1197,7 +1212,10 @@ async function handlePoll3D(
       error?: string;
     } | null;
     if (!stRes.ok) {
-      throw new Error(stJson?.error || `Fal.ai status lỗi HTTP ${stRes.status}`);
+      throw new ProxyHttpError(
+        stJson?.error || `Fal.ai status lỗi HTTP ${stRes.status}`,
+        stRes.status >= 400 && stRes.status < 600 ? stRes.status : 502
+      );
     }
 
     const st = String(stJson?.status ?? '').toUpperCase();
@@ -1218,12 +1236,15 @@ async function handlePoll3D(
         detail?: string;
       } | null;
       if (!outRes.ok) {
-        throw new Error(outJson?.detail || `Fal.ai lấy kết quả lỗi HTTP ${outRes.status}`);
+        throw new ProxyHttpError(
+          outJson?.detail || `Fal.ai lấy kết quả lỗi HTTP ${outRes.status}`,
+          outRes.status >= 400 && outRes.status < 600 ? outRes.status : 502
+        );
       }
       const modelUrl =
         outJson?.model_mesh?.url || outJson?.model_glb?.url || outJson?.mesh?.url || '';
       if (!modelUrl) {
-        throw new Error('Fal.ai hoàn tất nhưng không trả về file .GLB.');
+        throw new ProxyHttpError('Fal.ai hoàn tất nhưng không trả về file .GLB.', 502);
       }
       return { ok: true, status: 'succeeded', progress: 100, modelUrl };
     }
@@ -1256,7 +1277,10 @@ async function handlePoll3D(
       message?: string;
     } | null;
     if (!res.ok || !json?.data) {
-      throw new Error(json?.message || `Tripo3D kiểm tra trạng thái lỗi HTTP ${res.status}`);
+      throw new ProxyHttpError(
+        json?.message || `Tripo3D kiểm tra trạng thái lỗi HTTP ${res.status}`,
+        res.status >= 400 && res.status < 600 ? res.status : 502
+      );
     }
 
     const st = String(json.data.status ?? '').toLowerCase();
@@ -1268,7 +1292,7 @@ async function handlePoll3D(
         json.data.output?.base_model ||
         '';
       if (!modelUrl) {
-        throw new Error('Tripo3D hoàn tất nhưng không có đường dẫn .GLB.');
+        throw new ProxyHttpError('Tripo3D hoàn tất nhưng không có đường dẫn .GLB.', 502);
       }
       return { ok: true, status: 'succeeded', progress: 100, modelUrl };
     }
@@ -1301,14 +1325,17 @@ async function handlePoll3D(
       message?: string;
     } | null;
     if (!res.ok) {
-      throw new Error(json?.message || `Meshy kiểm tra trạng thái lỗi HTTP ${res.status}`);
+      throw new ProxyHttpError(
+        json?.message || `Meshy kiểm tra trạng thái lỗi HTTP ${res.status}`,
+        res.status >= 400 && res.status < 600 ? res.status : 502
+      );
     }
 
     const st = String(json?.status ?? '').toUpperCase();
     const progress = Number(json?.progress ?? 0);
     if (st === 'SUCCEEDED') {
       const modelUrl = json?.model_urls?.glb || '';
-      if (!modelUrl) throw new Error('Meshy hoàn tất nhưng không có file .GLB.');
+      if (!modelUrl) throw new ProxyHttpError('Meshy hoàn tất nhưng không có file .GLB.', 502);
       return { ok: true, status: 'succeeded', progress: 100, modelUrl };
     }
     if (st === 'PENDING') {
@@ -1325,7 +1352,44 @@ async function handlePoll3D(
     };
   }
 
-  throw new Error(`Provider không hỗ trợ: ${String(provider)}`);
+  throw new ProxyHttpError(`Provider không hỗ trợ: ${String(provider)}`, 400);
+}
+
+const MAX_GLB_REDIRECTS = 5;
+
+async function fetchGlbWithSafeRedirects(initialUrl: string): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_GLB_REDIRECTS; hop++) {
+    if (!isAllowedGlbHost(currentUrl)) {
+      throw new ProxyHttpError(
+        'URL tải file .GLB không nằm trong danh sách tên miền cho phép.',
+        403
+      );
+    }
+    const res = await fetch(currentUrl, { redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        throw new ProxyHttpError('Máy chủ AI trả về chuyển hướng không hợp lệ.', 502);
+      }
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch {
+        throw new ProxyHttpError('URL chuyển hướng .GLB không hợp lệ.', 403);
+      }
+      if (!isAllowedGlbHost(nextUrl)) {
+        throw new ProxyHttpError(
+          'Chặn chuyển hướng .GLB tới tên miền không nằm trong danh sách cho phép.',
+          403
+        );
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    return res;
+  }
+  throw new ProxyHttpError('Quá số lần chuyển hướng tối đa khi tải file .GLB.', 502);
 }
 
 export async function handleAi3dProxyRequest(req: Ai3dProxyRequest): Promise<Ai3dProxyResponse> {
@@ -1380,7 +1444,7 @@ export async function handleAi3dProxyRequest(req: Ai3dProxyRequest): Promise<Ai3
           body: { ok: false, error: 'URL tải file .GLB không nằm trong danh sách tên miền cho phép.' },
         };
       }
-      const res = await fetch(req.modelUrl);
+      const res = await fetchGlbWithSafeRedirects(req.modelUrl);
       if (!res.ok) {
         return {
           status: 502,

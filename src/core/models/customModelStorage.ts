@@ -3,10 +3,12 @@ const STORE_NAME = 'model_binaries';
 
 // Always keep an in-memory fallback map (works in private browsing, SSR, and Vitest)
 const memoryBinaryStore = new Map<string, ArrayBuffer>();
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openDatabase(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -15,12 +17,31 @@ function openDatabase(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedDbPromise = null;
       resolve(null);
     }
   });
+  return cachedDbPromise;
 }
 
 export async function saveModelBinary(modelId: string, buffer: ArrayBuffer): Promise<void> {
@@ -34,6 +55,7 @@ export async function saveModelBinary(modelId: string, buffer: ArrayBuffer): Pro
       tx.objectStore(STORE_NAME).put(copy, modelId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -60,6 +82,7 @@ export async function loadModelBinary(modelId: string): Promise<ArrayBuffer | nu
         }
       };
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -76,6 +99,7 @@ export async function deleteModelBinary(modelId: string): Promise<void> {
       tx.objectStore(STORE_NAME).delete(modelId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }

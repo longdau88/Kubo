@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertTriangle,
   Armchair,
@@ -25,7 +26,11 @@ import {
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, formatVND } from '../core/boq/boqEngine';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
-import { compressImageFile } from '../core/models/mediaStorage';
+import {
+  compressImageFile,
+  getCachedMediaDataUrl,
+  subscribeMediaUpdated,
+} from '../core/models/mediaStorage';
 import type {
   PhaseFilter,
   PinCategory,
@@ -88,10 +93,50 @@ export const InspectorBOQPanel: React.FC = () => {
     duplicateStructure,
     deleteStructure,
     updateMaterialPrice,
-  } = useKuboStore();
+    showToast,
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      phaseFilter: s.phaseFilter,
+      boqScope: s.boqScope,
+      setBoqScope: s.setBoqScope,
+      rightTab: s.rightTab,
+      setRightTab: s.setRightTab,
+      selection: s.selection,
+      setSelection: s.setSelection,
+      mobileSheetOpen: s.mobileSheetOpen,
+      setMobileSheetOpen: s.setMobileSheetOpen,
+      updateProjectMeta: s.updateProjectMeta,
+      updateWall: s.updateWall,
+      setWallLengthExact: s.setWallLengthExact,
+      deleteWall: s.deleteWall,
+      updateOpening: s.updateOpening,
+      deleteOpening: s.deleteOpening,
+      updateRoom: s.updateRoom,
+      updatePin: s.updatePin,
+      deletePin: s.deletePin,
+      addPinPhoto: s.addPinPhoto,
+      updatePinPhotoCaption: s.updatePinPhotoCaption,
+      deletePinPhoto: s.deletePinPhoto,
+      updateFurniture: s.updateFurniture,
+      rotateFurniture: s.rotateFurniture,
+      duplicateFurniture: s.duplicateFurniture,
+      deleteFurniture: s.deleteFurniture,
+      updateStructure: s.updateStructure,
+      rotateStructure: s.rotateStructure,
+      duplicateStructure: s.duplicateStructure,
+      deleteStructure: s.deleteStructure,
+      updateMaterialPrice: s.updateMaterialPrice,
+      showToast: s.showToast,
+    }))
+  );
 
   const pinCameraInputRef = useRef<HTMLInputElement>(null);
   const pinGalleryInputRef = useRef<HTMLInputElement>(null);
+  const [, setMediaVersion] = useState(0);
+  useEffect(() => subscribeMediaUpdated(() => setMediaVersion((v) => v + 1)), []);
+  const resolvePhotoUrl = (ph: PinPhoto): string => ph.dataUrl || getCachedMediaDataUrl(ph.id) || '';
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     pinId: string;
     pinTitle: string;
@@ -131,14 +176,22 @@ export const InspectorBOQPanel: React.FC = () => {
 
   const handlePinImageFiles = async (pinId: string, files: FileList | null) => {
     if (!files || files.length === 0) return;
+    let failedCount = 0;
     for (const file of Array.from(files)) {
       if (!file.type.startsWith('image/')) continue;
-      const res = await compressImageFile(file, { maxEdge: 1024, quality: 0.78 });
-      const baseCaption = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-      addPinPhoto(pinId, {
-        caption: baseCaption || 'Ảnh khảo sát hiện trường',
-        dataUrl: res.dataUrl,
-      });
+      try {
+        const res = await compressImageFile(file, { maxEdge: 1024, quality: 0.78 });
+        const baseCaption = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        addPinPhoto(pinId, {
+          caption: baseCaption || 'Ảnh khảo sát hiện trường',
+          dataUrl: res.dataUrl,
+        });
+      } catch {
+        failedCount += 1;
+      }
+    }
+    if (failedCount > 0) {
+      showToast(`Không thể đọc ${failedCount} tệp ảnh (định dạng không hỗ trợ hoặc tệp lỗi).`);
     }
   };
 
@@ -1300,11 +1353,13 @@ export const InspectorBOQPanel: React.FC = () => {
                     min={0.1}
                     max={4.0}
                     value={selectedPin.position.z}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isFinite(val)) return;
                       updatePin(selectedPin.id, {
-                        position: { ...selectedPin.position, z: Number(e.target.value) || 1.5 },
-                      })
-                    }
+                        position: { ...selectedPin.position, z: Math.max(0, Math.min(10, val)) },
+                      });
+                    }}
                     className="w-full h-9 px-3 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono text-ink-primary"
                   />
                 </div>
@@ -1327,29 +1382,6 @@ export const InspectorBOQPanel: React.FC = () => {
                       Ảnh chụp hiện trường ({selectedPin.photos?.length ?? 0})
                     </label>
                   </div>
-
-                  <input
-                    ref={pinCameraInputRef}
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => {
-                      void handlePinImageFiles(selectedPin.id, e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
-                  <input
-                    ref={pinGalleryInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      void handlePinImageFiles(selectedPin.id, e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -1393,7 +1425,7 @@ export const InspectorBOQPanel: React.FC = () => {
                             className="relative h-24 bg-slate-900 cursor-pointer overflow-hidden"
                           >
                             <img
-                              src={ph.dataUrl}
+                              src={resolvePhotoUrl(ph)}
                               alt={ph.caption}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                             />
@@ -1407,7 +1439,7 @@ export const InspectorBOQPanel: React.FC = () => {
                                 deletePinPhoto(selectedPin.id, ph.id);
                               }}
                               title="Xóa ảnh này"
-                              className="absolute top-1 right-1 p-1 rounded-md bg-black/65 text-white hover:bg-rose-600 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                              className="absolute top-1 right-1 p-1 rounded-md bg-black/65 text-white hover:bg-rose-600 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1552,6 +1584,34 @@ export const InspectorBOQPanel: React.FC = () => {
 
   return (
     <>
+      {/* Single shared hidden file inputs (prevents duplicate ref attachment across desktop aside & mobile sheet) */}
+      <input
+        ref={pinCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          if (selectedPin) {
+            void handlePinImageFiles(selectedPin.id, e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={pinGalleryInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (selectedPin) {
+            void handlePinImageFiles(selectedPin.id, e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
       {/* Desktop / Large Tablet Fixed Right Sidebar */}
       <aside className="hidden lg:block w-[360px] xl:w-[392px] shrink-0 border-l border-surface-border h-full z-20">
         {panelContent}
@@ -1602,9 +1662,9 @@ export const InspectorBOQPanel: React.FC = () => {
                 </button>
               </div>
             </div>
-            <div className="flex-1 bg-black flex items-center justify-center overflow-auto p-2">
+            <div className="flex-1 bg-black flex items-center justify-center overflow-auto p-2" role="dialog" aria-modal="true">
               <img
-                src={lightboxPhoto.photo.dataUrl}
+                src={resolvePhotoUrl(lightboxPhoto.photo)}
                 alt={lightboxPhoto.photo.caption}
                 className="max-w-full max-h-[75vh] object-contain rounded-lg"
               />

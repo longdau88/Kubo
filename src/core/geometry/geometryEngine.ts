@@ -140,14 +140,18 @@ export function computeSnappedPoint(
 ): { point: Point2D; kind: 'endpoint' | 'wall' | 'grid' } {
   const { anchor = null, orthoSnap, gridSnap, gridSize = 0.1, endpointTolerance = 0.28 } = options;
   const base = anchor ? applyOrthoSnap(anchor, raw, orthoSnap) : raw;
+  const res = snapPoint(base, walls, gridSize, endpointTolerance);
+  // Always honor wall endpoint & segment snaps even when grid rounding is toggled off
+  if (res.snappedTo === 'endpoint' || res.snappedTo === 'wall') {
+    return { point: res.point, kind: res.snappedTo };
+  }
   if (!gridSnap) {
     return { point: { x: roundToMm(base.x), y: roundToMm(base.y) }, kind: 'grid' };
   }
-  const res = snapPoint(base, walls, gridSize, endpointTolerance);
-  if (anchor && res.snappedTo === 'grid') {
+  if (anchor) {
     return { point: applyOrthoSnap(anchor, res.point, orthoSnap), kind: 'grid' };
   }
-  return { point: res.point, kind: res.snappedTo };
+  return { point: res.point, kind: 'grid' };
 }
 
 export interface OpeningSnapPreview {
@@ -248,6 +252,23 @@ export function polygonPerimeter(points: Point2D[]): number {
 
 export function polygonCentroid(points: Point2D[]): Point2D {
   if (points.length === 0) return { x: 0, y: 0 };
+  if (points.length >= 3) {
+    // True area-weighted shoelace centroid (invariant to extra collinear T-junction vertices)
+    let twiceArea = 0;
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i < points.length; i++) {
+      const p1 = points[i];
+      const p2 = points[(i + 1) % points.length];
+      const cross = p1.x * p2.y - p2.x * p1.y;
+      twiceArea += cross;
+      cx += (p1.x + p2.x) * cross;
+      cy += (p1.y + p2.y) * cross;
+    }
+    if (Math.abs(twiceArea) > 1e-6) {
+      return { x: cx / (3 * twiceArea), y: cy / (3 * twiceArea) };
+    }
+  }
   let cx = 0;
   let cy = 0;
   for (const p of points) {
@@ -257,8 +278,38 @@ export function polygonCentroid(points: Point2D[]): Point2D {
   return { x: cx / points.length, y: cy / points.length };
 }
 
+function segmentIntersectionParams(
+  a1: Point2D,
+  a2: Point2D,
+  b1: Point2D,
+  b2: Point2D
+): { t: number; u: number; point: Point2D } | null {
+  const rdx = a2.x - a1.x;
+  const rdy = a2.y - a1.y;
+  const sdx = b2.x - b1.x;
+  const sdy = b2.y - b1.y;
+  const denom = rdx * sdy - rdy * sdx;
+  if (Math.abs(denom) < 1e-9) return null;
+  const qpx = b1.x - a1.x;
+  const qpy = b1.y - a1.y;
+  const t = (qpx * sdy - qpy * sdx) / denom;
+  const u = (qpx * rdy - qpy * rdx) / denom;
+  if (t > 0 && t < 1 && u > 0 && u < 1) {
+    return {
+      t,
+      u,
+      point: {
+        x: a1.x + t * rdx,
+        y: a1.y + t * rdy,
+      },
+    };
+  }
+  return null;
+}
+
 /**
- * Splits walls at T-junctions and extracts minimal bounded planar faces (rooms).
+ * Splits walls at T-junctions and X-intersections, prunes dead-end stub walls,
+ * and extracts minimal bounded planar faces (rooms).
  * Preserves existing room names/materials when centroids match closely.
  */
 export function detectClosedRooms(
@@ -279,9 +330,12 @@ export function detectClosedRooms(
     return vertices.length - 1;
   };
 
-  // Collect all split points along each wall (endpoints + T-junctions from other walls)
+  // Collect all split points along each wall (endpoints + T-junctions + X-intersections)
   const rawSegments: Array<[number, number]> = [];
   for (const w of walls) {
+    const wLen = wallLength(w);
+    if (wLen < EPS) continue;
+
     const splitPoints: Array<{ t: number; p: Point2D }> = [
       { t: 0, p: w.start },
       { t: 1, p: w.end },
@@ -289,10 +343,29 @@ export function detectClosedRooms(
 
     for (const other of walls) {
       if (other.id === w.id) continue;
+      // 1. T-junction splits (endpoints of other wall landing on interior of w)
       for (const candidate of [other.start, other.end]) {
         const proj = projectPointOntoWall(candidate, w);
-        if (proj && proj.distance <= EPS && proj.t > 0.01 && proj.t < 0.99) {
+        if (
+          proj &&
+          proj.distance <= EPS &&
+          proj.t * wLen > EPS &&
+          (1 - proj.t) * wLen > EPS
+        ) {
           splitPoints.push({ t: proj.t, p: proj.projected });
+        }
+      }
+      // 2. X-intersection splits (proper crossing of two walls)
+      const hit = segmentIntersectionParams(w.start, w.end, other.start, other.end);
+      if (hit) {
+        const otherLen = wallLength(other);
+        if (
+          hit.t * wLen > EPS &&
+          (1 - hit.t) * wLen > EPS &&
+          hit.u * otherLen > EPS &&
+          (1 - hit.u) * otherLen > EPS
+        ) {
+          splitPoints.push({ t: hit.t, p: hit.point });
         }
       }
     }
@@ -322,6 +395,30 @@ export function detectClosedRooms(
       edgeSet.add(key);
       addNeighbor(u, v);
       addNeighbor(v, u);
+    }
+  }
+
+  // Iteratively prune degree-1 vertices (stub / dead-end partition walls)
+  // so open-ended interior partitions do not break surrounding closed room detection.
+  const pruneQueue: number[] = [];
+  for (const [u, neighbors] of adjacency.entries()) {
+    if (neighbors.length <= 1) {
+      pruneQueue.push(u);
+    }
+  }
+  while (pruneQueue.length > 0) {
+    const u = pruneQueue.pop()!;
+    const neighbors = adjacency.get(u);
+    if (!neighbors || neighbors.length > 1) continue;
+    adjacency.delete(u);
+    for (const v of neighbors) {
+      const vNeighbors = adjacency.get(v);
+      if (!vNeighbors) continue;
+      const idx = vNeighbors.indexOf(u);
+      if (idx !== -1) vNeighbors.splice(idx, 1);
+      if (vNeighbors.length <= 1) {
+        pruneQueue.push(v);
+      }
     }
   }
 

@@ -67,6 +67,27 @@ function kuboAi3dDevProxy(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), kuboAi3dDevProxy()],
+  build: {
+    chunkSizeWarningLimit: 600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('node_modules/three/examples/jsm')) return 'vendor-three-addons';
+          if (id.includes('node_modules/three')) return 'vendor-three-core';
+          if (id.includes('node_modules/lucide-react')) return 'vendor-icons';
+          if (
+            id.includes('node_modules/react') ||
+            id.includes('node_modules/react-dom') ||
+            id.includes('node_modules/zustand')
+          ) {
+            return 'vendor-react';
+          }
+          return 'vendor-misc';
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: true,

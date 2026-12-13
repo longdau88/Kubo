@@ -460,15 +460,32 @@ export function normalizeRoomScan(
  * (extracting wall endpoints from Apple's 4x4 column-major transform matrices + dimensions).
  */
 export function parseUploadedScanJson(rawText: string): { ok: true; payload: RawRoomScanPayload } | { ok: false; error: string } {
+  const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const parsePoint2D = (raw: unknown): Point2D | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const p = raw as Record<string, unknown>;
+    const x = Number(p.x);
+    const y = Number(p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  };
+  const safeCeiling = (raw: unknown, fallback = 2.8): number => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 1.2 || n > 12) return fallback;
+    return n;
+  };
+
   try {
     const obj = JSON.parse(rawText) as Record<string, unknown>;
-    if (!obj || typeof obj !== 'object') {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
       return { ok: false, error: 'File JSON không hợp lệ.' };
     }
 
-    // Format 1: Already a Kubo RawRoomScanPayload
+    // Format 1: Already a Kubo RawRoomScanPayload or Apple RoomPlan CapturedRoom
     if (Array.isArray(obj.walls) || Array.isArray(obj.polygonCorners)) {
-      const wallsArr = (obj.walls as Array<Record<string, unknown>>) ?? [];
+      const wallsArr = Array.isArray(obj.walls)
+        ? obj.walls.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        : [];
       // Detect Apple RoomPlan CapturedRoom surface schema (has transform[] + dimensions[])
       const isAppleRoomPlan =
         wallsArr.length > 0 &&
@@ -476,36 +493,72 @@ export function parseUploadedScanJson(rawText: string): { ok: true; payload: Raw
         Array.isArray(wallsArr[0].dimensions);
 
       if (isAppleRoomPlan) {
-        const parsedWalls: RawScannedWall[] = wallsArr.map((w, idx) => {
-          const t = w.transform as number[];
-          const dim = w.dimensions as number[];
-          const cx = t[12] ?? 0;
-          const cz = t[14] ?? 0;
-          const ax = t[0] ?? 1;
-          const az = t[2] ?? 0;
-          const halfLen = (dim[0] ?? 2) / 2;
-          return {
+        const parsedWalls: RawScannedWall[] = [];
+        let minFloorY = Number.POSITIVE_INFINITY;
+
+        for (let idx = 0; idx < wallsArr.length; idx++) {
+          const w = wallsArr[idx];
+          const t = Array.isArray(w.transform) ? (w.transform as unknown[]).map(Number) : [];
+          const dim = Array.isArray(w.dimensions) ? (w.dimensions as unknown[]).map(Number) : [];
+          if (t.length < 15 || dim.length < 2) continue;
+          const cx = t[12];
+          const cy = t[13];
+          const cz = t[14];
+          const rawAx = t[0];
+          const rawAz = t[2];
+          const axisLen = Math.hypot(rawAx, rawAz);
+          const ax = axisLen > 1e-6 ? rawAx / axisLen : 1;
+          const az = axisLen > 1e-6 ? rawAz / axisLen : 0;
+          const len = dim[0];
+          const height = dim[1];
+          const thickness = Number.isFinite(dim[2]) ? Math.max(0.11, dim[2]) : 0.15;
+          if (!isFiniteNum(cx) || !isFiniteNum(cz) || !isFiniteNum(len) || len <= 0.05) continue;
+          const safeH = safeCeiling(height, 2.8);
+          if (isFiniteNum(cy)) {
+            minFloorY = Math.min(minFloorY, cy - safeH / 2);
+          }
+          const halfLen = len / 2;
+          parsedWalls.push({
             id: String(w.identifier ?? `apple-w-${idx + 1}`),
             start: { x: cx - ax * halfLen, y: cz - az * halfLen },
             end: { x: cx + ax * halfLen, y: cz + az * halfLen },
-            height: dim[1] ?? 2.8,
-            thickness: Math.max(0.11, dim[2] ?? 0.15),
-          };
-        });
+            height: safeH,
+            thickness,
+          });
+        }
 
+        if (parsedWalls.length === 0) {
+          return { ok: false, error: 'Không có đoạn tường hợp lệ trong file Apple RoomPlan.' };
+        }
+
+        const floorY = Number.isFinite(minFloorY) ? minFloorY : 0;
         const parsedOpenings: RawScannedOpening[] = [];
         const extractSurfaces = (list: unknown, type: OpeningType) => {
           if (!Array.isArray(list)) return;
-          for (const item of list as Array<Record<string, unknown>>) {
-            const t = item.transform as number[] | undefined;
-            const dim = item.dimensions as number[] | undefined;
-            if (!t || !dim) continue;
+          for (const rawItem of list) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const item = rawItem as Record<string, unknown>;
+            const t = Array.isArray(item.transform) ? (item.transform as unknown[]).map(Number) : [];
+            const dim = Array.isArray(item.dimensions) ? (item.dimensions as unknown[]).map(Number) : [];
+            if (t.length < 15 || dim.length < 2) continue;
+            const cx = t[12];
+            const cy = t[13];
+            const cz = t[14];
+            if (!isFiniteNum(cx) || !isFiniteNum(cz)) continue;
+            const width = isFiniteNum(dim[0]) && dim[0] > 0.1 ? dim[0] : type === 'door' ? 0.9 : 1.4;
+            const height = isFiniteNum(dim[1]) && dim[1] > 0.1 ? dim[1] : type === 'door' ? 2.1 : 1.4;
+            const computedSill =
+              type === 'door'
+                ? 0
+                : isFiniteNum(cy)
+                  ? Math.max(0.2, Math.min(2.2, cy - height / 2 - floorY))
+                  : 0.9;
             parsedOpenings.push({
               type,
-              center: { x: t[12] ?? 0, y: t[14] ?? 0 },
-              width: dim[0] ?? (type === 'door' ? 0.9 : 1.4),
-              height: dim[1] ?? (type === 'door' ? 2.1 : 1.4),
-              sillHeight: type === 'door' ? 0 : 0.9,
+              center: { x: cx, y: cz },
+              width,
+              height,
+              sillHeight: computedSill,
             });
           }
         };
@@ -525,16 +578,71 @@ export function parseUploadedScanJson(rawText: string): { ok: true; payload: Raw
         };
       }
 
+      const defaultCeilingHeight = safeCeiling(obj.defaultCeilingHeight, 2.8);
+
+      const validWalls: RawScannedWall[] = [];
+      for (let i = 0; i < wallsArr.length; i++) {
+        const w = wallsArr[i];
+        const start = parsePoint2D(w.start);
+        const end = parsePoint2D(w.end);
+        if (!start || !end) continue;
+        const rawH = w.height !== undefined ? Number(w.height) : undefined;
+        const rawT = w.thickness !== undefined ? Number(w.thickness) : undefined;
+        validWalls.push({
+          id: typeof w.id === 'string' && w.id.trim() ? w.id : `scan-w-${i + 1}`,
+          start,
+          end,
+          height: rawH !== undefined && Number.isFinite(rawH) && rawH > 0.5 ? rawH : defaultCeilingHeight,
+          thickness: rawT !== undefined && Number.isFinite(rawT) && rawT > 0.04 ? rawT : undefined,
+        });
+      }
+
+      const validCorners: Point2D[] | undefined = Array.isArray(obj.polygonCorners)
+        ? obj.polygonCorners
+            .map(parsePoint2D)
+            .filter((pt): pt is Point2D => pt !== null)
+        : undefined;
+
+      if (validWalls.length === 0 && (!validCorners || validCorners.length < 3)) {
+        return {
+          ok: false,
+          error: 'Dữ liệu quét không chứa tọa độ tường (start/end) hoặc đa giác góc (polygonCorners) hợp lệ.',
+        };
+      }
+
+      const validOpenings: RawScannedOpening[] = [];
+      if (Array.isArray(obj.openings)) {
+        for (const rawOp of obj.openings) {
+          if (!rawOp || typeof rawOp !== 'object') continue;
+          const op = rawOp as Record<string, unknown>;
+          const center = parsePoint2D(op.center);
+          if (!center) continue;
+          const type: OpeningType =
+            op.type === 'door' || op.type === 'window' || op.type === 'arch' ? op.type : 'window';
+          const width = Number(op.width);
+          const height = Number(op.height);
+          const sillRaw = op.sillHeight !== undefined ? Number(op.sillHeight) : undefined;
+          validOpenings.push({
+            id: typeof op.id === 'string' ? op.id : undefined,
+            type,
+            center,
+            width: Number.isFinite(width) && width > 0.1 ? width : type === 'door' ? 0.9 : 1.4,
+            height: Number.isFinite(height) && height > 0.1 ? height : type === 'door' ? 2.15 : 1.4,
+            sillHeight: sillRaw !== undefined && Number.isFinite(sillRaw) ? Math.max(0, sillRaw) : undefined,
+          });
+        }
+      }
+
       return {
         ok: true,
         payload: {
           source: (obj.source as RawScanSource) ?? 'imported_json',
           label: String(obj.label ?? 'Dữ liệu quét nhập từ JSON'),
           capturedAt: String(obj.capturedAt ?? new Date().toISOString()),
-          defaultCeilingHeight: Number(obj.defaultCeilingHeight ?? 2.8),
-          walls: (obj.walls as RawScannedWall[]) ?? [],
-          openings: (obj.openings as RawScannedOpening[]) ?? [],
-          polygonCorners: (obj.polygonCorners as Point2D[]) ?? undefined,
+          defaultCeilingHeight,
+          walls: validWalls,
+          openings: validOpenings,
+          polygonCorners: validCorners && validCorners.length >= 3 ? validCorners : undefined,
         },
       };
     }

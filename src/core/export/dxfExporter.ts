@@ -138,13 +138,15 @@ export function exportFloorToDXF(
     );
   }
 
-  // 3. Room labels & area
-  for (const room of floor.rooms) {
-    const c = polygonCentroid(room.polygon);
-    const area = polygonArea(room.polygon);
-    entities.push(
-      dxfText('KUBO_ROOMS', c.x * scale, c.y * scale, 0.22 * scale, `${room.name} (${area.toFixed(2)} m2)`)
-    );
+  // 3. Room labels & area (omit when inspecting demolition-only scope)
+  if (phaseFilter !== 'demolish') {
+    for (const room of floor.rooms) {
+      const c = polygonCentroid(room.polygon);
+      const area = polygonArea(room.polygon);
+      entities.push(
+        dxfText('KUBO_ROOMS', c.x * scale, c.y * scale, 0.22 * scale, `${room.name} (${area.toFixed(2)} m2)`)
+      );
+    }
   }
 
   // 4. Site pins
@@ -233,6 +235,8 @@ export function exportFloorToDXF(
     );
   }
 
+  const insUnitsCode = project.displayUnit === 'mm' ? '4' : '6';
+
   return [
     '0',
     'SECTION',
@@ -242,6 +246,10 @@ export function exportFloorToDXF(
     '$ACADVER',
     '1',
     'AC1009',
+    '9',
+    '$INSUNITS',
+    '70',
+    insUnitsCode,
     '0',
     'ENDSEC',
     '0',

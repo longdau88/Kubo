@@ -770,8 +770,8 @@ function cropImageToCanvas(
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, cw, ch);
+  // Preserve alpha channel so transparent PNG cutouts keep true alpha for silhouette extraction
+  ctx.clearRect(0, 0, cw, ch);
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
   const imageData = ctx.getImageData(0, 0, cw, ch);
   return { canvas, imageData, aspect: sw / Math.max(1, sh) };
@@ -1194,6 +1194,12 @@ export function detectDrawingViewRegionsFromRGBA(
     };
   }
 
+  let transparentCount = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (rgba[i * 4 + 3] < 25) transparentCount++;
+  }
+  const hasTransparency = transparentCount > w * h * 0.05;
+
   const [bgR, bgG, bgB] = estimateCornerBg(rgba, w, h);
   const buildInkMask = (threshold: number): { mask: Uint8Array; count: number } => {
     const mask = new Uint8Array(w * h);
@@ -1202,6 +1208,11 @@ export function detectDrawingViewRegionsFromRGBA(
       const o = i * 4;
       const a = rgba[o + 3];
       if (a < 25) continue;
+      if (hasTransparency) {
+        mask[i] = 1;
+        count++;
+        continue;
+      }
       const dr = Math.abs(rgba[o] - bgR);
       const dg = Math.abs(rgba[o + 1] - bgG);
       const db = Math.abs(rgba[o + 2] - bgB);
@@ -1368,8 +1379,9 @@ export function tightenCropRectToInkFromRGBA(
   h: number,
   crop: NormalizedCropRect
 ): NormalizedCropRect {
-  const sx = Math.max(0, Math.min(w - 1, Math.floor(crop.x * w)));
-  const sy = Math.max(0, Math.min(h - 1, Math.floor(crop.y * h)));
+  if (w < 4 || h < 4) return crop;
+  const sx = Math.max(0, Math.min(w - 2, Math.floor(crop.x * w)));
+  const sy = Math.max(0, Math.min(h - 2, Math.floor(crop.y * h)));
   const ex = Math.max(sx + 2, Math.min(w, Math.ceil((crop.x + crop.w) * w)));
   const ey = Math.max(sy + 2, Math.min(h, Math.ceil((crop.y + crop.h) * h)));
   const cw = ex - sx;
@@ -1415,8 +1427,8 @@ async function sampleImageUrlToRGBA(
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, cw, ch);
+  // Keep alpha channel intact so transparent PNG cutouts are detected accurately
+  ctx.clearRect(0, 0, cw, ch);
   ctx.drawImage(img, 0, 0, cw, ch);
   const data = ctx.getImageData(0, 0, cw, ch);
   return { rgba: data.data, width: cw, height: ch };

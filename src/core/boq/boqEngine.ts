@@ -52,18 +52,20 @@ export function calculateFloorsBOQ(
 
       const len = wallLength(wall);
       const grossOne = len * wall.height;
-
-      if (wall.phase === 'demolish') {
-        demolishWallArea += grossOne;
-        continue; // Demolished walls don't count toward new paint/masonry
-      }
-
       const wallOpenings = floor.openings.filter((o) => o.wallId === wall.id);
 
       let wallOpenArea = 0;
       for (const op of wallOpenings) {
-        const area = op.width * op.height;
-        wallOpenArea += area;
+        wallOpenArea += Math.max(0, op.width * op.height);
+      }
+
+      if (wall.phase === 'demolish') {
+        demolishWallArea += Math.max(0, grossOne - wallOpenArea);
+        continue; // Demolished walls don't count toward new paint/masonry or new doors/windows
+      }
+
+      for (const op of wallOpenings) {
+        const area = Math.max(0, op.width * op.height);
         if (op.type === 'door') {
           doorCount += 1;
           doorWidthTotal += op.width;
@@ -73,14 +75,20 @@ export function calculateFloorsBOQ(
         }
       }
 
-      const netOne = Math.max(0, grossOne - wallOpenArea);
+      const clampedOpenArea = Math.min(grossOne, wallOpenArea);
+      const netOne = Math.max(0, grossOne - clampedOpenArea);
       totalWallLength += len;
       grossWallAreaOneFace += grossOne;
-      openingDeductionOneFace += wallOpenArea;
+      openingDeductionOneFace += clampedOpenArea;
       wallMasonryVolume += netOne * wall.thickness;
 
-      const currentPaint = paintAreaByMat.get(wall.materialId) ?? 0;
-      paintAreaByMat.set(wall.materialId, currentPaint + netOne * 2);
+      const assignedMat = matMap.get(wall.materialId);
+      const paintMatId =
+        assignedMat && assignedMat.category === 'wall_paint'
+          ? assignedMat.id
+          : findMatByCategory('wall_paint')?.id ?? 'mat-paint-white';
+      const currentPaint = paintAreaByMat.get(paintMatId) ?? 0;
+      paintAreaByMat.set(paintMatId, currentPaint + netOne * 2);
     }
 
     // Floor area & skirting (omit when exclusively inspecting demolition scope)
@@ -96,10 +104,10 @@ export function calculateFloorsBOQ(
       }
     }
 
-    // Furniture items filtered by active phase
+    // Furniture items filtered by active phase (never bill demolished items as purchase cost)
     for (const item of floor.furniture ?? []) {
+      if (item.phase === 'demolish') continue;
       if (phaseFilter !== 'all' && item.phase !== phaseFilter) continue;
-      if (phaseFilter === 'all' && item.phase === 'demolish') continue;
       furnitureCount += 1;
       furnitureTotal += Math.max(0, Math.round(item.unitPrice));
     }
@@ -142,7 +150,11 @@ export function calculateFloorsBOQ(
   // 1. Wall paint / finish items
   for (const [matId, area] of paintAreaByMat.entries()) {
     if (area <= 0.01) continue;
-    const mat = matMap.get(matId) ?? findMatByCategory('wall_paint');
+    const candidate = matMap.get(matId);
+    const mat =
+      candidate && candidate.category === 'wall_paint'
+        ? candidate
+        : findMatByCategory('wall_paint');
     const unitPrice = mat?.unitPrice ?? 65000;
     const qty = round2(area);
     lineItems.push({
@@ -304,6 +316,15 @@ export function formatVND(amount: number): string {
   }).format(amount);
 }
 
+function escapeCsvCell(raw: string): string {
+  // Strip line breaks that could forge rows and neutralize Excel/Sheets formula triggers
+  let safe = raw.replace(/\r\n|\r|\n/g, ' ');
+  if (/^[=+\-@\t]/.test(safe)) {
+    safe = `'${safe}`;
+  }
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function exportBOQToCSV(project: KuboProject, boq: BOQSummary): string {
   const header = [
     'Mã hạng mục',
@@ -316,18 +337,18 @@ export function exportBOQToCSV(project: KuboProject, boq: BOQSummary): string {
   ];
 
   const rows = boq.lineItems.map((item) => [
-    item.code,
-    `"${item.name.replace(/"/g, '""')}"`,
+    escapeCsvCell(item.code),
+    escapeCsvCell(item.name),
     item.quantity.toFixed(2),
-    item.unit,
+    escapeCsvCell(item.unit),
     String(item.unitPrice),
     String(item.totalPrice),
-    `"${item.formulaNote}"`,
+    escapeCsvCell(item.formulaNote),
   ]);
 
   const summaryRows = [
     [],
-    ['TỔNG DỰ TOÁN SƠ BỘ', `"${project.name}"`, '', '', '', String(boq.grandTotal), ''],
+    ['TỔNG DỰ TOÁN SƠ BỘ', escapeCsvCell(project.name), '', '', '', String(boq.grandTotal), ''],
     ['Diện tích sàn tổng', '', boq.totalFloorArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích sơn tường 2 mặt (đã trừ cửa)', '', boq.netPaintArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích ô cửa đã trừ (1 mặt)', '', boq.openingDeductionOneFace.toFixed(2), 'm2', '', '', ''],

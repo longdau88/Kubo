@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Armchair,
   Box,
@@ -91,7 +92,7 @@ function renderFurnitureMiniGlyph(item: FurnitureCatalogItem): React.ReactNode {
 
 export const FurnitureLibraryPanel: React.FC = () => {
   const {
-    project,
+    customModels: rawCustomModels,
     furniturePanelOpen,
     setFurniturePanelOpen,
     setImportModelModalOpen,
@@ -103,12 +104,27 @@ export const FurnitureLibraryPanel: React.FC = () => {
     removeCustomModelFromLibrary,
     furniturePlaceRotation,
     rotateFurniturePlacement,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      customModels: s.project.customModels,
+      furniturePanelOpen: s.furniturePanelOpen,
+      setFurniturePanelOpen: s.setFurniturePanelOpen,
+      setImportModelModalOpen: s.setImportModelModalOpen,
+      activeTool: s.activeTool,
+      activeFurniturePresetId: s.activeFurniturePresetId,
+      activeCustomModelId: s.activeCustomModelId,
+      setActiveFurniturePreset: s.setActiveFurniturePreset,
+      setActiveCustomModel: s.setActiveCustomModel,
+      removeCustomModelFromLibrary: s.removeCustomModelFromLibrary,
+      furniturePlaceRotation: s.furniturePlaceRotation,
+      rotateFurniturePlacement: s.rotateFurniturePlacement,
+    }))
+  );
 
   const [category, setCategory] = useState<'all' | 'custom' | FurnitureCategory>('all');
   const [query, setQuery] = useState('');
 
-  const customModels = project.customModels ?? [];
+  const customModels = rawCustomModels ?? [];
 
   const filteredCustomModels = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -283,7 +299,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
                           removeCustomModelFromLibrary(asset.id);
                         }}
                         title="Xóa khỏi Thư viện dự án"
-                        className="absolute top-1.5 right-1.5 p-1 rounded-md bg-surface-panel/85 text-ink-muted hover:bg-rose-600 hover:text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                        className="absolute top-1.5 right-1.5 p-1 rounded-md bg-surface-panel/85 text-ink-muted hover:bg-rose-600 hover:text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>

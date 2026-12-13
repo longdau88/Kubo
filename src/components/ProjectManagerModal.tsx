@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
   Clock,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useKuboStore, type SavedProjectEntry } from '../store/useKuboStore';
+import { hydrateProjectForExport } from '../core/export/projectExporter';
 
 function formatSavedTime(iso: string): string {
   try {
@@ -28,24 +30,26 @@ function formatSavedTime(iso: string): string {
   }
 }
 
-function downloadJsonFile(entry: SavedProjectEntry) {
+async function downloadJsonFile(entry: SavedProjectEntry) {
   const slug =
     entry.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/gi, '-')
       .replace(/^-|-$/g, '') || 'kubo-project';
-  const blob = new Blob([JSON.stringify(entry.project, null, 2)], { type: 'application/json' });
+  const portable = await hydrateProjectForExport(entry.project);
+  const blob = new Blob([JSON.stringify(portable, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = `${slug}.kubo.json`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const ProjectManagerModal: React.FC = () => {
   const {
-    project,
+    projectName,
+    projectId,
     savedProjects,
     isDirty,
     projectModalMode,
@@ -56,7 +60,24 @@ export const ProjectManagerModal: React.FC = () => {
     deleteSavedProject,
     importProjectJson,
     loadSampleProject,
-  } = useKuboStore();
+    showToast,
+  } = useKuboStore(
+    useShallow((s) => ({
+      projectName: s.project.name,
+      projectId: s.project.id,
+      savedProjects: s.savedProjects,
+      isDirty: s.isDirty,
+      projectModalMode: s.projectModalMode,
+      setProjectModalMode: s.setProjectModalMode,
+      createBlankProject: s.createBlankProject,
+      saveCurrentProject: s.saveCurrentProject,
+      openSavedProject: s.openSavedProject,
+      deleteSavedProject: s.deleteSavedProject,
+      importProjectJson: s.importProjectJson,
+      loadSampleProject: s.loadSampleProject,
+      showToast: s.showToast,
+    }))
+  );
 
   const [newName, setNewName] = useState('Công trình khảo sát mới');
   const [newClient, setNewClient] = useState('');
@@ -65,15 +86,18 @@ export const ProjectManagerModal: React.FC = () => {
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Only initialize the New Project form when opening or switching to 'new' mode
+  // (NOT when savedProjects.length changes after clicking "Lưu trước"!)
   useEffect(() => {
     if (projectModalMode === 'new') {
-      setNewName(`Công trình khảo sát #${savedProjects.length + 1}`);
+      const count = useKuboStore.getState().savedProjects.length;
+      setNewName(`Công trình khảo sát #${count + 1}`);
       setNewClient('');
       setNewAddress('');
       setNewCeiling('2.8');
     }
     setImportError(null);
-  }, [projectModalMode, savedProjects.length]);
+  }, [projectModalMode]);
 
   if (!projectModalMode) return null;
 
@@ -157,7 +181,7 @@ export const ProjectManagerModal: React.FC = () => {
             <div className="flex items-center gap-2 text-xs text-amber-500 font-medium">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>
-                Dự án hiện tại <strong>"{project.name}"</strong> có thay đổi chưa lưu.
+                Dự án hiện tại <strong>"{projectName}"</strong> có thay đổi chưa lưu.
               </span>
             </div>
             <button
@@ -281,7 +305,7 @@ export const ProjectManagerModal: React.FC = () => {
                 ) : (
                   <div className="space-y-2">
                     {savedProjects.map((entry) => {
-                      const isCurrent = entry.id === project.id;
+                      const isCurrent = entry.id === projectId;
                       return (
                         <div
                           key={entry.id}
@@ -324,7 +348,11 @@ export const ProjectManagerModal: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => downloadJsonFile(entry)}
+                              onClick={() => {
+                                void downloadJsonFile(entry).catch(() =>
+                                  showToast('Không thể xuất bản sao .kubo.json.')
+                                );
+                              }}
                               title="Tải bản sao .kubo.json"
                               className="h-8 w-8 rounded-lg border border-surface-border bg-surface-panel hover:border-brand-500 text-ink-secondary hover:text-ink-primary flex items-center justify-center cursor-pointer"
                             >

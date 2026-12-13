@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import {
+  DEFAULT_MATERIALS,
   createEmptyProject,
   createSampleApartmentProject,
   type BlueprintUnderlay,
@@ -108,6 +109,76 @@ function recalculateElevations(floors: FloorLevel[]): FloorLevel[] {
   });
 }
 
+function sanitizeImageDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif);base64,/i.test(trimmed)
+    ? trimmed
+    : undefined;
+}
+
+function sanitizeImportedProject(parsed: KuboProject): KuboProject {
+  const safeMaterials =
+    Array.isArray(parsed.materials) && parsed.materials.length > 0
+      ? parsed.materials
+      : DEFAULT_MATERIALS.map((m) => ({ ...m }));
+  const safeCustomModels = Array.isArray(parsed.customModels)
+    ? parsed.customModels.map((asset) => ({
+        ...asset,
+        thumbnailDataUrl: sanitizeImageDataUrl(asset.thumbnailDataUrl),
+      }))
+    : [];
+  const safeFloors: FloorLevel[] = parsed.floors.map((fl, idx) => {
+    const ceiling = Number(fl?.defaultCeilingHeight);
+    const safeCeiling = Number.isFinite(ceiling) && ceiling >= 1.5 && ceiling <= 12 ? ceiling : 2.8;
+    const rawUnderlay = fl?.underlay;
+    const safeUnderlay = rawUnderlay
+      ? {
+          ...rawUnderlay,
+          dataUrl: sanitizeImageDataUrl(rawUnderlay.dataUrl),
+        }
+      : null;
+    const safePins: SitePin[] = Array.isArray(fl?.pins)
+      ? fl.pins.map((pin) => ({
+          ...pin,
+          photos: Array.isArray(pin.photos)
+            ? pin.photos.map((ph) => ({
+                ...ph,
+                dataUrl: sanitizeImageDataUrl(ph.dataUrl) ?? '',
+              }))
+            : undefined,
+        }))
+      : [];
+    return {
+      id: typeof fl?.id === 'string' && fl.id.trim() ? fl.id : `floor-${idx + 1}`,
+      name: typeof fl?.name === 'string' && fl.name.trim() ? fl.name : `Tầng ${idx + 1}`,
+      elevation: Number.isFinite(Number(fl?.elevation)) ? Number(fl.elevation) : 0,
+      defaultCeilingHeight: safeCeiling,
+      walls: Array.isArray(fl?.walls) ? fl.walls : [],
+      openings: Array.isArray(fl?.openings) ? fl.openings : [],
+      rooms: Array.isArray(fl?.rooms) ? fl.rooms : [],
+      pins: safePins,
+      furniture: Array.isArray(fl?.furniture) ? fl.furniture : [],
+      structures: Array.isArray(fl?.structures) ? fl.structures : [],
+      underlay: safeUnderlay,
+    };
+  });
+
+  return {
+    ...parsed,
+    id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id : `kubo-${Date.now()}`,
+    name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : 'Dự án nhập từ JSON',
+    address: typeof parsed.address === 'string' ? parsed.address : '',
+    clientName: typeof parsed.clientName === 'string' ? parsed.clientName : '',
+    displayUnit: parsed.displayUnit === 'mm' ? 'mm' : 'm',
+    currency: typeof parsed.currency === 'string' && parsed.currency.trim() ? parsed.currency : 'VND',
+    materials: safeMaterials,
+    customModels: safeCustomModels,
+    floors: safeFloors,
+  };
+}
+
 function normalizeLoadedProject(project: KuboProject): KuboProject {
   const customModels = Array.isArray(project.customModels) ? project.customModels : [];
   for (const asset of customModels) {
@@ -121,8 +192,22 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
         void loadMediaDataUrl(f.underlay.id);
       }
     }
+    const pins = Array.isArray(f.pins) ? f.pins : [];
+    for (const pin of pins) {
+      for (const ph of pin.photos ?? []) {
+        if (ph.dataUrl) {
+          void saveMediaDataUrl(ph.id, ph.dataUrl);
+        } else {
+          void loadMediaDataUrl(ph.id);
+        }
+      }
+    }
     return {
       ...f,
+      walls: Array.isArray(f.walls) ? f.walls : [],
+      openings: Array.isArray(f.openings) ? f.openings : [],
+      rooms: Array.isArray(f.rooms) ? f.rooms : [],
+      pins,
       furniture: Array.isArray(f.furniture) ? f.furniture : [],
       structures: Array.isArray(f.structures) ? f.structures : [],
       underlay: f.underlay ?? null,
@@ -146,12 +231,50 @@ function loadSavedProjects(): SavedProjectEntry[] {
   }
 }
 
-function persistSavedProjects(entries: SavedProjectEntry[]): void {
+function persistSavedProjects(entries: SavedProjectEntry[]): boolean {
   try {
     localStorage.setItem(SAVED_PROJECTS_KEY, JSON.stringify(entries));
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
+}
+
+function isCustomModelReferenced(
+  modelId: string,
+  projects: KuboProject[],
+  savedEntries: SavedProjectEntry[]
+): boolean {
+  for (const proj of projects) {
+    if ((proj.customModels ?? []).some((m) => m.id === modelId)) return true;
+  }
+  for (const entry of savedEntries) {
+    if ((entry.project.customModels ?? []).some((m) => m.id === modelId)) return true;
+  }
+  return false;
+}
+
+function isMediaIdReferenced(
+  mediaId: string,
+  projects: KuboProject[],
+  savedEntries: SavedProjectEntry[]
+): boolean {
+  const checkProject = (proj: KuboProject): boolean => {
+    for (const fl of proj.floors) {
+      if (fl.underlay?.id === mediaId) return true;
+      for (const pin of fl.pins ?? []) {
+        if ((pin.photos ?? []).some((ph) => ph.id === mediaId)) return true;
+      }
+    }
+    return false;
+  };
+  for (const proj of projects) {
+    if (checkProject(proj)) return true;
+  }
+  for (const entry of savedEntries) {
+    if (checkProject(entry.project)) return true;
+  }
+  return false;
 }
 
 function computeTotalFloorArea(project: KuboProject): number {
@@ -172,6 +295,9 @@ function computeTotalFloorArea(project: KuboProject): number {
 }
 
 function cloneProject(project: KuboProject): KuboProject {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(project);
+  }
   return JSON.parse(JSON.stringify(project)) as KuboProject;
 }
 
@@ -346,7 +472,28 @@ interface KuboStoreState {
 }
 
 export const useKuboStore = create<KuboStoreState>((set, get) => {
-  const pushHistory = () => {
+  let lastHistoryCoalesceKey: string | null = null;
+  let lastHistoryCoalesceAt = 0;
+  const HISTORY_COALESCE_MS = 800;
+
+  const resetHistoryCoalesce = () => {
+    lastHistoryCoalesceKey = null;
+    lastHistoryCoalesceAt = 0;
+  };
+
+  const pushHistory = (coalesceKey?: string) => {
+    const now = Date.now();
+    if (
+      coalesceKey &&
+      lastHistoryCoalesceKey === coalesceKey &&
+      now - lastHistoryCoalesceAt < HISTORY_COALESCE_MS &&
+      get().past.length > 0
+    ) {
+      lastHistoryCoalesceAt = now;
+      return {};
+    }
+    lastHistoryCoalesceKey = coalesceKey ?? null;
+    lastHistoryCoalesceAt = now;
     const { project, past } = get();
     const nextPast = [...past.slice(-29), cloneProject(project)];
     return { past: nextPast, future: [] as KuboProject[] };
@@ -497,7 +644,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     updateFloorMeta: (index, patch) => {
       const { project } = get();
       if (index < 0 || index >= project.floors.length) return;
-      const hist = pushHistory();
+      const hist = pushHistory(`floor-meta:${index}`);
       const updatedFloors = project.floors.map((f, idx) => {
         if (idx !== index) return f;
         const nextCeiling =
@@ -610,8 +757,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         })),
         updatedAt: new Date().toISOString(),
       };
-      evictCachedCustomModel(modelId);
-      void deleteModelBinary(modelId);
+      // Only purge IndexedDB binary & cache if no Undo snapshot or saved project still references it
+      const nextPast = hist.past ?? get().past;
+      if (!isCustomModelReferenced(modelId, [next, ...nextPast], get().savedProjects)) {
+        evictCachedCustomModel(modelId);
+        void deleteModelBinary(modelId);
+      }
       set((s) => ({
         ...hist,
         project: next,
@@ -701,7 +852,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateFurniture: (id, patch, options) => {
-      const hist = options?.skipHistory ? {} : pushHistory();
+      const hist = options?.skipHistory ? {} : pushHistory(`furniture:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         furniture: (fl.furniture ?? []).map((item) => (item.id === id ? { ...item, ...patch } : item)),
@@ -831,7 +982,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateProjectMeta: (patch) => {
-      const hist = pushHistory();
+      const hist = pushHistory('project:meta');
       const next = { ...get().project, ...patch, updatedAt: new Date().toISOString() };
       set({ ...hist, project: next, isDirty: true });
     },
@@ -851,10 +1002,29 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         // Keep binary files in IndexedDB rather than bloating localStorage
         projectForStorage.customModels = projectForStorage.customModels.map(({ dataUrl: _omit, ...rest }) => rest);
       }
-      projectForStorage.floors = projectForStorage.floors.map((fl) => ({
-        ...fl,
-        underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
-      }));
+      projectForStorage.floors = projectForStorage.floors.map((fl) => {
+        if (fl.underlay?.dataUrl) {
+          void saveMediaDataUrl(fl.underlay.id, fl.underlay.dataUrl);
+        }
+        const strippedPins = fl.pins.map((pin) => {
+          if (!pin.photos || pin.photos.length === 0) return pin;
+          return {
+            ...pin,
+            photos: pin.photos.map((ph) => {
+              if (ph.dataUrl) {
+                void saveMediaDataUrl(ph.id, ph.dataUrl);
+              }
+              // Keep photo blobs in IndexedDB to prevent localStorage QuotaExceededError
+              return { ...ph, dataUrl: '' };
+            }),
+          };
+        });
+        return {
+          ...fl,
+          pins: strippedPins,
+          underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
+        };
+      });
 
       const entry: SavedProjectEntry = {
         id: updatedProject.id,
@@ -870,7 +1040,15 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
       const existing = get().savedProjects.filter((p) => p.id !== entry.id);
       const nextList = [entry, ...existing];
-      persistSavedProjects(nextList);
+      const persisted = persistSavedProjects(nextList);
+
+      if (!persisted) {
+        set({ project: updatedProject });
+        triggerToast(
+          'Bộ nhớ trình duyệt đã đầy — không thể lưu cục bộ! Hãy xuất file .kubo.json hoặc xóa bớt dự án cũ.'
+        );
+        return entry;
+      }
 
       set({
         project: updatedProject,
@@ -885,6 +1063,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     openSavedProject: (projectId) => {
       const found = get().savedProjects.find((p) => p.id === projectId);
       if (!found) return;
+      resetHistoryCoalesce();
       const loaded = normalizeLoadedProject(cloneProject(found.project));
       set({
         project: loaded,
@@ -1009,7 +1188,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateWall: (id, patch, options) => {
-      const hist = options?.skipHistory ? {} : pushHistory();
+      const hist = options?.skipHistory ? {} : pushHistory(`wall:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = fl.walls.map((w) => (w.id === id ? { ...w, ...patch } : w));
         const updatedWall = walls.find((w) => w.id === id);
@@ -1017,12 +1196,15 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           ? fl.openings.map((op) => {
               if (op.wallId !== id) return op;
               const len = wallLength(updatedWall);
-              const maxOffset = Math.max(op.width / 2 + 0.05, len - op.width / 2 - 0.05);
+              const minOffset = op.width / 2 + 0.05;
+              const maxOffset = len - op.width / 2 - 0.05;
+              const clampedOffset =
+                minOffset <= maxOffset
+                  ? Math.max(minOffset, Math.min(maxOffset, op.offsetFromStart))
+                  : len / 2;
               return {
                 ...op,
-                offsetFromStart: roundToMm(
-                  Math.max(op.width / 2 + 0.05, Math.min(maxOffset, op.offsetFromStart))
-                ),
+                offsetFromStart: roundToMm(clampedOffset),
               };
             })
           : fl.openings;
@@ -1098,7 +1280,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateOpening: (id, patch) => {
-      const hist = pushHistory();
+      const hist = pushHistory(`opening:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         openings: fl.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
@@ -1116,7 +1298,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateRoom: (id, patch) => {
-      const hist = pushHistory();
+      const hist = pushHistory(`room:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         rooms: fl.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
@@ -1155,7 +1337,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updatePin: (id, patch) => {
-      const hist = pushHistory();
+      const hist = pushHistory(`pin:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         pins: fl.pins.map((p) => (p.id === id ? { ...p, ...patch } : p)),
@@ -1183,6 +1365,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         dataUrl: photo.dataUrl,
         capturedAt: new Date().toISOString(),
       };
+      if (newPhoto.dataUrl) {
+        void saveMediaDataUrl(newPhoto.id, newPhoto.dataUrl);
+      }
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         pins: fl.pins.map((p) =>
@@ -1317,7 +1502,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     updateStructure: (id, patch, options) => {
-      const hist = options?.skipHistory ? {} : pushHistory();
+      const hist = options?.skipHistory ? {} : pushHistory(`structure:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         structures: (fl.structures ?? []).map((st) => (st.id === id ? { ...st, ...patch } : st)),
@@ -1394,7 +1579,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     updateFloorUnderlay: (patch, options) => {
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       if (!floor.underlay) return;
-      const hist = options?.skipHistory ? {} : pushHistory();
+      const hist = options?.skipHistory ? {} : pushHistory(`underlay:${floor.underlay.id}`);
       const updated: BlueprintUnderlay = { ...floor.underlay, ...patch };
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
@@ -1423,7 +1608,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         ...fl,
         underlay: null,
       }));
-      void deleteMediaDataUrl(oldId);
+      // Preserve media in IndexedDB while still referenced by Undo history or saved projects
+      const nextPast = hist.past ?? get().past;
+      if (!isMediaIdReferenced(oldId, [next, ...nextPast], get().savedProjects)) {
+        void deleteMediaDataUrl(oldId);
+      }
       set({ ...hist, project: next, isDirty: true, underlayCalibrating: false });
       triggerToast('Đã gỡ ảnh mặt bằng nền');
     },
@@ -1443,7 +1632,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     undo: () => {
       const { past, project, future, activeFloorIndex } = get();
       if (past.length === 0) return;
-      const previous = past[past.length - 1];
+      resetHistoryCoalesce();
+      const previous = normalizeLoadedProject(past[past.length - 1]);
       set({
         project: previous,
         activeFloorIndex: Math.max(0, Math.min(previous.floors.length - 1, activeFloorIndex)),
@@ -1457,7 +1647,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     redo: () => {
       const { past, project, future, activeFloorIndex } = get();
       if (future.length === 0) return;
-      const next = future[0];
+      resetHistoryCoalesce();
+      const next = normalizeLoadedProject(future[0]);
       set({
         project: next,
         activeFloorIndex: Math.max(0, Math.min(next.floors.length - 1, activeFloorIndex)),
@@ -1469,6 +1660,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     loadSampleProject: () => {
+      resetHistoryCoalesce();
       const sample = normalizeLoadedProject(createSampleApartmentProject());
       set({
         project: sample,
@@ -1487,6 +1679,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
 
     createBlankProject: (meta) => {
+      resetHistoryCoalesce();
       const blank = createEmptyProject();
       if (meta?.name?.trim()) blank.name = meta.name.trim();
       if (meta?.clientName !== undefined) blank.clientName = meta.clientName.trim();
@@ -1516,7 +1709,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         if (!parsed || parsed.schemaVersion !== '1.0.0' || !Array.isArray(parsed.floors) || parsed.floors.length === 0) {
           return { ok: false, error: 'File không đúng chuẩn Kubo BIM-lite Schema v1.0.0' };
         }
-        const normalized = normalizeLoadedProject(parsed);
+        resetHistoryCoalesce();
+        const normalized = normalizeLoadedProject(sanitizeImportedProject(parsed));
         set({
           project: normalized,
           activeFloorIndex: 0,

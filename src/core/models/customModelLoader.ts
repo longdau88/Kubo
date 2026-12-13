@@ -300,7 +300,74 @@ export async function parseCustomModelBuffer(
   };
 }
 
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'alphaMap',
+  'bumpMap',
+  'lightMap',
+  'envMap',
+] as const;
+
+export function disposeMaterialResources(
+  mat: THREE.Material,
+  options: { disposeTextures?: boolean } = {}
+): void {
+  const { disposeTextures = true } = options;
+  if (disposeTextures) {
+    const rec = mat as unknown as Record<string, unknown>;
+    for (const slot of TEXTURE_SLOTS) {
+      const tex = rec[slot];
+      if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
+        (tex as THREE.Texture).dispose();
+      }
+    }
+  }
+  mat.dispose();
+}
+
+export function disposeObject3DDeep(
+  root: THREE.Object3D,
+  options: { disposeTextures?: boolean } = {}
+): void {
+  const { disposeTextures = true } = options;
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !mesh.userData?.__sharedPrototypeGeometry && !disposedGeos.has(mesh.geometry)) {
+      disposedGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const mat = mesh.material;
+    if (!mat) return;
+    const allowTexDispose = disposeTextures && !mesh.userData?.__sharedPrototypeTextures;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (!disposedMats.has(m)) {
+          disposedMats.add(m);
+          disposeMaterialResources(m, { disposeTextures: allowTexDispose });
+        }
+      }
+    } else if (!disposedMats.has(mat)) {
+      disposedMats.add(mat);
+      disposeMaterialResources(mat, { disposeTextures: allowTexDispose });
+    }
+  });
+}
+
+const modelCacheEpoch = new Map<string, number>();
+
 export function registerParsedCustomModel(modelId: string, parsed: ParsedCustomModel): void {
+  const prev = modelCache.get(modelId);
+  if (prev && prev !== parsed) {
+    disposeObject3DDeep(prev.prototype);
+  }
+  modelCacheEpoch.set(modelId, (modelCacheEpoch.get(modelId) ?? 0) + 1);
   modelCache.set(modelId, parsed);
   notifyModelLoaded();
 }
@@ -310,7 +377,12 @@ export function getCachedCustomModel(modelId: string): ParsedCustomModel | null 
 }
 
 export function evictCachedCustomModel(modelId: string): void {
-  modelCache.delete(modelId);
+  modelCacheEpoch.set(modelId, (modelCacheEpoch.get(modelId) ?? 0) + 1);
+  const existing = modelCache.get(modelId);
+  if (existing) {
+    disposeObject3DDeep(existing.prototype);
+    modelCache.delete(modelId);
+  }
 }
 
 /**
@@ -323,6 +395,8 @@ export async function ensureCustomModelLoaded(asset: CustomModelAsset): Promise<
 
   const inflight = loadingInFlight.get(asset.id);
   if (inflight) return inflight;
+
+  const startEpoch = modelCacheEpoch.get(asset.id) ?? 0;
 
   const task = (async (): Promise<ParsedCustomModel | null> => {
     try {
@@ -355,6 +429,11 @@ export async function ensureCustomModelLoaded(asset: CustomModelAsset): Promise<
             }
           : undefined
       );
+      // If model was evicted or replaced while loading, dispose stale geometry instead of resurrecting it
+      if ((modelCacheEpoch.get(asset.id) ?? 0) !== startEpoch) {
+        disposeObject3DDeep(parsed.prototype);
+        return null;
+      }
       modelCache.set(asset.id, parsed);
       notifyModelLoaded();
       return parsed;
@@ -375,10 +454,11 @@ export async function ensureCustomModelLoaded(asset: CustomModelAsset): Promise<
  */
 export function renderModelThumbnail(parsed: ParsedCustomModel): string | undefined {
   if (typeof document === 'undefined') return undefined;
+  let renderer: THREE.WebGLRenderer | null = null;
   try {
     const width = 180;
     const height = 135;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -401,12 +481,14 @@ export function renderModelThumbnail(parsed: ParsedCustomModel): string | undefi
     camera.lookAt(0, mh * 0.45, 0);
 
     renderer.render(scene, camera);
-    const dataUrl = renderer.domElement.toDataURL('image/png');
-    renderer.dispose();
-    renderer.forceContextLoss();
-    return dataUrl;
+    return renderer.domElement.toDataURL('image/png');
   } catch {
     return undefined;
+  } finally {
+    if (renderer) {
+      renderer.dispose();
+      renderer.forceContextLoss();
+    }
   }
 }
 
@@ -444,6 +526,12 @@ export function buildCustomModel3DGroup(
     clone.traverse((node) => {
       if (!(node as THREE.Mesh).isMesh) return;
       const mesh = node as THREE.Mesh;
+      // Geometry & embedded texture maps are owned by cached.prototype; prevent Viewport3D cleanup from disposing them
+      mesh.userData = {
+        ...mesh.userData,
+        __sharedPrototypeGeometry: true,
+        __sharedPrototypeTextures: true,
+      };
       mesh.castShadow = !isGhost && effectiveOpacity > 0.6;
       mesh.receiveShadow = !isGhost && effectiveOpacity > 0.6;
 

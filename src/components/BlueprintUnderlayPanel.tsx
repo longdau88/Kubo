@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Box,
   Crosshair,
@@ -31,7 +32,22 @@ export const BlueprintUnderlayPanel: React.FC = () => {
     updateFloorUnderlay,
     removeFloorUnderlay,
     showToast,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      viewMode: s.viewMode,
+      setViewMode: s.setViewMode,
+      underlayPanelOpen: s.underlayPanelOpen,
+      setUnderlayPanelOpen: s.setUnderlayPanelOpen,
+      underlayCalibrating: s.underlayCalibrating,
+      setUnderlayCalibrating: s.setUnderlayCalibrating,
+      setFloorUnderlay: s.setFloorUnderlay,
+      updateFloorUnderlay: s.updateFloorUnderlay,
+      removeFloorUnderlay: s.removeFloorUnderlay,
+      showToast: s.showToast,
+    }))
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -237,7 +253,9 @@ export const BlueprintUnderlayPanel: React.FC = () => {
                 max={200}
                 value={underlay.widthMeters}
                 onChange={(e) => {
-                  const nextW = Math.max(1, Number(e.target.value) || 10);
+                  const parsed = parseFloat(e.target.value);
+                  if (!Number.isFinite(parsed) || parsed <= 0) return;
+                  const nextW = Math.max(1, Math.min(200, parsed));
                   const nextH = roundToMm(nextW / Math.max(0.1, underlay.aspectRatio));
                   updateFloorUnderlay({ widthMeters: roundToMm(nextW), heightMeters: nextH });
                 }}
@@ -255,7 +273,8 @@ export const BlueprintUnderlayPanel: React.FC = () => {
                 max={180}
                 value={signedRotDeg}
                 onChange={(e) => {
-                  const deg = Number(e.target.value) || 0;
+                  const deg = parseFloat(e.target.value);
+                  if (!Number.isFinite(deg)) return;
                   updateFloorUnderlay({ rotation: (deg * Math.PI) / 180 });
                 }}
                 className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
@@ -271,9 +290,11 @@ export const BlueprintUnderlayPanel: React.FC = () => {
                 type="number"
                 step={0.2}
                 value={underlay.offsetX}
-                onChange={(e) =>
-                  updateFloorUnderlay({ offsetX: roundToMm(Number(e.target.value) || 0) })
-                }
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (!Number.isFinite(val)) return;
+                  updateFloorUnderlay({ offsetX: roundToMm(val) });
+                }}
                 className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono text-ink-primary"
               />
             </div>
@@ -283,9 +304,11 @@ export const BlueprintUnderlayPanel: React.FC = () => {
                 type="number"
                 step={0.2}
                 value={underlay.offsetY}
-                onChange={(e) =>
-                  updateFloorUnderlay({ offsetY: roundToMm(Number(e.target.value) || 0) })
-                }
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (!Number.isFinite(val)) return;
+                  updateFloorUnderlay({ offsetY: roundToMm(val) });
+                }}
                 className="w-full h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono text-ink-primary"
               />
             </div>

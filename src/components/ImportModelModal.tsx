@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -34,6 +35,7 @@ import { FURNITURE_CATEGORIES } from '../core/furniture/furnitureCatalog';
 import { polygonCentroid, roundToMm, wallAngle, wallLength } from '../core/geometry/geometryEngine';
 import {
   detectModelFormat,
+  disposeObject3DDeep,
   parseCustomModelBuffer,
   registerParsedCustomModel,
   renderModelThumbnail,
@@ -107,7 +109,19 @@ export const ImportModelModal: React.FC = () => {
     applyImportedDxfFloorplan,
     setActiveTool,
     setActiveCustomModel,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      importModelModalOpen: s.importModelModalOpen,
+      setImportModelModalOpen: s.setImportModelModalOpen,
+      addCustomModelToLibrary: s.addCustomModelToLibrary,
+      addCustomModelInstance: s.addCustomModelInstance,
+      applyImportedDxfFloorplan: s.applyImportedDxfFloorplan,
+      setActiveTool: s.setActiveTool,
+      setActiveCustomModel: s.setActiveCustomModel,
+    }))
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewContainerRef = useRef<HTMLDivElement>(null);
@@ -195,7 +209,20 @@ export const ImportModelModal: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
+  const sessionNonceRef = useRef(0);
+  const geminiAbortRef = useRef<AbortController | null>(null);
+  const prevParsedRef = useRef<ParsedCustomModel | null>(null);
+  const committedParsedRef = useRef<ParsedCustomModel | null>(null);
+
   const resetForm = () => {
+    sessionNonceRef.current += 1;
+    geminiAbortRef.current?.abort();
+    geminiAbortRef.current = null;
+    if (prevParsedRef.current && prevParsedRef.current !== committedParsedRef.current) {
+      disposeObject3DDeep(prevParsedRef.current.prototype);
+    }
+    prevParsedRef.current = null;
+    committedParsedRef.current = null;
     setFileName('');
     setFormat(null);
     setBuffer(null);
@@ -308,7 +335,18 @@ export const ImportModelModal: React.FC = () => {
       format === 'image' ? { config: imageConfig } : undefined
     )
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled) {
+          disposeObject3DDeep(res.prototype);
+          return;
+        }
+        if (
+          prevParsedRef.current &&
+          prevParsedRef.current !== res &&
+          prevParsedRef.current !== committedParsedRef.current
+        ) {
+          disposeObject3DDeep(prevParsedRef.current.prototype);
+        }
+        prevParsedRef.current = res;
         setParsed(res);
         if (pendingCalibratedSizeRef.current) {
           const calibrated = pendingCalibratedSizeRef.current;
@@ -378,8 +416,10 @@ export const ImportModelModal: React.FC = () => {
     container.appendChild(renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    scene.environment = envTarget.texture;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -424,8 +464,13 @@ export const ImportModelModal: React.FC = () => {
     return () => {
       cancelAnimationFrame(rafId);
       ro?.disconnect();
+      while (contentGroup.children.length > 0) {
+        const child = contentGroup.children[0];
+        contentGroup.remove(child);
+        disposeObject3DDeep(child);
+      }
       controls.dispose();
-      envTex.dispose();
+      envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -441,7 +486,9 @@ export const ImportModelModal: React.FC = () => {
 
     const { contentGroup, camera, controls } = rig;
     while (contentGroup.children.length > 0) {
-      contentGroup.remove(contentGroup.children[0]);
+      const child = contentGroup.children[0];
+      contentGroup.remove(child);
+      disposeObject3DDeep(child);
     }
 
     const isFloorplanPreview = format === 'dxf' && dxfMode === 'floorplan';
@@ -499,6 +546,15 @@ export const ImportModelModal: React.FC = () => {
       targetY = planCeilingHeight * 0.4;
     } else if (parsed) {
       const modelClone = parsed.prototype.clone(true);
+      modelClone.traverse((node) => {
+        if ((node as THREE.Mesh).isMesh) {
+          node.userData = {
+            ...node.userData,
+            __sharedPrototypeGeometry: true,
+            __sharedPrototypeTextures: true,
+          };
+        }
+      });
       const sx = width / Math.max(0.05, parsed.naturalSize.width);
       const sy = height / Math.max(0.05, parsed.naturalSize.height);
       const sz = depth / Math.max(0.05, parsed.naturalSize.depth);
@@ -582,6 +638,13 @@ export const ImportModelModal: React.FC = () => {
       setUnitMode('auto');
       setBuffer(arrayBuf);
 
+      sessionNonceRef.current += 1;
+      const fileSession = sessionNonceRef.current;
+      geminiAbortRef.current?.abort();
+      geminiAbortRef.current = null;
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+
       if (sourceImageUrl) {
         URL.revokeObjectURL(sourceImageUrl);
         setSourceImageUrl(null);
@@ -614,6 +677,7 @@ export const ImportModelModal: React.FC = () => {
         // Auto-detect all drawing views on the sheet (<25ms) so crop boxes hug real shapes cleanly!
         void detectDrawingViewRegions(blobUrl)
           .then((auto) => {
+            if (fileSession !== sessionNonceRef.current) return;
             setDetectedViews(auto.views);
             setAiCrop(auto.recommendedAiCrop);
             setFrontCrop(auto.recommendedPrimaryCrop);
@@ -714,6 +778,10 @@ export const ImportModelModal: React.FC = () => {
       setError('Vui lòng nhập Gemini API Key (miễn phí từ Google AI Studio) ở khung Cài đặt API Key bên dưới.');
       return;
     }
+    const reqSession = sessionNonceRef.current;
+    geminiAbortRef.current?.abort();
+    const controller = new AbortController();
+    geminiAbortRef.current = controller;
     setError(null);
     setIsAnalyzingGemini(true);
     try {
@@ -722,7 +790,9 @@ export const ImportModelModal: React.FC = () => {
         paddingRatio: 0,
         mimeType: 'image/jpeg',
       });
-      const result = await analyzeDatasheetWithGemini(fullDataUrl, aiKeys.geminiKey);
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
+      const result = await analyzeDatasheetWithGemini(fullDataUrl, aiKeys.geminiKey, controller.signal);
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
       setGeminiResult(result);
       setName(result.name);
       setCategory(result.category);
@@ -740,19 +810,33 @@ export const ImportModelModal: React.FC = () => {
         const tightened = await tightenCropRectToInk(sourceImageUrl, result.perspectiveCrop).catch(
           () => result.perspectiveCrop!
         );
+        if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
         setAiCrop(tightened);
         setUseAiCrop(true);
         setActiveCropTarget('ai');
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        reqSession !== sessionNonceRef.current ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Không thể phân tích ảnh bằng Gemini Vision.');
     } finally {
-      setIsAnalyzingGemini(false);
+      if (geminiAbortRef.current === controller) {
+        geminiAbortRef.current = null;
+      }
+      if (reqSession === sessionNonceRef.current) {
+        setIsAnalyzingGemini(false);
+      }
     }
   };
 
   const handleBuildGeminiCadGlb = async () => {
     if (!geminiResult || geminiResult.cadParts.length === 0) return;
+    const reqSession = sessionNonceRef.current;
     setError(null);
     setIsGeneratingAiGlb(true);
     setAiProgress({
@@ -760,16 +844,18 @@ export const ImportModelModal: React.FC = () => {
       progress: 65,
       message: `Đang lắp ghép ${geminiResult.cadParts.length} chi tiết CAD cơ khí sang file .GLB...`,
     });
+    let group: THREE.Group | null = null;
     try {
       const targetW = Math.max(0.05, width);
       const targetD = Math.max(0.05, depth);
       const targetH = Math.max(0.05, height);
-      const group = buildParametricGroupFromGeminiParts(geminiResult.cadParts, {
+      group = buildParametricGroupFromGeminiParts(geminiResult.cadParts, {
         width: targetW,
         depth: targetD,
         height: targetH,
       });
       const glbBuffer = await exportObjectToGlbBuffer(group);
+      if (reqSession !== sessionNonceRef.current) return;
       pendingCalibratedSizeRef.current = { width: targetW, depth: targetD, height: targetH };
       const slug = (name.trim() || geminiResult.name || 'model-ai')
         .toLowerCase()
@@ -783,10 +869,14 @@ export const ImportModelModal: React.FC = () => {
       setGeminiRefineCount(0);
       setAiProgress(null);
     } catch (err) {
+      if (reqSession !== sessionNonceRef.current) return;
       setError(err instanceof Error ? err.message : 'Không thể xuất mô hình CAD lắp ghép sang .GLB.');
       setAiProgress(null);
     } finally {
-      setIsGeneratingAiGlb(false);
+      if (group) disposeObject3DDeep(group);
+      if (reqSession === sessionNonceRef.current) {
+        setIsGeneratingAiGlb(false);
+      }
     }
   };
 
@@ -797,8 +887,13 @@ export const ImportModelModal: React.FC = () => {
       setError('Vui lòng nhập Gemini API Key để AI tự soi và tinh chỉnh mô hình.');
       return;
     }
+    const reqSession = sessionNonceRef.current;
+    geminiAbortRef.current?.abort();
+    const controller = new AbortController();
+    geminiAbortRef.current = controller;
     setError(null);
     setIsRefiningGemini(true);
+    let group: THREE.Group | null = null;
     try {
       const targetW = Math.max(0.05, width);
       const targetD = Math.max(0.05, depth);
@@ -817,6 +912,7 @@ export const ImportModelModal: React.FC = () => {
         paddingRatio: 0,
         mimeType: 'image/jpeg',
       });
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
 
       const refined = await refineGeminiCadWithVisualFeedback({
         originalImageDataUrl: originalDataUrl,
@@ -824,15 +920,18 @@ export const ImportModelModal: React.FC = () => {
         currentAnalysis: geminiResult,
         geminiApiKey: aiKeys.geminiKey,
         userHint: geminiRefineHint.trim() || undefined,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
 
       setGeminiResult(refined);
-      const group = buildParametricGroupFromGeminiParts(refined.cadParts, {
+      group = buildParametricGroupFromGeminiParts(refined.cadParts, {
         width: targetW,
         depth: targetD,
         height: targetH,
       });
       const glbBuffer = await exportObjectToGlbBuffer(group);
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
       pendingCalibratedSizeRef.current = { width: targetW, depth: targetD, height: targetH };
       const nextCount = geminiRefineCount + 1;
       setGeminiRefineCount(nextCount);
@@ -842,9 +941,22 @@ export const ImportModelModal: React.FC = () => {
       );
       setGeminiRefineHint('');
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        reqSession !== sessionNonceRef.current ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Không thể tinh chỉnh mô hình bằng Gemini.');
     } finally {
-      setIsRefiningGemini(false);
+      if (group) disposeObject3DDeep(group);
+      if (geminiAbortRef.current === controller) {
+        geminiAbortRef.current = null;
+      }
+      if (reqSession === sessionNonceRef.current) {
+        setIsRefiningGemini(false);
+      }
     }
   };
 
@@ -858,6 +970,7 @@ export const ImportModelModal: React.FC = () => {
       return;
     }
 
+    const reqSession = sessionNonceRef.current;
     setError(null);
     setIsGeneratingAiGlb(true);
     aiAbortRef.current?.abort();
@@ -870,14 +983,20 @@ export const ImportModelModal: React.FC = () => {
         useAiCrop ? aiCrop : undefined,
         { maxDim: 1024, paddingRatio: 0.1, mimeType: 'image/png' }
       );
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
 
       const { buffer: glbBuffer, usedProvider } = await generateGlbWithAutoFallback({
         selection: aiKeys.provider,
         keys: aiKeys,
         imageDataUrl: croppedDataUrl,
         signal: controller.signal,
-        onProgress: (p) => setAiProgress(p),
+        onProgress: (p) => {
+          if (!controller.signal.aborted && reqSession === sessionNonceRef.current) {
+            setAiProgress(p);
+          }
+        },
       });
+      if (controller.signal.aborted || reqSession !== sessionNonceRef.current) return;
 
       const usedMeta = AI_3D_PROVIDERS.find((p) => p.id === usedProvider);
       const targetW = Math.max(0.05, width);
@@ -900,11 +1019,22 @@ export const ImportModelModal: React.FC = () => {
       );
       setAiProgress(null);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        reqSession !== sessionNonceRef.current ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setAiProgress(null);
       setError(err instanceof Error ? err.message : 'Lỗi khi sinh mô hình 3D bằng AI.');
     } finally {
-      setIsGeneratingAiGlb(false);
-      aiAbortRef.current = null;
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
+      if (reqSession === sessionNonceRef.current) {
+        setIsGeneratingAiGlb(false);
+      }
     }
   };
 
@@ -1082,6 +1212,7 @@ export const ImportModelModal: React.FC = () => {
       const modelId = `model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       await saveModelBinary(modelId, buffer);
       registerParsedCustomModel(modelId, parsed);
+      committedParsedRef.current = parsed;
       const thumbnailDataUrl = renderModelThumbnail(parsed);
 
       const image3DConfig: ImageTo3DConfig | undefined =
@@ -1831,9 +1962,12 @@ export const ImportModelModal: React.FC = () => {
                         onClick={() => {
                           if (activeCropTarget === 'ai') {
                             setAiCrop({ x: 0.03, y: 0.03, w: 0.94, h: 0.94 });
+                          } else if (activeCropTarget === 'top') {
+                            setTopCrop({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });
+                          } else if (activeCropTarget === 'side') {
+                            setSideCrop({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });
                           } else {
                             setFrontCrop({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });
-                            setSideCrop({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });
                           }
                         }}
                         className="text-[10px] font-semibold text-ink-muted hover:text-ink-primary underline cursor-pointer"

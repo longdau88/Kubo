@@ -135,12 +135,12 @@ export function loadAiKeys(): SavedAiKeys {
         ? parsed.provider
         : 'auto';
     const hfShared =
-      parsed.providerKeys?.hf_hunyuan_shape ??
-      parsed.providerKeys?.hf_hunyuan2_shape ??
-      parsed.providerKeys?.hf_hunyuan_textured ??
+      parsed.providerKeys?.hf_hunyuan_shape ||
+      parsed.providerKeys?.hf_hunyuan2_shape ||
+      parsed.providerKeys?.hf_hunyuan_textured ||
       '';
     const falShared =
-      parsed.providerKeys?.fal_hunyuan ?? parsed.providerKeys?.fal_trellis ?? '';
+      parsed.providerKeys?.fal_hunyuan || parsed.providerKeys?.fal_trellis || '';
     return {
       geminiKey: typeof parsed.geminiKey === 'string' ? parsed.geminiKey : '',
       provider,
@@ -247,13 +247,21 @@ export async function extractImageRegionDataUrl(
   return canvas.toDataURL(mimeType, mimeType === 'image/jpeg' ? 0.92 : undefined);
 }
 
+function isFetchNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError') return false;
+  if (err instanceof TypeError) return true;
+  return /Failed to fetch|NetworkError|Load failed|fetch failed/i.test(err.message);
+}
+
 /**
  * Analyze a datasheet/drawing image using Gemini Vision via `/api/ai-3d`
  * (with automatic direct browser fallback if running on a static server).
  */
 export async function analyzeDatasheetWithGemini(
   imageDataUrl: string,
-  geminiApiKey: string
+  geminiApiKey: string,
+  signal?: AbortSignal
 ): Promise<GeminiDatasheetAnalysis> {
   const key = geminiApiKey.trim();
   if (!key) {
@@ -264,6 +272,7 @@ export async function analyzeDatasheetWithGemini(
     const res = await fetch('/api/ai-3d', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         action: 'gemini_analyze',
         apiKey: key,
@@ -284,13 +293,16 @@ export async function analyzeDatasheetWithGemini(
       return json.result;
     }
   } catch (err) {
-    // If proxy endpoint returned an actual API error, propagate it;
+    // If proxy endpoint returned an actual API error or request was aborted, propagate it;
     // only fall back to direct browser call when `/api/ai-3d` itself is unreachable/static.
-    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+    if (!isFetchNetworkError(err)) {
       throw err;
     }
   }
 
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   return callGeminiDatasheetApi(key, imageDataUrl);
 }
 
@@ -552,79 +564,94 @@ export function buildParametricGroupFromGeminiParts(
  * so Gemini Vision can visually critique & refine its own CAD assembly against the original drawing.
  */
 export function renderCritiqueSnapshotDataUrl(object: THREE.Object3D): string {
+  if (typeof document === 'undefined') {
+    throw new Error('Không thể dựng ảnh xem trước 3D ngoài môi trường trình duyệt.');
+  }
   const panelW = 360;
   const panelH = 320;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-  renderer.setSize(panelW, panelH);
-  renderer.setPixelRatio(1);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.1;
+  let pmrem: THREE.PMREMGenerator | null = null;
+  let roomEnv: RoomEnvironment | null = null;
+  let envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  try {
+    renderer.setSize(panelW, panelH);
+    renderer.setPixelRatio(1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
 
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xf1f5f9);
-  scene.environment = envTex;
+    pmrem = new THREE.PMREMGenerator(renderer);
+    roomEnv = new RoomEnvironment();
+    envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    const envTex = envRenderTarget.texture;
 
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x64748b, 1.25);
-  scene.add(hemi);
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
-  keyLight.position.set(5, 8, 6);
-  scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
-  rimLight.position.set(-6, 4, -5);
-  scene.add(rimLight);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xf1f5f9);
+    scene.environment = envTex;
 
-  const clone = object.clone(true);
-  scene.add(clone);
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x64748b, 1.25);
+    scene.add(hemi);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    keyLight.position.set(5, 8, 6);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
+    rimLight.position.set(-6, 4, -5);
+    scene.add(rimLight);
 
-  const box = new THREE.Box3().setFromObject(clone);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-  const span = Math.max(0.1, Math.hypot(size.x, size.y, size.z));
+    const clone = object.clone(true);
+    scene.add(clone);
 
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = panelW * 2;
-  outCanvas.height = panelH;
-  const ctx = outCanvas.getContext('2d')!;
-  ctx.fillStyle = '#F1F5F9';
-  ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    const box = new THREE.Box3().setFromObject(clone);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const span = Math.max(0.1, Math.hypot(size.x, size.y, size.z));
 
-  const camera = new THREE.PerspectiveCamera(38, panelW / panelH, 0.01, 100);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = panelW * 2;
+    outCanvas.height = panelH;
+    const ctx = outCanvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ Canvas 2D.');
+    }
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
 
-  // Panel 1: 3/4 Front-Isometric view
-  camera.position.set(center.x + span * 1.15, center.y + span * 0.55, center.z + span * 1.15);
-  camera.lookAt(center);
-  renderer.render(scene, camera);
-  ctx.drawImage(renderer.domElement, 0, 0);
+    const camera = new THREE.PerspectiveCamera(38, panelW / panelH, 0.01, 100);
 
-  // Panel 2: Exact Side Profile view (+X looking toward origin)
-  camera.position.set(center.x + span * 1.55, center.y + span * 0.06, center.z);
-  camera.lookAt(center);
-  renderer.render(scene, camera);
-  ctx.drawImage(renderer.domElement, panelW, 0);
+    // Panel 1: 3/4 Front-Isometric view
+    camera.position.set(center.x + span * 1.15, center.y + span * 0.55, center.z + span * 1.15);
+    camera.lookAt(center);
+    renderer.render(scene, camera);
+    ctx.drawImage(renderer.domElement, 0, 0);
 
-  // Clean divider & angle labels
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(panelW, 0);
-  ctx.lineTo(panelW, panelH);
-  ctx.stroke();
-  ctx.fillStyle = '#0F172A';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('3/4 Front-Iso View', 12, 22);
-  ctx.fillText('Side Profile View', panelW + 12, 22);
+    // Panel 2: Exact Side Profile view (+X looking toward origin)
+    camera.position.set(center.x + span * 1.55, center.y + span * 0.06, center.z);
+    camera.lookAt(center);
+    renderer.render(scene, camera);
+    ctx.drawImage(renderer.domElement, panelW, 0);
 
-  envTex.dispose();
-  pmrem.dispose();
-  renderer.dispose();
-  renderer.forceContextLoss();
+    // Clean divider & angle labels
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(panelW, 0);
+    ctx.lineTo(panelW, panelH);
+    ctx.stroke();
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText('3/4 Front-Iso View', 12, 22);
+    ctx.fillText('Side Profile View', panelW + 12, 22);
 
-  return outCanvas.toDataURL('image/jpeg', 0.9);
+    return outCanvas.toDataURL('image/jpeg', 0.9);
+  } finally {
+    roomEnv?.dispose();
+    envRenderTarget?.dispose();
+    pmrem?.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
 }
 
 /**
@@ -637,6 +664,7 @@ export async function refineGeminiCadWithVisualFeedback(params: {
   currentAnalysis: GeminiDatasheetAnalysis;
   geminiApiKey: string;
   userHint?: string;
+  signal?: AbortSignal;
 }): Promise<GeminiDatasheetAnalysis> {
   const key = params.geminiApiKey.trim();
   if (!key) {
@@ -647,6 +675,7 @@ export async function refineGeminiCadWithVisualFeedback(params: {
     const res = await fetch('/api/ai-3d', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: params.signal,
       body: JSON.stringify({
         action: 'gemini_refine',
         apiKey: key,
@@ -670,11 +699,14 @@ export async function refineGeminiCadWithVisualFeedback(params: {
       return json.result;
     }
   } catch (err) {
-    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+    if (!isFetchNetworkError(err)) {
       throw err;
     }
   }
 
+  if (params.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   return callGeminiRefineCadApi(
     key,
     params.originalImageDataUrl,
@@ -862,7 +894,9 @@ export async function generateGlbWithAiProvider(params: {
         break;
       }
 
-      const pct = Math.max(12, Math.min(92, Number(pollJson.progress ?? 20 + i * 2)));
+      const rawPct = Number(pollJson.progress);
+      const safePct = Number.isFinite(rawPct) ? rawPct : 20 + i * 2;
+      const pct = Math.max(12, Math.min(92, Math.round(safePct)));
       onProgress?.({
         phase: pollJson.status === 'pending' ? 'queued' : 'generating',
         progress: pct,
@@ -900,8 +934,8 @@ export async function generateGlbWithAiProvider(params: {
   }
 
   const glbBuffer = await dlRes.arrayBuffer();
-  if (glbBuffer.byteLength < 64) {
-    throw new Error('File .GLB tải về bị rỗng hoặc lỗi định dạng.');
+  if (!isValidGlbBinary(glbBuffer)) {
+    throw new Error('File tải về không đúng định dạng nhị phân .GLB (thiếu header glTF).');
   }
 
   onProgress?.({
@@ -911,6 +945,16 @@ export async function generateGlbWithAiProvider(params: {
   });
 
   return glbBuffer;
+}
+
+/**
+ * Validates that an ArrayBuffer begins with the standard binary glTF 2.0 header ("glTF").
+ */
+export function isValidGlbBinary(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 12) return false;
+  const header = new Uint8Array(buffer, 0, 4);
+  // ASCII 'g' (0x67), 'l' (0x6C), 'T' (0x54), 'F' (0x46)
+  return header[0] === 0x67 && header[1] === 0x6c && header[2] === 0x54 && header[3] === 0x46;
 }
 
 const EXHAUSTED_COOLDOWN_MS = 10 * 60 * 1000; // skip exhausted provider for 10 min in Auto mode

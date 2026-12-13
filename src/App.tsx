@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { CheckCircle2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { TopBar } from './components/TopBar';
 import { DesignBar } from './components/DesignBar';
 import { ToolPalette } from './components/ToolPalette';
@@ -7,15 +8,49 @@ import { FurnitureLibraryPanel } from './components/FurnitureLibraryPanel';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
-import { CameraScanModal } from './components/CameraScanModal';
-import { ProjectManagerModal } from './components/ProjectManagerModal';
-import { ImportModelModal } from './components/ImportModelModal';
-import { BlueprintUnderlayPanel } from './components/BlueprintUnderlayPanel';
 import { useKuboStore } from './store/useKuboStore';
 
+const CameraScanModal = lazy(() =>
+  import('./components/CameraScanModal').then((m) => ({ default: m.CameraScanModal }))
+);
+const ProjectManagerModal = lazy(() =>
+  import('./components/ProjectManagerModal').then((m) => ({ default: m.ProjectManagerModal }))
+);
+const ImportModelModal = lazy(() =>
+  import('./components/ImportModelModal').then((m) => ({ default: m.ImportModelModal }))
+);
+const BlueprintUnderlayPanel = lazy(() =>
+  import('./components/BlueprintUnderlayPanel').then((m) => ({ default: m.BlueprintUnderlayPanel }))
+);
+
 export const App: React.FC = () => {
-  const { viewMode, sunlightMode, toastMessage, undo, redo, saveCurrentProject, setActiveTool } =
-    useKuboStore();
+  const {
+    viewMode,
+    sunlightMode,
+    toastMessage,
+    scanModalOpen,
+    projectModalMode,
+    importModelModalOpen,
+    underlayPanelOpen,
+    undo,
+    redo,
+    saveCurrentProject,
+    setActiveTool,
+  } = useKuboStore(
+    useShallow((s) => ({
+      viewMode: s.viewMode,
+      sunlightMode: s.sunlightMode,
+      toastMessage: s.toastMessage,
+      scanModalOpen: s.scanModalOpen,
+      projectModalMode: s.projectModalMode,
+      importModelModalOpen: s.importModelModalOpen,
+      underlayPanelOpen: s.underlayPanelOpen,
+      undo: s.undo,
+      redo: s.redo,
+      saveCurrentProject: s.saveCurrentProject,
+      setActiveTool: s.setActiveTool,
+    }))
+  );
 
   useEffect(() => {
     document.documentElement.classList.toggle('sunlight-mode', sunlightMode);
@@ -24,11 +59,36 @@ export const App: React.FC = () => {
   // Global CAD keyboard shortcuts: Ctrl+S, Ctrl+Z, Ctrl+Y, and single-key tools (V/H/W/R/D/N/M/P)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveCurrentProject();
         return;
       }
+
+      // Let text inputs keep native Undo/Redo and block canvas shortcuts while typing
+      if (isEditable) {
+        return;
+      }
+
+      // Block canvas shortcuts whenever a modal or dialog/lightbox is open
+      const modalState = useKuboStore.getState();
+      const hasOpenModal =
+        modalState.scanModalOpen ||
+        Boolean(modalState.projectModalMode) ||
+        modalState.importModelModalOpen ||
+        Boolean(document.querySelector('[role="dialog"]'));
+      if (hasOpenModal) {
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (e.shiftKey) {
           e.preventDefault();
@@ -45,9 +105,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Ignore single-key shortcuts while typing in inputs/textareas/selects
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
 
@@ -129,35 +187,33 @@ export const App: React.FC = () => {
         <ToolPalette />
         <FurnitureLibraryPanel />
 
-        {/* Central Adaptive Workspace (2D, Split 2D/3D, or Full 3D) */}
+        {/* Central Adaptive Workspace (keep 2D & 3D mounted across view switches to preserve camera & WebGL context) */}
         <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-          {viewMode === 'split' ? (
-            <div className="w-full h-full grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-surface-border">
-              <div className="min-w-0 min-h-0 h-full">
-                <Canvas2D />
-              </div>
-              <div className="min-w-0 min-h-0 h-full">
-                <Viewport3D />
-              </div>
-            </div>
-          ) : viewMode === '2d' ? (
-            <div className="w-full h-full">
+          <div
+            className={`w-full h-full grid ${
+              viewMode === 'split'
+                ? 'grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-surface-border'
+                : 'grid-cols-1'
+            }`}
+          >
+            <div className={`min-w-0 min-h-0 h-full ${viewMode === '3d' ? 'hidden' : ''}`}>
               <Canvas2D />
             </div>
-          ) : (
-            <div className="w-full h-full">
+            <div className={`min-w-0 min-h-0 h-full ${viewMode === '2d' ? 'hidden' : ''}`}>
               <Viewport3D />
             </div>
-          )}
+          </div>
         </main>
 
         <InspectorBOQPanel />
       </div>
 
-      <CameraScanModal />
-      <ProjectManagerModal />
-      <ImportModelModal />
-      <BlueprintUnderlayPanel />
+      <Suspense fallback={null}>
+        {scanModalOpen && <CameraScanModal />}
+        {projectModalMode && <ProjectManagerModal />}
+        {importModelModalOpen && <ImportModelModal />}
+        {underlayPanelOpen && <BlueprintUnderlayPanel />}
+      </Suspense>
 
       {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
       {toastMessage && (

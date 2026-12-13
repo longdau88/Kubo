@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Box,
   CheckCircle2,
@@ -21,8 +22,7 @@ import { KuboLogo } from './KuboLogo';
 import { getActiveFloor, useKuboStore, type ViewMode } from '../store/useKuboStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
 import { exportFloorToDXF } from '../core/export/dxfExporter';
-import { arrayBufferToDataUrl, loadModelBinary } from '../core/models/customModelStorage';
-import { loadMediaDataUrl } from '../core/models/mediaStorage';
+import { hydrateProjectForExport } from '../core/export/projectExporter';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -31,7 +31,7 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const TopBar: React.FC = () => {
@@ -58,7 +58,34 @@ export const TopBar: React.FC = () => {
     setImportModelModalOpen,
     setMobileSheetOpen,
     setRightTab,
-  } = useKuboStore();
+    showToast,
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      phaseFilter: s.phaseFilter,
+      boqScope: s.boqScope,
+      savedProjects: s.savedProjects,
+      isDirty: s.isDirty,
+      lastSavedAt: s.lastSavedAt,
+      viewMode: s.viewMode,
+      setViewMode: s.setViewMode,
+      sunlightMode: s.sunlightMode,
+      toggleSunlightMode: s.toggleSunlightMode,
+      setDisplayUnit: s.setDisplayUnit,
+      updateProjectMeta: s.updateProjectMeta,
+      undo: s.undo,
+      redo: s.redo,
+      past: s.past,
+      future: s.future,
+      saveCurrentProject: s.saveCurrentProject,
+      setProjectModalMode: s.setProjectModalMode,
+      setImportModelModalOpen: s.setImportModelModalOpen,
+      setMobileSheetOpen: s.setMobileSheetOpen,
+      setRightTab: s.setRightTab,
+      showToast: s.showToast,
+    }))
+  );
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
@@ -86,31 +113,14 @@ export const TopBar: React.FC = () => {
   };
 
   const handleExportJSON = async () => {
-    // Embed portable binary dataUrls for custom models <= 3MB so shared .kubo.json files carry 3D assets
-    const customModels = project.customModels
-      ? await Promise.all(
-          project.customModels.map(async (asset) => {
-            if (asset.dataUrl || asset.fileSizeBytes > 3 * 1024 * 1024) return asset;
-            const buf = await loadModelBinary(asset.id);
-            if (!buf) return asset;
-            return { ...asset, dataUrl: arrayBufferToDataUrl(buf) };
-          })
-        )
-      : undefined;
-    const floorsWithMedia = await Promise.all(
-      project.floors.map(async (fl) => {
-        if (!fl.underlay || fl.underlay.dataUrl) return fl;
-        const dataUrl = await loadMediaDataUrl(fl.underlay.id);
-        return dataUrl ? { ...fl, underlay: { ...fl.underlay, dataUrl } } : fl;
-      })
-    );
-    const exportPayload = {
-      ...project,
-      floors: floorsWithMedia,
-      ...(customModels ? { customModels } : {}),
-    };
-    triggerDownload(JSON.stringify(exportPayload, null, 2), `${slug}.kubo.json`, 'application/json');
-    setFileMenuOpen(false);
+    try {
+      const exportPayload = await hydrateProjectForExport(project);
+      triggerDownload(JSON.stringify(exportPayload, null, 2), `${slug}.kubo.json`, 'application/json');
+    } catch {
+      showToast('Không thể xuất file dự án .kubo.json. Vui lòng thử lại.');
+    } finally {
+      setFileMenuOpen(false);
+    }
   };
 
   const viewOptions: Array<{ mode: ViewMode; label: string; icon: React.ReactNode; hideMobile?: boolean }> = [

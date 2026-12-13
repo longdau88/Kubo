@@ -1,5 +1,6 @@
 package app.kubo.studio.plugins
 
+import android.app.Activity
 import android.content.Intent
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSArray
@@ -56,7 +57,7 @@ class KuboScannerPlugin : Plugin() {
     private fun handleArScanResult(call: PluginCall?, result: ActivityResult) {
         if (call == null) return
         val data = result.data
-        if (data == null) {
+        if (result.resultCode != Activity.RESULT_OK || data == null) {
             call.reject("Người dùng đã hủy phiên quét ARCore.")
             return
         }

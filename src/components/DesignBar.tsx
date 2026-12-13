@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Building2,
   Copy,
@@ -69,7 +70,26 @@ export const DesignBar: React.FC = () => {
     setDefaultDrawPhase,
     underlayPanelOpen,
     setUnderlayPanelOpen,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      setActiveFloorIndex: s.setActiveFloorIndex,
+      addFloor: s.addFloor,
+      updateFloorMeta: s.updateFloorMeta,
+      deleteFloor: s.deleteFloor,
+      showAllFloors3D: s.showAllFloors3D,
+      toggleShowAllFloors3D: s.toggleShowAllFloors3D,
+      showBelowFloorGhost2D: s.showBelowFloorGhost2D,
+      toggleShowBelowFloorGhost2D: s.toggleShowBelowFloorGhost2D,
+      phaseFilter: s.phaseFilter,
+      setPhaseFilter: s.setPhaseFilter,
+      defaultDrawPhase: s.defaultDrawPhase,
+      setDefaultDrawPhase: s.setDefaultDrawPhase,
+      underlayPanelOpen: s.underlayPanelOpen,
+      setUnderlayPanelOpen: s.setUnderlayPanelOpen,
+    }))
+  );
 
   const [floorMenuOpen, setFloorMenuOpen] = useState(false);
 

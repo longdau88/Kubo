@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Bluetooth,
   Compass,
@@ -104,7 +105,58 @@ export const Canvas2D: React.FC = () => {
     setScanModalOpen,
     setProjectModalMode,
     setLaserPanelOpen,
-  } = useKuboStore();
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
+      showBelowFloorGhost2D: s.showBelowFloorGhost2D,
+      phaseFilter: s.phaseFilter,
+      activeTool: s.activeTool,
+      setActiveTool: s.setActiveTool,
+      activeFurniturePresetId: s.activeFurniturePresetId,
+      activeCustomModelId: s.activeCustomModelId,
+      furniturePlaceRotation: s.furniturePlaceRotation,
+      rotateFurniturePlacement: s.rotateFurniturePlacement,
+      selection: s.selection,
+      setSelection: s.setSelection,
+      orthoSnap: s.orthoSnap,
+      toggleOrthoSnap: s.toggleOrthoSnap,
+      gridSnap: s.gridSnap,
+      toggleGridSnap: s.toggleGridSnap,
+      defaultWallThickness: s.defaultWallThickness,
+      setDefaultWallThickness: s.setDefaultWallThickness,
+      sunlightMode: s.sunlightMode,
+      addWall: s.addWall,
+      addRectangularRoom: s.addRectangularRoom,
+      updateWall: s.updateWall,
+      pushHistorySnapshot: s.pushHistorySnapshot,
+      addOpening: s.addOpening,
+      addPin: s.addPin,
+      addFurniture: s.addFurniture,
+      addCustomModelInstance: s.addCustomModelInstance,
+      updateFurniture: s.updateFurniture,
+      rotateFurniture: s.rotateFurniture,
+      activeStructureType: s.activeStructureType,
+      activeStructureShape: s.activeStructureShape,
+      structurePlaceRotation: s.structurePlaceRotation,
+      setActiveStructureType: s.setActiveStructureType,
+      setActiveStructureShape: s.setActiveStructureShape,
+      rotateStructurePlacement: s.rotateStructurePlacement,
+      addStructure: s.addStructure,
+      updateStructure: s.updateStructure,
+      rotateStructure: s.rotateStructure,
+      underlayCalibrating: s.underlayCalibrating,
+      setUnderlayCalibrating: s.setUnderlayCalibrating,
+      updateFloorUnderlay: s.updateFloorUnderlay,
+      calibrateFloorUnderlayScale: s.calibrateFloorUnderlayScale,
+      showToast: s.showToast,
+      cameraFitNonce: s.cameraFitNonce,
+      setMobileSheetOpen: s.setMobileSheetOpen,
+      setScanModalOpen: s.setScanModalOpen,
+      setProjectModalMode: s.setProjectModalMode,
+      setLaserPanelOpen: s.setLaserPanelOpen,
+    }))
+  );
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const belowFloor =
@@ -173,6 +225,33 @@ export const Canvas2D: React.FC = () => {
     offsetX: number;
     offsetY: number;
   } | null>(null);
+  const dragHistoryPushedRef = useRef(false);
+
+  // Release any active drag cleanly even if pointerup happens outside the SVG canvas
+  useEffect(() => {
+    const isDraggingAny =
+      isPanning ||
+      Boolean(draggingHandle) ||
+      Boolean(draggingFurniture) ||
+      Boolean(draggingStructure) ||
+      Boolean(draggingUnderlay);
+    if (!isDraggingAny) return;
+    const onGlobalRelease = () => {
+      setIsPanning(false);
+      panOriginRef.current = null;
+      setDraggingHandle(null);
+      setDraggingFurniture(null);
+      setDraggingStructure(null);
+      setDraggingUnderlay(null);
+      dragHistoryPushedRef.current = false;
+    };
+    window.addEventListener('pointerup', onGlobalRelease);
+    window.addEventListener('pointercancel', onGlobalRelease);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalRelease);
+      window.removeEventListener('pointercancel', onGlobalRelease);
+    };
+  }, [isPanning, draggingHandle, draggingFurniture, draggingStructure, draggingUnderlay]);
 
   // 2-Point Blueprint Underlay Scale Calibration
   const [calPts, setCalPts] = useState<{ start: Point2D; end: Point2D | null } | null>(null);
@@ -212,8 +291,10 @@ export const Canvas2D: React.FC = () => {
   // Hover preview for Door/Window placement
   const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
 
-  // Track SVG container size cleanly and auto-fit on initial measure
+  // Track SVG container size cleanly without recreating ResizeObserver on every wall drag
   const hasAutoFitRef = useRef(false);
+  const wallsRef = useRef(floor.walls);
+  wallsRef.current = floor.walls;
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
@@ -221,14 +302,17 @@ export const Canvas2D: React.FC = () => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          setViewSize({ width, height });
-          if (!hasAutoFitRef.current && floor.walls.length > 0) {
+          setViewSize((prev) =>
+            prev.width === width && prev.height === height ? prev : { width, height }
+          );
+          const currentWalls = wallsRef.current;
+          if (!hasAutoFitRef.current && currentWalls.length > 0) {
             hasAutoFitRef.current = true;
             let minX = Infinity;
             let maxX = -Infinity;
             let minY = Infinity;
             let maxY = -Infinity;
-            for (const w of floor.walls) {
+            for (const w of currentWalls) {
               minX = Math.min(minX, w.start.x, w.end.x);
               maxX = Math.max(maxX, w.start.x, w.end.x);
               minY = Math.min(minY, w.start.y, w.end.y);
@@ -245,7 +329,20 @@ export const Canvas2D: React.FC = () => {
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [floor.walls]);
+  }, []);
+
+  // Native non-passive wheel zoom listener (avoids browser passive-listener console errors)
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      setScale((prev) => Math.max(20, Math.min(180, prev * factor)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   // Auto-fit 2D view cleanly whenever a newly scanned or loaded floor replaces the project
   useEffect(() => {
@@ -334,12 +431,6 @@ export const Canvas2D: React.FC = () => {
 
   const computeSnappedWorld = (raw: Point2D, anchor?: Point2D | null) =>
     computeSnappedPoint(raw, visibleWalls, { anchor, orthoSnap, gridSnap });
-
-  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setScale((prev) => Math.max(20, Math.min(180, prev * factor)));
-  };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     // Dedicated Pan tool OR middle mouse OR Shift+click => pan canvas anywhere
@@ -474,30 +565,16 @@ export const Canvas2D: React.FC = () => {
 
     const raw = screenToWorld(e.clientX, e.clientY);
 
-    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
-    if (underlayCalibrating && e.button === 0) {
-      if (!calPts || calPts.end) {
-        setCalPts({ start: raw, end: null });
-      } else {
-        const measured = distance2D(calPts.start, raw);
-        if (measured < 0.05) {
-          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
-          return;
-        }
-        setCalPts({ start: calPts.start, end: raw });
-        setCalRealLengthInput(measured.toFixed(2));
-      }
-      return;
-    }
-
     if (draggingUnderlay && floor.underlay) {
-      updateFloorUnderlay(
-        {
-          offsetX: roundToMm(raw.x - draggingUnderlay.offsetX),
-          offsetY: roundToMm(raw.y - draggingUnderlay.offsetY),
-        },
-        { skipHistory: true }
-      );
+      const nextX = roundToMm(raw.x - draggingUnderlay.offsetX);
+      const nextY = roundToMm(raw.y - draggingUnderlay.offsetY);
+      if (floor.underlay.offsetX !== nextX || floor.underlay.offsetY !== nextY) {
+        if (!dragHistoryPushedRef.current) {
+          pushHistorySnapshot();
+          dragHistoryPushedRef.current = true;
+        }
+        updateFloorUnderlay({ offsetX: nextX, offsetY: nextY }, { skipHistory: true });
+      }
       return;
     }
 
@@ -507,7 +584,14 @@ export const Canvas2D: React.FC = () => {
       const snappedPos = gridSnap
         ? { x: roundToMm(Math.round(nextX / 0.1) * 0.1), y: roundToMm(Math.round(nextY / 0.1) * 0.1) }
         : { x: roundToMm(nextX), y: roundToMm(nextY) };
-      updateStructure(draggingStructure.id, { position: snappedPos }, { skipHistory: true });
+      const st = (floor.structures ?? []).find((s) => s.id === draggingStructure.id);
+      if (st && (st.position.x !== snappedPos.x || st.position.y !== snappedPos.y)) {
+        if (!dragHistoryPushedRef.current) {
+          pushHistorySnapshot();
+          dragHistoryPushedRef.current = true;
+        }
+        updateStructure(draggingStructure.id, { position: snappedPos }, { skipHistory: true });
+      }
       return;
     }
 
@@ -517,7 +601,14 @@ export const Canvas2D: React.FC = () => {
       const snappedPos = gridSnap
         ? { x: roundToMm(Math.round(nextX / 0.1) * 0.1), y: roundToMm(Math.round(nextY / 0.1) * 0.1) }
         : { x: roundToMm(nextX), y: roundToMm(nextY) };
-      updateFurniture(draggingFurniture.id, { position: snappedPos }, { skipHistory: true });
+      const furn = (floor.furniture ?? []).find((f) => f.id === draggingFurniture.id);
+      if (furn && (furn.position.x !== snappedPos.x || furn.position.y !== snappedPos.y)) {
+        if (!dragHistoryPushedRef.current) {
+          pushHistorySnapshot();
+          dragHistoryPushedRef.current = true;
+        }
+        updateFurniture(draggingFurniture.id, { position: snappedPos }, { skipHistory: true });
+      }
       return;
     }
 
@@ -531,11 +622,23 @@ export const Canvas2D: React.FC = () => {
         : null;
       const orthoRaw = anchor ? applyOrthoSnap(anchor, raw, orthoSnap) : raw;
       const nextPt = gridSnap ? snapPoint(orthoRaw, otherWalls, 0.1, 0.25).point : orthoRaw;
-      updateWall(
-        draggingHandle.wallId,
-        { [draggingHandle.endpoint]: nextPt },
-        { skipHistory: true }
-      );
+      const currentPt = wall?.[draggingHandle.endpoint];
+      if (!currentPt || currentPt.x !== nextPt.x || currentPt.y !== nextPt.y) {
+        if (!dragHistoryPushedRef.current) {
+          pushHistorySnapshot();
+          dragHistoryPushedRef.current = true;
+        }
+        updateWall(
+          draggingHandle.wallId,
+          { [draggingHandle.endpoint]: nextPt },
+          { skipHistory: true }
+        );
+      }
+      return;
+    }
+
+    if (underlayCalibrating) {
+      setCursorWorld(raw);
       return;
     }
 
@@ -571,6 +674,7 @@ export const Canvas2D: React.FC = () => {
     setDraggingFurniture(null);
     setDraggingStructure(null);
     setDraggingUnderlay(null);
+    dragHistoryPushedRef.current = false;
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -581,22 +685,6 @@ export const Canvas2D: React.FC = () => {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
       const raw = screenToWorld(e.clientX, e.clientY);
-
-    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
-    if (underlayCalibrating && e.button === 0) {
-      if (!calPts || calPts.end) {
-        setCalPts({ start: raw, end: null });
-      } else {
-        const measured = distance2D(calPts.start, raw);
-        if (measured < 0.05) {
-          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
-          return;
-        }
-        setCalPts({ start: calPts.start, end: raw });
-        setCalRealLengthInput(measured.toFixed(2));
-      }
-      return;
-    }
       const { point } = computeSnappedWorld(raw, null);
       setCursorWorld(point);
       if (hasCustom || (activeFurniturePresetId === 'custom_model' && activeCustomModelId)) {
@@ -632,22 +720,6 @@ export const Canvas2D: React.FC = () => {
     setDragOverCustomModelId(null);
 
     const raw = screenToWorld(e.clientX, e.clientY);
-
-    // 2-Point Blueprint Underlay Scale Calibration mode takes priority on left-click
-    if (underlayCalibrating && e.button === 0) {
-      if (!calPts || calPts.end) {
-        setCalPts({ start: raw, end: null });
-      } else {
-        const measured = distance2D(calPts.start, raw);
-        if (measured < 0.05) {
-          showToast('2 điểm quá gần nhau, hãy chọn 2 đầu của một đoạn tường rõ ràng');
-          return;
-        }
-        setCalPts({ start: calPts.start, end: raw });
-        setCalRealLengthInput(measured.toFixed(2));
-      }
-      return;
-    }
     const { point } = computeSnappedWorld(raw, null);
 
     if (customId) {
@@ -809,7 +881,7 @@ export const Canvas2D: React.FC = () => {
           if (isGhost || activeTool !== 'select' || e.button !== 0) return;
           e.stopPropagation();
           setSelection({ type: 'structure', id: st.id });
-          pushHistorySnapshot();
+          dragHistoryPushedRef.current = false;
           const world = screenToWorld(e.clientX, e.clientY);
           setDraggingStructure({
             id: st.id,
@@ -938,7 +1010,7 @@ export const Canvas2D: React.FC = () => {
           if (isGhost || activeTool !== 'select' || e.button !== 0) return;
           e.stopPropagation();
           setSelection({ type: 'furniture', id: item.id });
-          pushHistorySnapshot();
+          dragHistoryPushedRef.current = false;
           const world = screenToWorld(e.clientX, e.clientY);
           setDraggingFurniture({
             id: item.id,
@@ -1251,7 +1323,6 @@ export const Canvas2D: React.FC = () => {
                       : 'cursor-crosshair'
                     : 'cursor-default'
         }`}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1284,7 +1355,7 @@ export const Canvas2D: React.FC = () => {
               onPointerDown={(e) => {
                 if (!canDragUnderlay || e.button !== 0) return;
                 e.stopPropagation();
-                pushHistorySnapshot();
+                dragHistoryPushedRef.current = false;
                 const world = screenToWorld(e.clientX, e.clientY);
                 setDraggingUnderlay({
                   offsetX: world.x - ul.offsetX,
@@ -1520,7 +1591,7 @@ export const Canvas2D: React.FC = () => {
                       className="cursor-move"
                       onPointerDown={(e) => {
                         e.stopPropagation();
-                        pushHistorySnapshot();
+                        dragHistoryPushedRef.current = false;
                         setDraggingHandle({ wallId: wall.id, endpoint: 'start' });
                       }}
                     />
@@ -1534,7 +1605,7 @@ export const Canvas2D: React.FC = () => {
                       className="cursor-move"
                       onPointerDown={(e) => {
                         e.stopPropagation();
-                        pushHistorySnapshot();
+                        dragHistoryPushedRef.current = false;
                         setDraggingHandle({ wallId: wall.id, endpoint: 'end' });
                       }}
                     />

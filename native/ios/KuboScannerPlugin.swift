@@ -68,11 +68,15 @@ public class KuboScannerPlugin: CAPPlugin, CAPBridgedPlugin {
         var rawWalls: [[String: Any]] = []
         var rawOpenings: [[String: Any]] = []
 
+        var minFloorY = Double.greatestFiniteMagnitude
         for wall in room.walls {
             let t = wall.transform
             let center = simd_float3(t.columns.3.x, t.columns.3.y, t.columns.3.z)
-            let axisX = simd_float3(t.columns.0.x, t.columns.0.y, t.columns.0.z)
+            let rawAxis = simd_float2(t.columns.0.x, t.columns.0.z)
+            let axisLen = simd_length(rawAxis)
+            let axisX = axisLen > 1e-5 ? simd_float3(rawAxis.x / axisLen, 0, rawAxis.y / axisLen) : simd_float3(1, 0, 0)
             let halfLen = wall.dimensions.x / 2.0
+            minFloorY = min(minFloorY, Double(center.y) - Double(wall.dimensions.y) / 2.0)
 
             let p1 = center - axisX * halfLen
             let p2 = center + axisX * halfLen
@@ -86,15 +90,18 @@ public class KuboScannerPlugin: CAPPlugin, CAPBridgedPlugin {
             ])
         }
 
+        let floorY = minFloorY.isFinite ? minFloorY : 0.0
+
         func appendOpening(_ surface: CapturedRoom.Surface, type: String) {
             let t = surface.transform
+            let relSill = Double(t.columns.3.y) - Double(surface.dimensions.y) / 2.0 - floorY
             rawOpenings.append([
                 "id": surface.identifier.uuidString,
                 "type": type,
                 "center": ["x": Double(t.columns.3.x), "y": Double(t.columns.3.z)],
                 "width": Double(surface.dimensions.x),
                 "height": Double(surface.dimensions.y),
-                "sillHeight": type == "door" ? 0.0 : max(0.4, Double(t.columns.3.y) - Double(surface.dimensions.y) / 2.0)
+                "sillHeight": type == "door" ? 0.0 : max(0.2, min(2.2, relSill))
             ])
         }
 
@@ -118,6 +125,7 @@ final class KuboRoomCaptureViewController: UIViewController, RoomCaptureViewDele
 
     private var roomCaptureView: RoomCaptureView!
     private var finalResults: CapturedRoom?
+    private var isCancelled = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -161,6 +169,7 @@ final class KuboRoomCaptureViewController: UIViewController, RoomCaptureViewDele
     }
 
     @objc private func handleCancel() {
+        isCancelled = true
         roomCaptureView.captureSession.stop()
         dismiss(animated: true) { self.onScanCancelled?() }
     }
@@ -170,13 +179,20 @@ final class KuboRoomCaptureViewController: UIViewController, RoomCaptureViewDele
     }
 
     func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
-        return true
+        return !isCancelled && error == nil
     }
 
     func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
-        self.finalResults = processedResult
-        dismiss(animated: true) {
-            self.onScanCompleted?(processedResult)
+        guard !isCancelled else { return }
+        DispatchQueue.main.async {
+            if error != nil {
+                self.dismiss(animated: true) { self.onScanCancelled?() }
+                return
+            }
+            self.finalResults = processedResult
+            self.dismiss(animated: true) {
+                self.onScanCompleted?(processedResult)
+            }
         }
     }
 }

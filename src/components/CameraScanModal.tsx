@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertTriangle,
   Camera,
@@ -15,7 +16,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { useKuboStore } from '../store/useKuboStore';
+import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import {
   DEFAULT_NORMALIZE_OPTIONS,
   normalizeRoomScan,
@@ -74,7 +75,16 @@ function buildPayloadFromCameraSegments(
 }
 
 export const CameraScanModal: React.FC = () => {
-  const { scanModalOpen, setScanModalOpen, applyNormalizedScan, project } = useKuboStore();
+  const { scanModalOpen, setScanModalOpen, applyNormalizedScan, displayUnit, activeCeilingHeight } =
+    useKuboStore(
+      useShallow((s) => ({
+        scanModalOpen: s.scanModalOpen,
+        setScanModalOpen: s.setScanModalOpen,
+        applyNormalizedScan: s.applyNormalizedScan,
+        displayUnit: s.project.displayUnit,
+        activeCeilingHeight: getActiveFloor(s.project, s.activeFloorIndex).defaultCeilingHeight,
+      }))
+    );
 
   const [tab, setTab] = useState<ModalTab>('camera');
   const [caps, setCaps] = useState<KuboScannerCapabilities>({
@@ -94,9 +104,10 @@ export const CameraScanModal: React.FC = () => {
   // Real camera-assisted heading + measured distance capture (zero mock presets)
   const [compassHeading, setCompassHeading] = useState<number>(0);
   const [hasCompass, setHasCompass] = useState(false);
-  const [segmentLengthInput, setSegmentLengthInput] = useState('4.0');
+  const [segmentLengthInput, setSegmentLengthInput] = useState(displayUnit === 'mm' ? '4000' : '4.0');
   const [manualAngleInput, setManualAngleInput] = useState('90');
   const [capturedSegments, setCapturedSegments] = useState<CapturedSegmentDraft[]>([]);
+  const prevUnitRef = useRef(displayUnit);
 
   // Uploaded real scan JSON payload (Apple RoomPlan CapturedRoom / ARCore / Kubo Raw Scan)
   const [uploadedPayload, setUploadedPayload] = useState<RawRoomScanPayload | null>(null);
@@ -107,13 +118,53 @@ export const CameraScanModal: React.FC = () => {
   // RoomScanNormalizer options
   const [opts, setOpts] = useState<NormalizeScanOptions>({
     ...DEFAULT_NORMALIZE_OPTIONS,
-    ceilingHeightOverride: project.floors[0]?.defaultCeilingHeight ?? 2.8,
+    ceilingHeightOverride: activeCeilingHeight,
   });
 
   useEffect(() => {
-    if (!scanModalOpen) return;
-    detectScannerCapabilities().then(setCaps);
-  }, [scanModalOpen]);
+    if (prevUnitRef.current === displayUnit) return;
+    const prevUnit = prevUnitRef.current;
+    prevUnitRef.current = displayUnit;
+    setSegmentLengthInput((prev) => {
+      const n = parseFloat(prev);
+      if (!Number.isFinite(n) || n <= 0) {
+        return displayUnit === 'mm' ? '4000' : '4.0';
+      }
+      if (prevUnit === 'm' && displayUnit === 'mm') return String(Math.round(n * 1000));
+      if (prevUnit === 'mm' && displayUnit === 'm') return String(Number((n / 1000).toFixed(3)));
+      return prev;
+    });
+  }, [displayUnit]);
+
+  useEffect(() => {
+    if (!scanModalOpen) {
+      // Reset transient modal state on close so reopen always starts fresh
+      setTab('camera');
+      setCameraError(null);
+      setUploadedPayload(null);
+      setUploadError(null);
+      setUploadedFileName(null);
+      setCapturedSegments([]);
+      setManualAngleInput('90');
+      setSegmentLengthInput(displayUnit === 'mm' ? '4000' : '4.0');
+      return;
+    }
+    setOpts({
+      ...DEFAULT_NORMALIZE_OPTIONS,
+      ceilingHeightOverride: activeCeilingHeight,
+    });
+    let cancelled = false;
+    detectScannerCapabilities()
+      .then((nextCaps) => {
+        if (!cancelled) setCaps(nextCaps);
+      })
+      .catch(() => {
+        // Keep safe web_fallback capabilities
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanModalOpen, activeCeilingHeight, displayUnit]);
 
   // Listen to real device compass (DeviceOrientation) on phones/tablets when camera tab is open
   useEffect(() => {
@@ -129,15 +180,30 @@ export const CameraScanModal: React.FC = () => {
     return () => window.removeEventListener('deviceorientation', onOrient);
   }, [scanModalOpen, tab]);
 
-  // Clean up live camera stream when closing modal or switching tabs
+  const cameraSessionRef = useRef(0);
+  const cameraAllowedRef = useRef(false);
+  cameraAllowedRef.current = scanModalOpen && tab === 'camera';
+
+  const stopCameraStream = () => {
+    cameraSessionRef.current += 1;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  };
+
+  // Clean up live camera stream when closing modal, switching tabs, OR unmounting
   useEffect(() => {
     if (!scanModalOpen || tab !== 'camera') {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-      }
-      setCameraActive(false);
+      stopCameraStream();
     }
+    return () => {
+      stopCameraStream();
+    };
   }, [scanModalOpen, tab]);
 
   const startLiveCamera = async () => {
@@ -146,21 +212,43 @@ export const CameraScanModal: React.FC = () => {
       setCameraError('Trình duyệt hiện tại không hỗ trợ API mở Camera (WebRTC).');
       return;
     }
+    stopCameraStream();
+    const sessionId = ++cameraSessionRef.current;
+    let acquiredStream: MediaStream | null = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
         audio: false,
       });
+      acquiredStream = stream;
+      // Guard against modal closing, tab switching, unmounting, or newer request while awaiting permission
+      if (sessionId !== cameraSessionRef.current || !cameraAllowedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
       }
+      if (sessionId !== cameraSessionRef.current || !cameraAllowedRef.current) {
+        stopCameraStream();
+        return;
+      }
       setCameraActive(true);
     } catch {
-      setCameraError(
-        'Không thể mở Camera (chưa cấp quyền, không có camera, hoặc đang chạy trên HTTP không bảo mật).'
-      );
+      if (acquiredStream) {
+        acquiredStream.getTracks().forEach((t) => t.stop());
+      }
+      if (streamRef.current === acquiredStream) {
+        streamRef.current = null;
+      }
+      if (sessionId === cameraSessionRef.current) {
+        setCameraActive(false);
+        setCameraError(
+          'Không thể mở Camera (chưa cấp quyền, không có camera, hoặc đang chạy trên HTTP không bảo mật).'
+        );
+      }
     }
   };
 
@@ -188,8 +276,9 @@ export const CameraScanModal: React.FC = () => {
 
   const handleRecordCameraWall = () => {
     const rawLen = parseFloat(segmentLengthInput);
-    if (Number.isNaN(rawLen) || rawLen < 0.2) return;
-    const lenM = project.displayUnit === 'mm' ? rawLen / 1000 : rawLen;
+    if (!Number.isFinite(rawLen) || rawLen <= 0) return;
+    const lenM = displayUnit === 'mm' ? rawLen / 1000 : rawLen;
+    if (lenM < 0.2 || lenM > 100) return;
     const heading = hasCompass ? compassHeading : (parseFloat(manualAngleInput) || 0) % 360;
     const nextSegs = [...capturedSegments, { lengthM: roundToMm(lenM), headingDeg: heading }];
     setCapturedSegments(nextSegs);
@@ -430,12 +519,12 @@ export const CameraScanModal: React.FC = () => {
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-5">
                         <label className="block text-[10px] text-ink-muted mb-1">
-                          Chiều dài tường ({project.displayUnit})
+                          Chiều dài tường ({displayUnit})
                         </label>
                         <input
                           type="number"
-                          step={project.displayUnit === 'mm' ? 100 : 0.1}
-                          min={0.2}
+                          step={displayUnit === 'mm' ? 100 : 0.1}
+                          min={displayUnit === 'mm' ? 200 : 0.2}
                           value={segmentLengthInput}
                           onChange={(e) => setSegmentLengthInput(e.target.value)}
                           className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel font-mono text-xs font-semibold text-ink-primary"

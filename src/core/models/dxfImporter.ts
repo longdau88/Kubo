@@ -165,13 +165,27 @@ function expandBulgePolyline(verts: LwPolyVertex[], closed: boolean): DxfVec3[] 
  * CIRCLE, ARC, ELLIPSE, SPLINE, SOLID/TRACE, and 3DFACE.
  */
 export function parseDxfText(dxfText: string): ParsedDxfDocument {
-  const rawLines = dxfText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  // Strip UTF-8 BOM if present so first group code ("0") is not parsed as NaN
+  const cleanedText = dxfText.replace(/^\uFEFF/, '');
+  const rawLines = cleanedText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const pairs: Array<{ code: number; value: string }> = [];
 
-  for (let i = 0; i + 1 < rawLines.length; i += 2) {
-    const code = parseInt(rawLines[i].trim(), 10);
-    if (Number.isNaN(code)) continue;
+  // Advance past any leading blank lines before the first numeric group code
+  let startLine = 0;
+  while (startLine < rawLines.length && rawLines[startLine].trim() === '') {
+    startLine++;
+  }
+
+  for (let i = startLine; i + 1 < rawLines.length; ) {
+    const codeStr = rawLines[i].trim();
+    if (!/^-?\d+$/.test(codeStr)) {
+      // Skip unexpected non-code stray line without shifting all subsequent pairs
+      i += 1;
+      continue;
+    }
+    const code = parseInt(codeStr, 10);
     pairs.push({ code, value: rawLines[i + 1].trim() });
+    i += 2;
   }
 
   let insUnits: 'm' | 'cm' | 'mm' | null = null;

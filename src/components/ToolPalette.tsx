@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Armchair,
   ArrowDown,
@@ -68,8 +69,22 @@ export const ToolPalette: React.FC = () => {
     setLaserPanelOpen,
     setScanModalOpen,
     addWallByLaser,
-    project,
-  } = useKuboStore();
+    displayUnit,
+    showToast,
+  } = useKuboStore(
+    useShallow((s) => ({
+      activeTool: s.activeTool,
+      setActiveTool: s.setActiveTool,
+      furniturePanelOpen: s.furniturePanelOpen,
+      setFurniturePanelOpen: s.setFurniturePanelOpen,
+      laserPanelOpen: s.laserPanelOpen,
+      setLaserPanelOpen: s.setLaserPanelOpen,
+      setScanModalOpen: s.setScanModalOpen,
+      addWallByLaser: s.addWallByLaser,
+      displayUnit: s.project.displayUnit,
+      showToast: s.showToast,
+    }))
+  );
 
   const handleSelectTool = (toolId: EditorTool) => {
     if (toolId === 'furniture') {
@@ -81,12 +96,40 @@ export const ToolPalette: React.FC = () => {
     setActiveTool(toolId);
   };
 
-  const [wallLengthInput, setWallLengthInput] = useState('4.0');
+  const [wallLengthInput, setWallLengthInput] = useState(displayUnit === 'mm' ? '4000' : '4.0');
+  const prevUnitRef = useRef(displayUnit);
+
+  useEffect(() => {
+    if (prevUnitRef.current === displayUnit) return;
+    const prevUnit = prevUnitRef.current;
+    prevUnitRef.current = displayUnit;
+    setWallLengthInput((prev) => {
+      const n = parseFloat(prev);
+      if (!Number.isFinite(n) || n <= 0) {
+        return displayUnit === 'mm' ? '4000' : '4.0';
+      }
+      if (prevUnit === 'm' && displayUnit === 'mm') {
+        return String(Math.round(n * 1000));
+      }
+      if (prevUnit === 'mm' && displayUnit === 'm') {
+        return String(Number((n / 1000).toFixed(3)));
+      }
+      return prev;
+    });
+  }, [displayUnit]);
 
   const handleAddWallByDirection = (dir: 'N' | 'E' | 'S' | 'W') => {
     const raw = parseFloat(wallLengthInput);
-    if (Number.isNaN(raw) || raw <= 0) return;
-    const meters = project.displayUnit === 'mm' ? raw / 1000 : raw;
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    const meters = displayUnit === 'mm' ? raw / 1000 : raw;
+    if (meters < 0.2 || meters > 100) {
+      showToast(
+        displayUnit === 'mm'
+          ? 'Chiều dài tường hợp lệ từ 200 mm đến 100000 mm.'
+          : 'Chiều dài tường hợp lệ từ 0.2 m đến 100 m.'
+      );
+      return;
+    }
     addWallByLaser(dir, meters);
   };
 
@@ -223,14 +266,14 @@ export const ToolPalette: React.FC = () => {
           <div className="flex items-center gap-2 mb-3">
             <input
               type="number"
-              step={project.displayUnit === 'mm' ? '100' : '0.1'}
-              min="0.2"
+              step={displayUnit === 'mm' ? '100' : '0.1'}
+              min={displayUnit === 'mm' ? '200' : '0.2'}
               value={wallLengthInput}
               onChange={(e) => setWallLengthInput(e.target.value)}
               className="flex-1 h-9 px-3 rounded-lg border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary focus:outline-none focus:border-amber-500"
             />
             <span className="text-xs font-mono font-semibold text-ink-secondary w-8">
-              {project.displayUnit}
+              {displayUnit}
             </span>
           </div>
 
