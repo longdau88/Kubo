@@ -1,6 +1,21 @@
 import * as THREE from 'three';
-import type { Point2D, RoomSpace, WallElement, WallPhase } from '../schema/kuboSchema';
-import { detectClosedRooms, distance2D, polygonSignedArea, roundToMm } from '../geometry/geometryEngine';
+import type {
+  OpeningElement,
+  Point2D,
+  RoomSpace,
+  StructureElement,
+  WallElement,
+  WallPhase,
+} from '../schema/kuboSchema';
+import {
+  detectClosedRooms,
+  distance2D,
+  polygonSignedArea,
+  projectPointOntoWall,
+  roundToMm,
+  wallAngle,
+  wallLength,
+} from '../geometry/geometryEngine';
 
 export interface DxfVec3 {
   x: number;
@@ -13,6 +28,16 @@ export interface DxfSegment {
   end: DxfVec3;
   layer: string;
   fromClosedPoly?: boolean;
+  isArc?: boolean;
+}
+
+export interface DxfArc {
+  center: DxfVec3;
+  startPoint: DxfVec3;
+  endPoint: DxfVec3;
+  radius: number;
+  spanDeg: number;
+  layer: string;
 }
 
 export interface DxfPolygon {
@@ -67,6 +92,7 @@ export interface ParsedDxfDocument {
   segments: DxfSegment[];
   polygons: DxfPolygon[];
   faces3D: DxfFace3D[];
+  arcs: DxfArc[];
   layers: string[];
   has3DGeometry: boolean;
 }
@@ -89,6 +115,47 @@ export function selectDefaultItemLayers(layers: string[]): string[] {
     (l) => !/^(defpoints|dim|dims|dimension|text|mtext|note|notes|grid|axis|truc|khung_ten|title|border|kubo_dim|kubo_rooms|kubo_pins)/i.test(l.trim())
   );
   return geom.length > 0 ? geom : layers;
+}
+
+/**
+ * Filters out dimension/text/grid/furniture layers when importing an architectural CAD floorplan,
+ * keeping walls, doors, windows, and columns/shafts. Falls back to all layers if none remain.
+ */
+export function selectDefaultFloorplanLayers(layers: string[]): string[] {
+  const arch = layers.filter(
+    (l) =>
+      !/^(defpoints|dim|dims|dimension|text|mtext|note|notes|grid|axis|truc|khung_ten|title|border|hatch|kubo_dim|kubo_rooms|kubo_pins|kubo_furniture|furniture|noi_that|tree|cay|sanitary|equip)/i.test(
+        l.trim()
+      )
+  );
+  return arch.length > 0 ? arch : layers;
+}
+
+/**
+ * Heuristic to detect whether a DXF document is likely an architectural floorplan
+ * (spanning > 3.5m or containing wall/room/door/column layers) vs a single furniture item.
+ */
+export function isLikelyFloorplanDxf(doc: ParsedDxfDocument): boolean {
+  const hasArchLayer = doc.layers.some((l) =>
+    /(wall|tuong|kubo_wall|door|cua|window|room|phong|column|cot|a-wall|a-door)/i.test(l)
+  );
+  if (hasArchLayer) return true;
+  if (doc.segments.length < 4) return false;
+
+  const unit = detectDxfUnit(doc, 'auto');
+  const s = unitScale(unit);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const seg of doc.segments) {
+    minX = Math.min(minX, seg.start.x * s, seg.end.x * s);
+    maxX = Math.max(maxX, seg.start.x * s, seg.end.x * s);
+    minY = Math.min(minY, seg.start.y * s, seg.end.y * s);
+    maxY = Math.max(maxY, seg.start.y * s, seg.end.y * s);
+  }
+  const span = Math.max(maxX - minX, maxY - minY);
+  return Number.isFinite(span) && span >= 3.5;
 }
 
 function transformPoint(
@@ -516,6 +583,7 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
   const segments: DxfSegment[] = [];
   const polygons: DxfPolygon[] = [];
   const faces3D: DxfFace3D[] = [];
+  const arcs: DxfArc[] = [];
   const layerSet = new Set<string>();
 
   const emitEntity = (
@@ -596,7 +664,20 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
       }
       layerSet.add(layer);
       for (let i = 0; i < pts.length - 1; i++) {
-        segments.push({ start: pts[i], end: pts[i + 1], layer });
+        segments.push({ start: pts[i], end: pts[i + 1], layer, isArc: true });
+      }
+      if (pts.length >= 2) {
+        const mappedCenter = mapPt(ent.center);
+        const mappedEdge = pts[0];
+        const scaledRadius = Math.hypot(mappedEdge.x - mappedCenter.x, mappedEdge.y - mappedCenter.y);
+        arcs.push({
+          center: mappedCenter,
+          startPoint: pts[0],
+          endPoint: pts[pts.length - 1],
+          radius: scaledRadius,
+          spanDeg,
+          layer,
+        });
       }
       return;
     }
@@ -710,6 +791,7 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
     segments,
     polygons,
     faces3D,
+    arcs,
     layers: Array.from(layerSet).sort(),
     has3DGeometry,
   };
@@ -1062,12 +1144,16 @@ export function buildThreeGroupFromDxf(
 
 export interface DxfFloorplanResult {
   walls: WallElement[];
+  openings: OpeningElement[];
   rooms: RoomSpace[];
+  structures: StructureElement[];
   detectedUnit: 'm' | 'cm' | 'mm';
   stats: {
     rawSegmentCount: number;
     wallCount: number;
+    openingCount: number;
     roomCount: number;
+    structureCount: number;
   };
 }
 
@@ -1079,8 +1165,15 @@ interface PlanSeg {
   angle: number;
 }
 
+const DOOR_LAYER_RE = /(^|[_-])(kubo_doors?|doors?|cua_di|cuadi|a-door)/i;
+const WINDOW_LAYER_RE = /(^|[_-])(kubo_windows?|windows?|cua_so|cuaso|a-glaz|a-wind)/i;
+const COLUMN_LAYER_RE = /(^|[_-])(kubo_columns?|columns?|cot|kc_cot|s-cols?)/i;
+const SHAFT_LAYER_RE = /(^|[_-])(kubo_shafts?|shafts?|hop_ky_thuat|gen_ky_thuat)/i;
+const SKIP_NON_WALL_LAYER_RE = /(^|[_-])(kubo_dim|kubo_rooms|kubo_pins|kubo_furniture|furniture|noi_that|defpoints|dim|dims|dimension|text|mtext|khung_ten|title|border)/i;
+
 /**
- * Extracts architectural 2D/3D walls and auto-detected rooms directly from an AutoCAD DXF floorplan.
+ * Extracts architectural 2D/3D walls, openings (doors/windows), structural columns/shafts,
+ * and auto-detected rooms directly from an AutoCAD DXF floorplan.
  * Automatically merges AutoCAD parallel double-line walls into clean single parametric walls!
  */
 export function extractFloorplanFromDxf(
@@ -1092,6 +1185,7 @@ export function extractFloorplanFromDxf(
     phase?: WallPhase;
     selectedLayers?: Set<string>;
     mergeDoubleWalls?: boolean;
+    extractOpeningsAndStructures?: boolean;
   } = {}
 ): DxfFloorplanResult {
   const {
@@ -1101,6 +1195,7 @@ export function extractFloorplanFromDxf(
     phase = 'existing',
     selectedLayers,
     mergeDoubleWalls = true,
+    extractOpeningsAndStructures = true,
   } = options;
 
   const detectedUnit = detectDxfUnit(doc, unitOverride);
@@ -1110,11 +1205,33 @@ export function extractFloorplanFromDxf(
     !selectedLayers || selectedLayers.size === 0 || selectedLayers.has(layer);
 
   const rawSegs: PlanSeg[] = [];
+  const openingSegs: Array<{ a: Point2D; b: Point2D; type: 'door' | 'window'; len: number }> = [];
+
   for (const seg of doc.segments) {
     if (!allowLayer(seg.layer)) continue;
+    if (seg.isArc) continue;
+    if (!selectedLayers && SKIP_NON_WALL_LAYER_RE.test(seg.layer.trim())) continue;
+
     const a: Point2D = { x: seg.start.x * s, y: -seg.start.y * s };
     const b: Point2D = { x: seg.end.x * s, y: -seg.end.y * s };
     const len = distance2D(a, b);
+
+    if (DOOR_LAYER_RE.test(seg.layer.trim())) {
+      if (extractOpeningsAndStructures && len >= 0.45 && len <= 2.6) {
+        openingSegs.push({ a, b, type: 'door', len });
+      }
+      continue;
+    }
+    if (WINDOW_LAYER_RE.test(seg.layer.trim())) {
+      if (extractOpeningsAndStructures && len >= 0.45 && len <= 4.5) {
+        openingSegs.push({ a, b, type: 'window', len });
+      }
+      continue;
+    }
+    if (COLUMN_LAYER_RE.test(seg.layer.trim()) || SHAFT_LAYER_RE.test(seg.layer.trim())) {
+      continue;
+    }
+
     if (len < 0.28 || len > 80) continue;
     let angle = Math.atan2(b.y - a.y, b.x - a.x);
     if (angle < 0) angle += Math.PI;
@@ -1125,9 +1242,17 @@ export function extractFloorplanFromDxf(
   if (rawSegs.length === 0) {
     return {
       walls: [],
+      openings: [],
       rooms: [],
+      structures: [],
       detectedUnit,
-      stats: { rawSegmentCount: 0, wallCount: 0, roomCount: 0 },
+      stats: {
+        rawSegmentCount: 0,
+        wallCount: 0,
+        openingCount: 0,
+        roomCount: 0,
+        structureCount: 0,
+      },
     };
   }
 
@@ -1273,16 +1398,161 @@ export function extractFloorplanFromDxf(
     });
   });
 
+  // Optional: Extract doors & windows from dedicated CAD layers or 90-deg door swing ARCs
+  const openings: OpeningElement[] = [];
+  const addOpeningIfUnique = (
+    wall: WallElement,
+    type: 'door' | 'window',
+    offsetFromStart: number,
+    width: number
+  ) => {
+    const wLen = wallLength(wall);
+    const safeW = roundToMm(Math.max(0.5, Math.min(wLen - 0.12, width)));
+    if (safeW < 0.45) return;
+    const clampedOffset = roundToMm(
+      Math.max(safeW / 2 + 0.06, Math.min(wLen - safeW / 2 - 0.06, offsetFromStart))
+    );
+    const duplicate = openings.some(
+      (o) => o.wallId === wall.id && Math.abs(o.offsetFromStart - clampedOffset) < Math.max(0.35, safeW * 0.5)
+    );
+    if (duplicate) return;
+
+    openings.push({
+      id: `op-dxf-${ts}-${openings.length}`,
+      wallId: wall.id,
+      type,
+      offsetFromStart: clampedOffset,
+      width: safeW,
+      height: type === 'door' ? Math.min(2.15, wall.height - 0.1) : Math.min(1.3, wall.height - 1.0),
+      sillHeight: type === 'door' ? 0 : 0.9,
+      label: type === 'door' ? 'Cửa đi CAD' : 'Cửa sổ CAD',
+    });
+  };
+
+  if (extractOpeningsAndStructures && walls.length > 0) {
+    for (const oSeg of openingSegs) {
+      const mid: Point2D = {
+        x: (oSeg.a.x + oSeg.b.x) / 2 - cx,
+        y: (oSeg.a.y + oSeg.b.y) / 2 - cy,
+      };
+      const segAng = Math.atan2(oSeg.b.y - oSeg.a.y, oSeg.b.x - oSeg.a.x);
+      let bestWall: WallElement | null = null;
+      let bestDist = 0.35;
+      let bestOffset = 0;
+
+      for (const w of walls) {
+        const wAng = wallAngle(w);
+        const diff = Math.abs(Math.sin(wAng - segAng));
+        if (diff > 0.25) continue;
+        const proj = projectPointOntoWall(mid, w);
+        if (proj && proj.distance < bestDist) {
+          bestDist = proj.distance;
+          bestWall = w;
+          bestOffset = proj.offsetFromStart;
+        }
+      }
+      if (bestWall) {
+        addOpeningIfUnique(bestWall, oSeg.type, bestOffset, oSeg.len);
+      }
+    }
+
+    // Detect classic 90° door-swing ARCs near walls (radius 0.55m .. 1.35m)
+    for (const arc of doc.arcs ?? []) {
+      if (!allowLayer(arc.layer)) continue;
+      if (arc.spanDeg < 70 || arc.spanDeg > 110) continue;
+      const radiusM = arc.radius * s;
+      if (radiusM < 0.55 || radiusM > 1.35) continue;
+
+      const cPt: Point2D = { x: arc.center.x * s - cx, y: -arc.center.y * s - cy };
+      const sPt: Point2D = { x: arc.startPoint.x * s - cx, y: -arc.startPoint.y * s - cy };
+      const ePt: Point2D = { x: arc.endPoint.x * s - cx, y: -arc.endPoint.y * s - cy };
+
+      // Hinge is arc.center, closed leaf endpoint on the wall is whichever arc endpoint sits closer to a wall
+      let bestWall: WallElement | null = null;
+      let bestDist = 0.25;
+      let hingeOffset = 0;
+      let latchOffset = 0;
+
+      for (const w of walls) {
+        const pHinge = projectPointOntoWall(cPt, w);
+        if (!pHinge || pHinge.distance > bestDist) continue;
+        const pS = projectPointOntoWall(sPt, w);
+        const pE = projectPointOntoWall(ePt, w);
+        const leafProj =
+          pS && pE ? (pS.distance < pE.distance ? pS : pE) : pS ?? pE;
+        if (!leafProj || leafProj.distance > 0.3) continue;
+
+        bestDist = pHinge.distance;
+        bestWall = w;
+        hingeOffset = pHinge.offsetFromStart;
+        latchOffset = leafProj.offsetFromStart;
+      }
+
+      if (bestWall) {
+        addOpeningIfUnique(bestWall, 'door', (hingeOffset + latchOffset) / 2, radiusM);
+      }
+    }
+  }
+
+  // Optional: Extract structural columns & shafts from CAD column/shaft layers
+  const structures: StructureElement[] = [];
+  if (extractOpeningsAndStructures) {
+    const structPolys = (doc.polygons ?? []).filter(
+      (p) =>
+        p.closed &&
+        p.points.length >= 3 &&
+        allowLayer(p.layer) &&
+        (COLUMN_LAYER_RE.test(p.layer.trim()) || SHAFT_LAYER_RE.test(p.layer.trim()))
+    );
+    structPolys.forEach((poly, idx) => {
+      let pMinX = Infinity;
+      let pMaxX = -Infinity;
+      let pMinY = Infinity;
+      let pMaxY = -Infinity;
+      for (const pt of poly.points) {
+        const wx = pt.x * s - cx;
+        const wy = -pt.y * s - cy;
+        pMinX = Math.min(pMinX, wx);
+        pMaxX = Math.max(pMaxX, wx);
+        pMinY = Math.min(pMinY, wy);
+        pMaxY = Math.max(pMaxY, wy);
+      }
+      const wM = roundToMm(pMaxX - pMinX);
+      const dM = roundToMm(pMaxY - pMinY);
+      if (wM < 0.12 || wM > 2.5 || dM < 0.12 || dM > 2.5) return;
+
+      const isShaft = SHAFT_LAYER_RE.test(poly.layer.trim());
+      const isRound = poly.points.length >= 16;
+      structures.push({
+        id: `str-dxf-${ts}-${idx}`,
+        type: isShaft ? 'shaft' : 'column',
+        shape: isRound ? 'round' : 'rect',
+        name: isShaft ? `Hộp kỹ thuật CAD ${idx + 1}` : `Cột CAD ${idx + 1}`,
+        position: { x: roundToMm((pMinX + pMaxX) / 2), y: roundToMm((pMinY + pMaxY) / 2) },
+        width: wM,
+        depth: dM,
+        height: wallHeight,
+        elevationOffset: 0,
+        rotation: 0,
+        phase,
+      });
+    });
+  }
+
   const rooms = detectClosedRooms(walls, []);
 
   return {
     walls,
+    openings,
     rooms,
+    structures,
     detectedUnit,
     stats: {
       rawSegmentCount: rawSegs.length,
       wallCount: walls.length,
+      openingCount: openings.length,
       roomCount: rooms.length,
+      structureCount: structures.length,
     },
   };
 }

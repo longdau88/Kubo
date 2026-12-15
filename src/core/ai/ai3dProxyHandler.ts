@@ -65,9 +65,43 @@ export interface GeminiDatasheetAnalysis {
   cadParts: GeminiCadPartSpec[];
 }
 
+export interface GeminiFloorplanWallSpec {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thicknessM?: number;
+}
+
+export interface GeminiFloorplanOpeningSpec {
+  type: 'door' | 'window';
+  x: number;
+  y: number;
+  widthM?: number;
+}
+
+export interface GeminiFloorplanRoomLabel {
+  name: string;
+  x: number;
+  y: number;
+}
+
+export interface GeminiFloorplanAnalysis {
+  widthMeters: number;
+  summary: string;
+  walls: GeminiFloorplanWallSpec[];
+  openings: GeminiFloorplanOpeningSpec[];
+  roomLabels: GeminiFloorplanRoomLabel[];
+}
+
 export type Ai3dProxyRequest =
   | {
       action: 'gemini_analyze';
+      apiKey: string;
+      imageDataUrl: string;
+    }
+  | {
+      action: 'gemini_floorplan';
       apiKey: string;
       imageDataUrl: string;
     }
@@ -614,6 +648,212 @@ export async function callGeminiDatasheetApi(
     attemptErrors[0] || 'Không tìm thấy model Gemini khả dụng cho API Key này.',
     lastStatus
   );
+}
+
+export function normalizeGeminiFloorplanAnalysis(raw: unknown): GeminiFloorplanAnalysis {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawWidth = Number(obj.widthMeters);
+  const widthMeters =
+    Number.isFinite(rawWidth) && rawWidth >= 2 && rawWidth <= 120
+      ? Math.round(rawWidth * 100) / 100
+      : 12;
+
+  const summary =
+    typeof obj.summary === 'string' && obj.summary.trim()
+      ? obj.summary.trim().slice(0, 320)
+      : `Đã nhận diện mặt bằng rộng ước lượng ${widthMeters}m.`;
+
+  const clamp01 = (v: unknown): number | null => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, Math.min(1, n));
+  };
+
+  const walls: GeminiFloorplanWallSpec[] = [];
+  if (Array.isArray(obj.walls)) {
+    for (const item of obj.walls.slice(0, 120)) {
+      if (!item || typeof item !== 'object') continue;
+      const w = item as Record<string, unknown>;
+      const x1 = clamp01(w.x1);
+      const y1 = clamp01(w.y1);
+      const x2 = clamp01(w.x2);
+      const y2 = clamp01(w.y2);
+      if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+      if (Math.hypot(x2 - x1, y2 - y1) < 0.015) continue;
+      const t = Number(w.thicknessM);
+      walls.push({
+        x1,
+        y1,
+        x2,
+        y2,
+        thicknessM: Number.isFinite(t) && t >= 0.08 && t <= 0.45 ? Math.round(t * 100) / 100 : 0.15,
+      });
+    }
+  }
+
+  const openings: GeminiFloorplanOpeningSpec[] = [];
+  if (Array.isArray(obj.openings)) {
+    for (const item of obj.openings.slice(0, 80)) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const x = clamp01(o.x);
+      const y = clamp01(o.y);
+      if (x === null || y === null) continue;
+      const type = String(o.type ?? '').toLowerCase() === 'window' ? 'window' : 'door';
+      const widthM = Number(o.widthM);
+      openings.push({
+        type,
+        x,
+        y,
+        widthM:
+          Number.isFinite(widthM) && widthM >= 0.45 && widthM <= 4.5
+            ? Math.round(widthM * 100) / 100
+            : type === 'door'
+              ? 0.9
+              : 1.4,
+      });
+    }
+  }
+
+  const roomLabels: GeminiFloorplanRoomLabel[] = [];
+  if (Array.isArray(obj.roomLabels)) {
+    for (const item of obj.roomLabels.slice(0, 40)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const x = clamp01(r.x);
+      const y = clamp01(r.y);
+      const name = typeof r.name === 'string' ? r.name.trim().slice(0, 48) : '';
+      if (x === null || y === null || !name) continue;
+      roomLabels.push({ name, x, y });
+    }
+  }
+
+  return { widthMeters, summary, walls, openings, roomLabels };
+}
+
+const GEMINI_FLOORPLAN_PROMPT = `You are an expert BIM / architectural CAD digitizer converting a 2D architectural floorplan image into clean parametric wall centerlines, doors/windows, and room labels.
+Use NORMALIZED IMAGE COORDINATES [0..1] where (0,0) is the TOP-LEFT corner of the image and (1,1) is the BOTTOM-RIGHT corner.
+
+Return ONLY valid JSON matching this schema:
+{
+  "widthMeters": 10.5,
+  "summary": "Tóm tắt ngắn tiếng Việt số phòng và kích thước tổng ước lượng từ bản vẽ.",
+  "walls": [
+    { "x1": 0.12, "y1": 0.15, "x2": 0.88, "y2": 0.15, "thicknessM": 0.2 }
+  ],
+  "openings": [
+    { "type": "door", "x": 0.45, "y": 0.15, "widthM": 0.9 },
+    { "type": "window", "x": 0.65, "y": 0.15, "widthM": 1.6 }
+  ],
+  "roomLabels": [
+    { "name": "Phòng khách", "x": 0.35, "y": 0.42 }
+  ]
+}
+
+CRITICAL RULES:
+1. "widthMeters" = total real-world width of the ENTIRE image frame in meters (if dimension callouts exist like 9000mm or 8.5m, compute the full image width proportionally!).
+2. Trace wall CENTERLINES cleanly: connect corner endpoints tightly (reuse exact corner x/y values so walls meet at L-junctions and T-junctions without gaps!). Keep walls orthogonal (exact same x or exact same y) whenever straight in the drawing.
+3. Ignore dimension lines, grids, furniture outlines, and title borders — output ONLY structural walls, doors/windows, and room names.
+4. For every door swing or window symbol on a wall, place an entry in "openings" right on that wall's centerline.
+5. Preserve Vietnamese or English room names seen on the drawing (or infer clear names like "Phòng khách", "Phòng ngủ 1", "Bếp", "WC", "Ban công").`;
+
+async function runGeminiVisionJsonRequest(
+  cleanKey: string,
+  parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
+  fallbackError: string
+): Promise<unknown> {
+  const models = await discoverGeminiVisionModels(cleanKey);
+  const attemptErrors: string[] = [];
+  let lastStatus = 502;
+
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.12,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      const msg = extractErrorDetail(data, `Gemini API lỗi HTTP ${res.status}`);
+      lastStatus = res.status >= 400 && res.status < 600 ? res.status : 502;
+      attemptErrors.push(`[${model}] ${msg}`);
+      if (
+        res.status === 404 ||
+        res.status === 429 ||
+        res.status === 503 ||
+        /no longer available|not found|deprecated|not supported/i.test(msg)
+      ) {
+        continue;
+      }
+      throw new ProxyHttpError(`[${model}] ${msg}`, lastStatus);
+    }
+
+    const candidates = (data?.candidates as Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>) ?? [];
+    const rawText = candidates[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim() ?? '';
+    if (!rawText) {
+      attemptErrors.push(`[${model}] không trả về nội dung.`);
+      continue;
+    }
+
+    const cleaned = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        } catch {
+          attemptErrors.push(`[${model}] trả về JSON không hợp lệ.`);
+          continue;
+        }
+      }
+      attemptErrors.push(`[${model}] trả về định dạng JSON không hợp lệ.`);
+    }
+  }
+
+  throw new ProxyHttpError(attemptErrors[0] || fallbackError, lastStatus);
+}
+
+export async function callGeminiFloorplanApi(
+  apiKey: string,
+  imageDataUrl: string
+): Promise<GeminiFloorplanAnalysis> {
+  const cleanKey = sanitizeApiKey(apiKey);
+  if (!cleanKey) {
+    throw new ProxyHttpError('Vui lòng nhập Gemini API Key.', 400);
+  }
+  const parsedImg = parseDataUrl(imageDataUrl);
+  if (!parsedImg) {
+    throw new ProxyHttpError('Dữ liệu ảnh không hợp lệ (cần Base64 PNG/JPG/WEBP).', 400);
+  }
+  const parsedJson = await runGeminiVisionJsonRequest(
+    cleanKey,
+    [
+      { text: GEMINI_FLOORPLAN_PROMPT },
+      { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.base64 } },
+    ],
+    'Không tìm thấy model Gemini khả dụng để đọc mặt bằng.'
+  );
+  return normalizeGeminiFloorplanAnalysis(parsedJson);
 }
 
 export async function callGeminiRefineCadApi(
@@ -1403,6 +1643,14 @@ export async function handleAi3dProxyRequest(req: Ai3dProxyRequest): Promise<Ai3
         return { status: 400, kind: 'json', body: { ok: false, error: 'Vui lòng nhập Gemini API Key.' } };
       }
       const result = await callGeminiDatasheetApi(req.apiKey, req.imageDataUrl);
+      return { status: 200, kind: 'json', body: { ok: true, result } };
+    }
+
+    if (req.action === 'gemini_floorplan') {
+      if (!req.apiKey?.trim()) {
+        return { status: 400, kind: 'json', body: { ok: false, error: 'Vui lòng nhập Gemini API Key.' } };
+      }
+      const result = await callGeminiFloorplanApi(req.apiKey, req.imageDataUrl);
       return { status: 200, kind: 'json', body: { ok: true, result } };
     }
 

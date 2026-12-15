@@ -6,6 +6,7 @@ import {
   Crosshair,
   FolderOpen,
   Magnet,
+  Map as MapIcon,
   Maximize2,
   RotateCw,
   ScanLine,
@@ -103,6 +104,7 @@ export const Canvas2D: React.FC = () => {
     cameraFitNonce,
     setMobileSheetOpen,
     setScanModalOpen,
+    setFloorplanImportModalOpen,
     setProjectModalMode,
     setLaserPanelOpen,
   } = useKuboStore(
@@ -153,6 +155,7 @@ export const Canvas2D: React.FC = () => {
       cameraFitNonce: s.cameraFitNonce,
       setMobileSheetOpen: s.setMobileSheetOpen,
       setScanModalOpen: s.setScanModalOpen,
+      setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       setProjectModalMode: s.setProjectModalMode,
       setLaserPanelOpen: s.setLaserPanelOpen,
     }))
@@ -2116,26 +2119,37 @@ export const Canvas2D: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setOnboardingDismissed(true);
-                  setScanModalOpen(true);
+                  setFloorplanImportModalOpen(true);
                 }}
                 className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
               >
-                <ScanLine className="w-4 h-4" />
-                Quét Camera 3D
+                <MapIcon className="w-4 h-4" />
+                Import Ảnh / CAD
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  setScanModalOpen(true);
+                }}
+                className="h-8 px-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                Quét 3D
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setOnboardingDismissed(true);
                   setProjectModalMode('open');
                 }}
-                className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                className="h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
-                Mở dự án đã lưu
+                Mở dự án
               </button>
               <button
                 type="button"
@@ -2143,10 +2157,10 @@ export const Canvas2D: React.FC = () => {
                   setOnboardingDismissed(true);
                   setLaserPanelOpen(true);
                 }}
-                className="h-8 px-2.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                className="h-8 px-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
               >
                 <Bluetooth className="w-3.5 h-3.5" />
-                Nhập kích thước
+                Nhập số
               </button>
             </div>
           </div>

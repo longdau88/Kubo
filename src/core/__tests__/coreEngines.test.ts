@@ -20,9 +20,16 @@ import {
 } from '../models/customModelLoader';
 import {
   extractFloorplanFromDxf,
+  isLikelyFloorplanDxf,
   parseDxfText,
+  selectDefaultFloorplanLayers,
   selectDefaultItemLayers,
 } from '../models/dxfImporter';
+import {
+  buildFloorplanFromGeminiAnalysis,
+  extractFloorplanFromImageRGBA,
+} from '../models/floorplanImageExtractor';
+import { normalizeGeminiFloorplanAnalysis } from '../ai/ai3dProxyHandler';
 import {
   buildLathe3DGeometryFromMask,
   buildSingleViewExtrudeGeometryFromMask,
@@ -811,5 +818,170 @@ describe('Kubo BIM-lite Core Engines', () => {
     expect(autoChain).not.toContain('hf_hunyuan_shape');
     expect(autoChain).not.toContain('fal_hunyuan');
     expect(autoChain).not.toContain('meshy'); // no key provided
+  });
+
+  it('extracts parametric walls and closed rooms from raster floorplan images (light & dark backgrounds) and Gemini floorplan JSON', () => {
+    // 1. Light background 240x160 image with 2-room rectangle drawn in thick dark walls (6px)
+    const w = 240;
+    const h = 160;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      rgba[i * 4] = 250;
+      rgba[i * 4 + 1] = 250;
+      rgba[i * 4 + 2] = 250;
+      rgba[i * 4 + 3] = 255;
+    }
+    const paintRect = (x0: number, y0: number, x1: number, y1: number, r = 15, g = 15, b = 15) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          const idx = (y * w + x) * 4;
+          rgba[idx] = r;
+          rgba[idx + 1] = g;
+          rgba[idx + 2] = b;
+        }
+      }
+    };
+    // Outer rectangle: x=[30..210], y=[25..135] + interior divider at x=120
+    paintRect(30, 25, 210, 31);
+    paintRect(30, 129, 210, 135);
+    paintRect(30, 25, 36, 135);
+    paintRect(204, 25, 210, 135);
+    paintRect(117, 25, 123, 135);
+
+    const imgRes = extractFloorplanFromImageRGBA(rgba, w, h, {
+      style: 'auto',
+      targetWidthMeters: 12.0,
+      wallHeight: 2.8,
+    });
+    expect(imgRes.invertedBackground).toBe(false);
+    expect(imgRes.walls.length).toBeGreaterThanOrEqual(5);
+    expect(imgRes.rooms.length).toBe(2);
+    const totalRoomArea = imgRes.rooms.reduce((sum, r) => sum + polygonArea(r.polygon), 0);
+    expect(totalRoomArea).toBeGreaterThan(35);
+    expect(totalRoomArea).toBeLessThan(60);
+
+    // 2. Dark AutoCAD screenshot background with bright white walls
+    const darkRgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      darkRgba[i * 4] = 20;
+      darkRgba[i * 4 + 1] = 24;
+      darkRgba[i * 4 + 2] = 32;
+      darkRgba[i * 4 + 3] = 255;
+    }
+    const paintDarkWall = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          const idx = (y * w + x) * 4;
+          darkRgba[idx] = 245;
+          darkRgba[idx + 1] = 245;
+          darkRgba[idx + 2] = 245;
+        }
+      }
+    };
+    paintDarkWall(30, 30, 210, 35);
+    paintDarkWall(30, 125, 210, 130);
+    paintDarkWall(30, 30, 35, 130);
+    paintDarkWall(205, 30, 210, 130);
+
+    const darkRes = extractFloorplanFromImageRGBA(darkRgba, w, h, {
+      style: 'filled',
+      targetWidthMeters: 10.0,
+    });
+    expect(darkRes.invertedBackground).toBe(true);
+    expect(darkRes.walls.length).toBeGreaterThanOrEqual(4);
+    expect(darkRes.rooms.length).toBe(1);
+
+    // 3. Gemini Vision floorplan JSON normalization + conversion to named rooms & wall openings
+    const geminiPlan = normalizeGeminiFloorplanAnalysis({
+      widthMeters: 10,
+      summary: 'Mặt bằng 2 phòng.',
+      walls: [
+        { x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.1, thicknessM: 0.2 },
+        { x1: 0.9, y1: 0.1, x2: 0.9, y2: 0.9, thicknessM: 0.2 },
+        { x1: 0.9, y1: 0.9, x2: 0.1, y2: 0.9, thicknessM: 0.2 },
+        { x1: 0.1, y1: 0.9, x2: 0.1, y2: 0.1, thicknessM: 0.2 },
+        { x1: 0.5, y1: 0.1, x2: 0.5, y2: 0.9, thicknessM: 0.11 },
+      ],
+      openings: [
+        { type: 'door', x: 0.5, y: 0.5, widthM: 0.9 },
+        { type: 'window', x: 0.3, y: 0.1, widthM: 1.5 },
+      ],
+      roomLabels: [
+        { name: 'Phòng khách', x: 0.3, y: 0.5 },
+        { name: 'Phòng ngủ', x: 0.7, y: 0.5 },
+      ],
+    });
+    const builtGemini = buildFloorplanFromGeminiAnalysis(geminiPlan, 1.0, {
+      targetWidthMeters: 10,
+      wallHeight: 3.0,
+    });
+    expect(builtGemini.walls.length).toBe(5);
+    expect(builtGemini.rooms.length).toBe(2);
+    expect(builtGemini.rooms.map((r) => r.name).sort()).toEqual(['Phòng khách', 'Phòng ngủ']);
+    expect(builtGemini.openings.length).toBe(2);
+  });
+
+  it('extracts openings (90-deg door arcs & layers), columns, and merges/creates floors via applyImportedFloorplan', () => {
+    const sample = createSampleApartmentProject();
+    const exportedDxf = exportFloorToDXF(sample, sample.floors[0]);
+    const parsedDoc = parseDxfText(exportedDxf);
+
+    expect(isLikelyFloorplanDxf(parsedDoc)).toBe(true);
+    const archLayers = selectDefaultFloorplanLayers(parsedDoc.layers);
+    expect(archLayers).not.toContain('KUBO_DIM');
+    expect(archLayers).not.toContain('KUBO_FURNITURE');
+
+    const extractedAll = extractFloorplanFromDxf(parsedDoc, {
+      unitOverride: 'auto',
+      selectedLayers: new Set(archLayers),
+      mergeDoubleWalls: true,
+      extractOpeningsAndStructures: true,
+    });
+    expect(extractedAll.walls.length).toBe(6);
+    expect(extractedAll.rooms.length).toBe(3);
+    expect(extractedAll.openings.length).toBeGreaterThanOrEqual(sample.floors[0].openings.length);
+
+    // Also verify 90-degree AutoCAD ARC door-swing detection
+    const arcDxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'LINE', '8', 'A-WALL', '10', '0', '20', '0', '11', '6', '21', '0',
+      '0', 'LINE', '8', 'A-WALL', '10', '6', '20', '0', '11', '6', '21', '4',
+      '0', 'LINE', '8', 'A-WALL', '10', '6', '20', '4', '11', '0', '21', '4',
+      '0', 'LINE', '8', 'A-WALL', '10', '0', '20', '4', '11', '0', '21', '0',
+      // 90-deg door arc hinged at (2, 0), radius 0.9m, start 0 deg -> end 90 deg
+      '0', 'ARC', '8', 'A-DOOR', '10', '2', '20', '0', '40', '0.9', '50', '0', '51', '90',
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+    const arcDoc = parseDxfText(arcDxf);
+    const arcExtracted = extractFloorplanFromDxf(arcDoc, { unitOverride: 'm' });
+    expect(arcExtracted.walls.length).toBe(4);
+    expect(arcExtracted.openings.length).toBe(1);
+    expect(arcExtracted.openings[0].type).toBe('door');
+    expect(arcExtracted.openings[0].width).toBeCloseTo(0.9, 2);
+
+    // Test store applyImportedFloorplan: replace + new_floor
+    useKuboStore.getState().createBlankProject();
+    useKuboStore.getState().applyImportedFloorplan({
+      walls: arcExtracted.walls,
+      openings: arcExtracted.openings,
+      rooms: arcExtracted.rooms,
+      label: 'Tầng 1 CAD',
+      targetMode: 'replace',
+    });
+    expect(useKuboStore.getState().project.floors.length).toBe(1);
+    expect(useKuboStore.getState().project.floors[0].walls.length).toBe(4);
+    expect(useKuboStore.getState().project.floors[0].openings.length).toBe(1);
+
+    useKuboStore.getState().applyImportedFloorplan({
+      walls: extractedAll.walls,
+      openings: extractedAll.openings,
+      rooms: extractedAll.rooms,
+      label: 'Tầng 2 Import',
+      targetMode: 'new_floor',
+    });
+    expect(useKuboStore.getState().project.floors.length).toBe(2);
+    expect(useKuboStore.getState().activeFloorIndex).toBe(1);
+    expect(useKuboStore.getState().project.floors[1].walls.length).toBe(6);
   });
 });

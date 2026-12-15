@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FolderOpen,
   LayoutGrid,
+  Map as MapIcon,
   Moon,
   PanelRightClose,
   PanelRightOpen,
@@ -58,6 +59,7 @@ export const TopBar: React.FC = () => {
     saveCurrentProject,
     setProjectModalMode,
     setImportModelModalOpen,
+    setFloorplanImportModalOpen,
     rightPanelOpen,
     toggleRightPanel,
     setMobileSheetOpen,
@@ -85,6 +87,7 @@ export const TopBar: React.FC = () => {
       saveCurrentProject: s.saveCurrentProject,
       setProjectModalMode: s.setProjectModalMode,
       setImportModelModalOpen: s.setImportModelModalOpen,
+      setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
       setMobileSheetOpen: s.setMobileSheetOpen,
@@ -242,6 +245,21 @@ export const TopBar: React.FC = () => {
                     Lưu dự án vào máy
                   </span>
                   <kbd className="text-[10px] font-mono text-ink-muted">Ctrl+S</kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setFloorplanImportModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
+                >
+                  <MapIcon className="w-4 h-4 text-emerald-500" />
+                  <div>
+                    <div>Import Mặt bằng (Ảnh / AutoCAD .DXF)</div>
+                    <div className="text-[10px] text-ink-muted">Tách tường & nhận diện phòng từ ảnh hoặc file CAD</div>
+                  </div>
                 </button>
 
                 <button

@@ -43,7 +43,9 @@ import {
 } from '../core/models/customModelLoader';
 import {
   extractFloorplanFromDxf,
+  isLikelyFloorplanDxf,
   parseDxfText,
+  selectDefaultFloorplanLayers,
   selectDefaultItemLayers,
   type DxfFloorplanResult,
   type DxfItemOrientation,
@@ -106,7 +108,7 @@ export const ImportModelModal: React.FC = () => {
     setImportModelModalOpen,
     addCustomModelToLibrary,
     addCustomModelInstance,
-    applyImportedDxfFloorplan,
+    applyImportedFloorplan,
     setActiveTool,
     setActiveCustomModel,
   } = useKuboStore(
@@ -117,7 +119,7 @@ export const ImportModelModal: React.FC = () => {
       setImportModelModalOpen: s.setImportModelModalOpen,
       addCustomModelToLibrary: s.addCustomModelToLibrary,
       addCustomModelInstance: s.addCustomModelInstance,
-      applyImportedDxfFloorplan: s.applyImportedDxfFloorplan,
+      applyImportedFloorplan: s.applyImportedFloorplan,
       setActiveTool: s.setActiveTool,
       setActiveCustomModel: s.setActiveCustomModel,
     }))
@@ -693,11 +695,13 @@ export const ImportModelModal: React.FC = () => {
         const text = new TextDecoder().decode(arrayBuf);
         const doc = parseDxfText(text);
         setDxfDoc(doc);
-        // Default to Item/Object 3D mode with annotation layers (DIM/TEXT/DEFPOINTS) auto-excluded
-        setDxfMode('asset');
+        const likelyPlan = isLikelyFloorplanDxf(doc);
+        setDxfMode(likelyPlan ? 'floorplan' : 'asset');
         setDxfOrientation('plan');
         setDxfSolidFill(true);
-        setSelectedDxfLayers(selectDefaultItemLayers(doc.layers));
+        setSelectedDxfLayers(
+          likelyPlan ? selectDefaultFloorplanLayers(doc.layers) : selectDefaultItemLayers(doc.layers)
+        );
       } else {
         setOriginalImageBackup(null);
         setGeminiResult(null);
@@ -1278,7 +1282,14 @@ export const ImportModelModal: React.FC = () => {
       setError('Không tìm thấy đoạn tường nào trong các layer đã chọn. Hãy chọn thêm layer hoặc kiểm tra đơn vị bản vẽ.');
       return;
     }
-    applyImportedDxfFloorplan(dxfFloorplan.walls, dxfFloorplan.rooms, name.trim() || undefined);
+    applyImportedFloorplan({
+      walls: dxfFloorplan.walls,
+      openings: dxfFloorplan.openings,
+      rooms: dxfFloorplan.rooms,
+      structures: dxfFloorplan.structures,
+      label: name.trim() || undefined,
+      targetMode: 'replace',
+    });
   };
 
   const isCad2DExtrudable = format === 'dxf' || format === 'svg';

@@ -12,6 +12,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
@@ -31,6 +32,7 @@ export const BlueprintUnderlayPanel: React.FC = () => {
     setFloorUnderlay,
     updateFloorUnderlay,
     removeFloorUnderlay,
+    setFloorplanImportModalOpen,
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
@@ -45,6 +47,7 @@ export const BlueprintUnderlayPanel: React.FC = () => {
       setFloorUnderlay: s.setFloorUnderlay,
       updateFloorUnderlay: s.updateFloorUnderlay,
       removeFloorUnderlay: s.removeFloorUnderlay,
+      setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       showToast: s.showToast,
     }))
   );
@@ -229,6 +232,19 @@ export const BlueprintUnderlayPanel: React.FC = () => {
                 ? 'Đang chọn 2 điểm trên 2D... (Nhấn để hủy)'
                 : 'Hiệu chuẩn tỷ lệ thực bằng 2 điểm'}
             </span>
+          </button>
+
+          {/* Auto-vectorize walls directly from this underlay */}
+          <button
+            type="button"
+            onClick={() => {
+              setUnderlayPanelOpen(false);
+              setFloorplanImportModalOpen(true, { fromUnderlay: true });
+            }}
+            className="w-full h-8 px-3 rounded-xl border border-emerald-500/45 bg-emerald-600/15 hover:bg-emerald-600 text-emerald-400 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Tự động dựng tường từ ảnh này</span>
           </button>
 
           {/* Opacity Slider */}

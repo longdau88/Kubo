@@ -334,6 +334,8 @@ interface KuboStoreState {
   defaultDrawPhase: WallPhase;
   furniturePanelOpen: boolean;
   importModelModalOpen: boolean;
+  floorplanImportModalOpen: boolean;
+  floorplanImportFromUnderlay: boolean;
   activeFurniturePresetId: FurniturePresetId;
   activeCustomModelId: string | null;
   furniturePlaceRotation: number;
@@ -401,6 +403,7 @@ interface KuboStoreState {
   // Furniture Library & Custom 3D Models CRUD actions
   setFurniturePanelOpen: (open: boolean) => void;
   setImportModelModalOpen: (open: boolean) => void;
+  setFloorplanImportModalOpen: (open: boolean, options?: { fromUnderlay?: boolean }) => void;
   setActiveFurniturePreset: (presetId: FurniturePresetId, activateTool?: boolean) => void;
   setActiveCustomModel: (modelId: string, activateTool?: boolean) => void;
   rotateFurniturePlacement: () => void;
@@ -414,6 +417,15 @@ interface KuboStoreState {
   deleteFurniture: (id: string) => void;
 
   applyNormalizedScan: (result: NormalizedScanResult, scanLabel?: string) => void;
+  applyImportedFloorplan: (payload: {
+    walls: WallElement[];
+    openings?: OpeningElement[];
+    rooms: RoomSpace[];
+    structures?: StructureElement[];
+    underlay?: BlueprintUnderlay | null;
+    label?: string;
+    targetMode?: 'replace' | 'merge' | 'new_floor';
+  }) => void;
   applyImportedDxfFloorplan: (walls: WallElement[], rooms: RoomSpace[], label?: string) => void;
 
   setDisplayUnit: (unit: DisplayUnit) => void;
@@ -530,6 +542,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     defaultDrawPhase: 'new',
     furniturePanelOpen: false,
     importModelModalOpen: false,
+    floorplanImportModalOpen: false,
+    floorplanImportFromUnderlay: false,
     activeFurniturePresetId: 'sofa_3',
     activeCustomModelId: null,
     furniturePlaceRotation: 0,
@@ -712,6 +726,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     // --- FURNITURE LIBRARY & CUSTOM 3D MODELS CRUD ACTIONS ---
     setFurniturePanelOpen: (open) => set({ furniturePanelOpen: open }),
     setImportModelModalOpen: (open) => set({ importModelModalOpen: open }),
+    setFloorplanImportModalOpen: (open, options) =>
+      set({
+        floorplanImportModalOpen: open,
+        floorplanImportFromUnderlay: open ? Boolean(options?.fromUnderlay) : false,
+      }),
     setActiveFurniturePreset: (presetId, activateTool = true) =>
       set((s) => ({
         activeFurniturePresetId: presetId,
@@ -947,39 +966,123 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       triggerToast(`Đã dựng mặt bằng từ quét 3D (${result.walls.length} tường, ${result.rooms.length} phòng)`);
     },
 
-    applyImportedDxfFloorplan: (walls, rooms, label) => {
+    applyImportedFloorplan: (payload) => {
+      const {
+        walls,
+        openings = [],
+        rooms,
+        structures = [],
+        underlay,
+        label,
+        targetMode = 'replace',
+      } = payload;
       if (walls.length === 0) return;
+
       const hist = pushHistory();
-      const currName = get().project.name;
+      const currProject = get().project;
+      const currName = currProject.name;
       const shouldRename =
         Boolean(label) &&
         (currName === 'Công trình khảo sát mới' || currName.startsWith('Công trình khảo sát #'));
-      const next = updateFloorAt(
-        {
-          ...get().project,
-          name: shouldRename && label ? label : currName,
-        },
-        get().activeFloorIndex,
-        (fl) => ({
-          ...fl,
-          defaultCeilingHeight: walls[0]?.height ?? fl.defaultCeilingHeight,
+
+      if (underlay?.dataUrl) {
+        void saveMediaDataUrl(underlay.id, underlay.dataUrl);
+      }
+
+      const ceilingH = walls[0]?.height ?? 2.8;
+      let nextProject: KuboProject = {
+        ...currProject,
+        name: shouldRename && label ? label : currName,
+      };
+      let nextFloorIndex = get().activeFloorIndex;
+
+      if (targetMode === 'new_floor') {
+        const idx = currProject.floors.length;
+        const prevTop = currProject.floors[idx - 1];
+        const nextElev = prevTop ? roundToMm(prevTop.elevation + prevTop.defaultCeilingHeight) : 0;
+        const newFloor: FloorLevel = {
+          id: `floor-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          name: label?.trim() || `Tầng ${idx + 1}`,
+          elevation: nextElev,
+          defaultCeilingHeight: ceilingH,
           walls,
-          openings: [],
+          openings,
           rooms,
-        })
-      );
-      const normalized = { ...next, floors: recalculateElevations(next.floors) };
+          pins: [],
+          furniture: [],
+          structures,
+          underlay: underlay ?? null,
+        };
+        nextProject = {
+          ...nextProject,
+          floors: recalculateElevations([...currProject.floors, newFloor]),
+          updatedAt: new Date().toISOString(),
+        };
+        nextFloorIndex = nextProject.floors.length - 1;
+      } else if (targetMode === 'merge') {
+        nextProject = updateFloorAt(nextProject, nextFloorIndex, (fl) => {
+          const mergedWalls = [...fl.walls, ...walls];
+          const mergedOpenings = [...fl.openings, ...openings];
+          const mergedStructures = [...(fl.structures ?? []), ...structures];
+          const mergedRooms = detectClosedRooms(mergedWalls, fl.rooms);
+          return {
+            ...fl,
+            walls: mergedWalls,
+            openings: mergedOpenings,
+            rooms: mergedRooms,
+            structures: mergedStructures,
+            underlay: underlay !== undefined ? underlay : fl.underlay ?? null,
+          };
+        });
+        nextProject = {
+          ...nextProject,
+          floors: recalculateElevations(nextProject.floors),
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        nextProject = updateFloorAt(nextProject, nextFloorIndex, (fl) => ({
+          ...fl,
+          defaultCeilingHeight: ceilingH,
+          walls,
+          openings,
+          rooms,
+          structures: structures.length > 0 ? structures : [],
+          underlay: underlay !== undefined ? underlay : fl.underlay ?? null,
+        }));
+        nextProject = {
+          ...nextProject,
+          floors: recalculateElevations(nextProject.floors),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
       set({
         ...hist,
-        project: normalized,
+        project: nextProject,
+        activeFloorIndex: nextFloorIndex,
         isDirty: true,
         selection: walls[0] ? { type: 'wall', id: walls[0].id } : null,
         activeTool: 'select',
         rightTab: 'boq',
         importModelModalOpen: false,
+        floorplanImportModalOpen: false,
+        floorplanImportFromUnderlay: false,
+        underlayPanelOpen: false,
         cameraFitNonce: get().cameraFitNonce + 1,
       });
-      triggerToast(`Đã dựng mặt bằng AutoCAD (${walls.length} tường, ${rooms.length} phòng)`);
+
+      const opSuffix = openings.length > 0 ? `, ${openings.length} cửa` : '';
+      const strSuffix = structures.length > 0 ? `, ${structures.length} cột/kết cấu` : '';
+      triggerToast(`Đã dựng mặt bằng (${walls.length} tường, ${rooms.length} phòng${opSuffix}${strSuffix})`);
+    },
+
+    applyImportedDxfFloorplan: (walls, rooms, label) => {
+      get().applyImportedFloorplan({
+        walls,
+        rooms,
+        label,
+        targetMode: 'replace',
+      });
     },
 
     setDisplayUnit: (unit) => {

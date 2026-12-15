@@ -7,6 +7,7 @@ import {
   Filter,
   ImagePlus,
   Layers,
+  Map as MapIcon,
   Plus,
   Redo2,
   Trash2,
@@ -72,6 +73,7 @@ export const DesignBar: React.FC = () => {
     setDefaultDrawPhase,
     underlayPanelOpen,
     setUnderlayPanelOpen,
+    setFloorplanImportModalOpen,
     undo,
     redo,
     pastCount,
@@ -94,6 +96,7 @@ export const DesignBar: React.FC = () => {
       setDefaultDrawPhase: s.setDefaultDrawPhase,
       underlayPanelOpen: s.underlayPanelOpen,
       setUnderlayPanelOpen: s.setUnderlayPanelOpen,
+      setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       undo: s.undo,
       redo: s.redo,
       pastCount: s.past.length,
@@ -347,6 +350,17 @@ export const DesignBar: React.FC = () => {
         >
           <ImagePlus className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden sm:inline">{hasUnderlay ? 'Ảnh nền ✓' : 'Ảnh nền'}</span>
+        </button>
+
+        {/* Import Floorplan (Image / CAD DXF) -> Auto Build Floorplan */}
+        <button
+          type="button"
+          onClick={() => setFloorplanImportModalOpen(true)}
+          title="Import bản vẽ mặt bằng (Ảnh hoặc AutoCAD .DXF) để tự động dựng thành mặt bằng 2D & 3D"
+          className="h-7 px-2 rounded-lg border border-emerald-500/45 bg-emerald-600/12 hover:bg-emerald-600 hover:text-white text-emerald-400 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+        >
+          <MapIcon className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Import Mặt bằng</span>
         </button>
       </div>
 

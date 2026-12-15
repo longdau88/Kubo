@@ -3,14 +3,27 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   callGeminiDatasheetApi,
+  callGeminiFloorplanApi,
   callGeminiRefineCadApi,
   type Ai3dProvider,
   type GeminiCadPartSpec,
   type GeminiDatasheetAnalysis,
+  type GeminiFloorplanAnalysis,
+  type GeminiFloorplanOpeningSpec,
+  type GeminiFloorplanRoomLabel,
+  type GeminiFloorplanWallSpec,
 } from './ai3dProxyHandler';
 import type { NormalizedCropRect } from '../schema/kuboSchema';
 
-export type { Ai3dProvider, GeminiCadPartSpec, GeminiDatasheetAnalysis };
+export type {
+  Ai3dProvider,
+  GeminiCadPartSpec,
+  GeminiDatasheetAnalysis,
+  GeminiFloorplanAnalysis,
+  GeminiFloorplanOpeningSpec,
+  GeminiFloorplanRoomLabel,
+  GeminiFloorplanWallSpec,
+};
 
 export type Ai3dProviderSelection = 'auto' | Ai3dProvider;
 
@@ -304,6 +317,56 @@ export async function analyzeDatasheetWithGemini(
     throw new DOMException('Aborted', 'AbortError');
   }
   return callGeminiDatasheetApi(key, imageDataUrl);
+}
+
+/**
+ * Analyze a 2D architectural floorplan image with Gemini Vision via `/api/ai-3d`
+ * (with direct browser fallback on static deployments).
+ */
+export async function analyzeFloorplanWithGemini(
+  imageDataUrl: string,
+  geminiApiKey: string,
+  signal?: AbortSignal
+): Promise<GeminiFloorplanAnalysis> {
+  const key = geminiApiKey.trim();
+  if (!key) {
+    throw new Error('Vui lòng nhập Gemini API Key trước khi phân tích mặt bằng bằng AI.');
+  }
+
+  try {
+    const res = await fetch('/api/ai-3d', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        action: 'gemini_floorplan',
+        apiKey: key,
+        imageDataUrl,
+      }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        result?: GeminiFloorplanAnalysis;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.result) {
+        throw new Error(json.error || `Lỗi phân tích mặt bằng Gemini (HTTP ${res.status})`);
+      }
+      return json.result;
+    }
+  } catch (err) {
+    if (!isFetchNetworkError(err)) {
+      throw err;
+    }
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  return callGeminiFloorplanApi(key, imageDataUrl);
 }
 
 function orientGeometryAlongAxis(geo: THREE.BufferGeometry, axis: 'x' | 'y' | 'z'): void {
