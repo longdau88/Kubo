@@ -33,6 +33,7 @@ export function calculateFloorsBOQ(
   let windowAreaTotal = 0;
   let doorWidthTotal = 0;
   let totalFloorArea = 0;
+  let totalCeilingArea = 0;
   let totalPerimeter = 0;
   let roomCount = 0;
   let pinCount = 0;
@@ -69,6 +70,8 @@ export function calculateFloorsBOQ(
         if (op.type === 'door') {
           doorCount += 1;
           doorWidthTotal += op.width;
+        } else if (op.type === 'arch') {
+          doorWidthTotal += op.width;
         } else if (op.type === 'window') {
           windowCount += 1;
           windowAreaTotal += area;
@@ -91,16 +94,44 @@ export function calculateFloorsBOQ(
       paintAreaByMat.set(paintMatId, currentPaint + netOne * 2);
     }
 
-    // Floor area & skirting (omit when exclusively inspecting demolition scope)
+    // Floor area, ceilings & skirting (omit when exclusively inspecting demolition scope)
     if (phaseFilter !== 'demolish') {
       roomCount += floor.rooms.length;
+      let largestRoomArea = 0;
+      let hasFullHeightRoomCeiling = false;
+
       for (const room of floor.rooms) {
         const area = polygonArea(room.polygon);
         const perim = polygonPerimeter(room.polygon);
         totalFloorArea += area;
         totalPerimeter += perim;
+        if (area > largestRoomArea) largestRoomArea = area;
         const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
         floorAreaByMat.set(room.floorMaterialId, cur + area);
+
+        if (room.ceilingType && room.ceilingType !== 'none') {
+          totalCeilingArea += area;
+          const roomCeilH = room.ceilingHeight ?? floor.defaultCeilingHeight;
+          if (roomCeilH >= floor.defaultCeilingHeight - 0.15) {
+            hasFullHeightRoomCeiling = true;
+          }
+        }
+      }
+
+      // Overarching floor/warehouse roof ceiling (e.g., pitched metal or truss roof over outer walls)
+      if (floor.ceilingType && floor.ceilingType !== 'none' && !hasFullHeightRoomCeiling && floor.walls.length >= 3) {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const w of floor.walls) {
+          minX = Math.min(minX, w.start.x, w.end.x);
+          maxX = Math.max(maxX, w.start.x, w.end.x);
+          minY = Math.min(minY, w.start.y, w.end.y);
+          maxY = Math.max(maxY, w.start.y, w.end.y);
+        }
+        const envArea = Math.max(0, (maxX - minX) * (maxY - minY));
+        totalCeilingArea += largestRoomArea > 0 ? largestRoomArea : envArea;
       }
     }
 
@@ -207,6 +238,24 @@ export function calculateFloorsBOQ(
     });
   }
 
+  // 3b. Ceiling finishes (only billed when rooms or floor explicitly configure a 3D ceiling)
+  if (totalCeilingArea > 0.01) {
+    const mat = findMatByCategory('ceiling');
+    const unitPrice = mat?.unitPrice ?? 265000;
+    const qty = round2(totalCeilingArea);
+    lineItems.push({
+      id: 'boq-ceiling',
+      code: `HM-${String(idx++).padStart(2, '0')}`,
+      name: mat?.name ?? 'Trần hoàn thiện / Mái kho',
+      category: 'ceiling',
+      quantity: qty,
+      unit: 'm2',
+      unitPrice,
+      totalPrice: Math.round(qty * unitPrice),
+      formulaNote: '∑ Diện tích trần các phòng & mái tầng đã cấu hình',
+    });
+  }
+
   // 4. Skirting / Baseboard
   if (totalSkirtingLength > 0.1) {
     const mat = findMatByCategory('skirting');
@@ -285,6 +334,7 @@ export function calculateFloorsBOQ(
     netPaintArea: round2(netPaintArea),
     wallMasonryVolume: round2(wallMasonryVolume),
     totalFloorArea: round2(totalFloorArea),
+    totalCeilingArea: round2(totalCeilingArea),
     totalSkirtingLength: round2(totalSkirtingLength),
     doorCount,
     windowCount,
@@ -350,6 +400,9 @@ export function exportBOQToCSV(project: KuboProject, boq: BOQSummary): string {
     [],
     ['TỔNG DỰ TOÁN SƠ BỘ', escapeCsvCell(project.name), '', '', '', String(boq.grandTotal), ''],
     ['Diện tích sàn tổng', '', boq.totalFloorArea.toFixed(2), 'm2', '', '', ''],
+    ...(boq.totalCeilingArea > 0
+      ? [['Diện tích trần hoàn thiện', '', boq.totalCeilingArea.toFixed(2), 'm2', '', '', '']]
+      : []),
     ['Diện tích sơn tường 2 mặt (đã trừ cửa)', '', boq.netPaintArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích ô cửa đã trừ (1 mặt)', '', boq.openingDeductionOneFace.toFixed(2), 'm2', '', '', ''],
     ['Diện tích tường đập phá', '', boq.demolishWallArea.toFixed(2), 'm2', '', '', ''],

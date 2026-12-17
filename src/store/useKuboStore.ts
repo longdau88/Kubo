@@ -5,14 +5,18 @@ import {
   createSampleApartmentProject,
   type BlueprintUnderlay,
   type CaptureSource,
+  type CeilingType,
+  type CeilingViewMode,
   type CustomModelAsset,
   type DisplayUnit,
+  type DoorVariant,
   type FloorLevel,
   type FurnitureElement,
   type FurniturePresetId,
   type KuboProject,
   type OpeningElement,
   type OpeningType,
+  type OpeningVariant,
   type PhaseFilter,
   type PinCategory,
   type PinPhoto,
@@ -25,13 +29,17 @@ import {
   type StructureType,
   type WallElement,
   type WallPhase,
+  type WindowVariant,
 } from '../core/schema/kuboSchema';
 import {
   detectClosedRooms,
+  distance2D,
+  polygonCentroid,
   roundToMm,
   wallAngle,
   wallLength,
 } from '../core/geometry/geometryEngine';
+import { getDoorPreset, getWindowPreset } from '../core/architecture/architecturalCatalog';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
   ensureCustomModelLoaded,
@@ -131,7 +139,7 @@ function sanitizeImportedProject(parsed: KuboProject): KuboProject {
     : [];
   const safeFloors: FloorLevel[] = parsed.floors.map((fl, idx) => {
     const ceiling = Number(fl?.defaultCeilingHeight);
-    const safeCeiling = Number.isFinite(ceiling) && ceiling >= 1.5 && ceiling <= 12 ? ceiling : 2.8;
+    const safeCeiling = Number.isFinite(ceiling) && ceiling >= 1.5 && ceiling <= 20 ? ceiling : 2.8;
     const rawUnderlay = fl?.underlay;
     const safeUnderlay = rawUnderlay
       ? {
@@ -155,6 +163,8 @@ function sanitizeImportedProject(parsed: KuboProject): KuboProject {
       name: typeof fl?.name === 'string' && fl.name.trim() ? fl.name : `Tầng ${idx + 1}`,
       elevation: Number.isFinite(Number(fl?.elevation)) ? Number(fl.elevation) : 0,
       defaultCeilingHeight: safeCeiling,
+      ...(fl?.ceilingType ? { ceilingType: fl.ceilingType } : {}),
+      ...(fl?.ceilingColor ? { ceilingColor: fl.ceilingColor } : {}),
       walls: Array.isArray(fl?.walls) ? fl.walls : [],
       openings: Array.isArray(fl?.openings) ? fl.openings : [],
       rooms: Array.isArray(fl?.rooms) ? fl.rooms : [],
@@ -358,6 +368,10 @@ interface KuboStoreState {
   orthoSnap: boolean;
   gridSnap: boolean;
   defaultWallThickness: number;
+  defaultDrawWallHeight: number | null;
+  activeDoorVariant: DoorVariant;
+  activeWindowVariant: WindowVariant;
+  ceilingViewMode: CeilingViewMode;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
   projectModalMode: 'new' | 'open' | null;
@@ -378,6 +392,10 @@ interface KuboStoreState {
   toggleOrthoSnap: () => void;
   toggleGridSnap: () => void;
   setDefaultWallThickness: (thicknessM: number) => void;
+  setDefaultDrawWallHeight: (heightM: number | null) => void;
+  setActiveDoorVariant: (variant: DoorVariant) => void;
+  setActiveWindowVariant: (variant: WindowVariant) => void;
+  setCeilingViewMode: (mode: CeilingViewMode) => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
@@ -390,7 +408,10 @@ interface KuboStoreState {
   // Multi-Floor actions
   setActiveFloorIndex: (index: number) => void;
   addFloor: (options?: { name?: string; copyWallsFromActive?: boolean; ceilingHeight?: number }) => void;
-  updateFloorMeta: (index: number, patch: Partial<Pick<FloorLevel, 'name' | 'defaultCeilingHeight'>>) => void;
+  updateFloorMeta: (
+    index: number,
+    patch: Partial<Pick<FloorLevel, 'name' | 'defaultCeilingHeight' | 'ceilingType' | 'ceilingColor'>>
+  ) => void;
   deleteFloor: (index: number) => void;
   toggleShowAllFloors3D: () => void;
   toggleShowBelowFloorGhost2D: () => void;
@@ -443,11 +464,20 @@ interface KuboStoreState {
   setWallLengthExact: (id: string, lengthMeters: number) => void;
   deleteWall: (id: string) => void;
 
-  addOpening: (wallId: string, type: OpeningType, offsetFromStart: number) => OpeningElement | null;
+  addOpening: (
+    wallId: string,
+    type: OpeningType,
+    offsetFromStart: number,
+    opts?: { variant?: OpeningVariant }
+  ) => OpeningElement | null;
   updateOpening: (id: string, patch: Partial<OpeningElement>) => void;
   deleteOpening: (id: string) => void;
 
-  updateRoom: (id: string, patch: Partial<Pick<RoomSpace, 'name' | 'floorMaterialId'>>) => void;
+  updateRoom: (
+    id: string,
+    patch: Partial<Pick<RoomSpace, 'name' | 'floorMaterialId' | 'ceilingType' | 'ceilingHeight' | 'ceilingColor'>>
+  ) => void;
+  syncRoomWallsHeight: (roomId: string, heightMeters: number) => number;
 
   addPin: (position: Point3D, category?: PinCategory) => SitePin;
   updatePin: (id: string, patch: Partial<SitePin>) => void;
@@ -564,6 +594,10 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     orthoSnap: true,
     gridSnap: true,
     defaultWallThickness: 0.15,
+    defaultDrawWallHeight: null,
+    activeDoorVariant: 'single',
+    activeWindowVariant: 'casement_2',
+    ceilingViewMode: 'xray',
     laserPanelOpen: false,
     scanModalOpen: false,
     projectModalMode: null,
@@ -591,6 +625,14 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     toggleOrthoSnap: () => set((s) => ({ orthoSnap: !s.orthoSnap })),
     toggleGridSnap: () => set((s) => ({ gridSnap: !s.gridSnap })),
     setDefaultWallThickness: (thicknessM) => set({ defaultWallThickness: thicknessM }),
+    setDefaultDrawWallHeight: (heightM) =>
+      set({
+        defaultDrawWallHeight:
+          heightM === null ? null : roundToMm(Math.max(1.0, Math.min(15.0, heightM))),
+      }),
+    setActiveDoorVariant: (variant) => set({ activeDoorVariant: variant }),
+    setActiveWindowVariant: (variant) => set({ activeWindowVariant: variant }),
+    setCeilingViewMode: (mode) => set({ ceilingViewMode: mode }),
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
@@ -669,11 +711,13 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         if (idx !== index) return f;
         const nextCeiling =
           patch.defaultCeilingHeight !== undefined
-            ? Math.max(1.8, Math.min(8.0, patch.defaultCeilingHeight))
+            ? Math.max(1.8, Math.min(15.0, patch.defaultCeilingHeight))
             : f.defaultCeilingHeight;
         return {
           ...f,
           ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.ceilingType !== undefined ? { ceilingType: patch.ceilingType as CeilingType } : {}),
+          ...(patch.ceilingColor !== undefined ? { ceilingColor: patch.ceilingColor } : {}),
           defaultCeilingHeight: nextCeiling,
         };
       });
@@ -953,17 +997,29 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         })
       );
       const normalized = { ...next, floors: recalculateElevations(next.floors) };
+      const currView = get().viewMode;
+      const nextViewMode: ViewMode =
+        currView === '2d'
+          ? typeof window !== 'undefined' && window.innerWidth < 900
+            ? '3d'
+            : 'split'
+          : currView;
       set({
         ...hist,
         project: normalized,
         isDirty: true,
         selection: result.walls[0] ? { type: 'wall', id: result.walls[0].id } : null,
         activeTool: 'select',
+        viewMode: nextViewMode,
         rightTab: 'boq',
         scanModalOpen: false,
         cameraFitNonce: get().cameraFitNonce + 1,
       });
-      triggerToast(`Đã dựng mặt bằng từ quét 3D (${result.walls.length} tường, ${result.rooms.length} phòng)`);
+      triggerToast(
+        `Đã chuyển mô hình quét vào 3D (${result.walls.length} tường, ${result.rooms.length} phòng${
+          result.openings.length > 0 ? `, ${result.openings.length} cửa` : ''
+        })`
+      );
     },
 
     applyImportedFloorplan: (payload) => {
@@ -1204,13 +1260,14 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const hist = pushHistory();
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const thickness = get().defaultWallThickness;
+      const wallHeight = get().defaultDrawWallHeight ?? floor.defaultCeilingHeight;
       const { phase } = resolvePhaseForNewElement();
       const newWall: WallElement = {
         id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         start: { x: roundToMm(start.x), y: roundToMm(start.y) },
         end: { x: roundToMm(end.x), y: roundToMm(end.y) },
         thickness,
-        height: floor.defaultCeilingHeight,
+        height: wallHeight,
         phase,
         materialId: 'mat-paint-white',
         captureSource,
@@ -1241,7 +1298,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const hist = pushHistory();
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const thickness = get().defaultWallThickness;
-      const h = floor.defaultCeilingHeight;
+      const h = get().defaultDrawWallHeight ?? floor.defaultCeilingHeight;
+      const isLowEnclosedRoom = h < floor.defaultCeilingHeight - 0.2;
+      const rectCenter: Point2D = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
       const { phase } = resolvePhaseForNewElement();
       const ts = Date.now();
 
@@ -1252,22 +1311,47 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         { id: `w-r-${ts}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
       ];
 
+      let matchedRoomId: string | null = null;
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => {
         const walls = [...fl.walls, ...rectWalls];
-        const rooms = detectClosedRooms(walls, fl.rooms);
+        let rooms = detectClosedRooms(walls, fl.rooms);
+        // Find the newly drawn rectangular room by centroid proximity
+        let bestIdx = -1;
+        let bestDist = 0.25;
+        rooms.forEach((r, idx) => {
+          const d = distance2D(polygonCentroid(r.polygon), rectCenter);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = idx;
+          }
+        });
+        if (bestIdx >= 0) {
+          matchedRoomId = rooms[bestIdx].id;
+          if (isLowEnclosedRoom && (!rooms[bestIdx].ceilingType || rooms[bestIdx].ceilingType === 'none')) {
+            rooms = rooms.map((r, idx) =>
+              idx === bestIdx
+                ? { ...r, ceilingType: 'flat_gypsum' as CeilingType, ceilingHeight: h }
+                : r
+            );
+          }
+        }
         return { ...fl, walls, rooms };
       });
 
       const activeAfter = getActiveFloor(next, get().activeFloorIndex);
-      const newestRoom = activeAfter.rooms[activeAfter.rooms.length - 1];
+      const targetRoom =
+        (matchedRoomId ? activeAfter.rooms.find((r) => r.id === matchedRoomId) : null) ??
+        activeAfter.rooms[activeAfter.rooms.length - 1];
       set({
         ...hist,
         project: next,
         isDirty: true,
-        selection: newestRoom ? { type: 'room', id: newestRoom.id } : null,
+        selection: targetRoom ? { type: 'room', id: targetRoom.id } : null,
       });
       triggerToast(
-        `Đã dựng phòng ${(maxX - minX).toFixed(2)}m × ${(maxY - minY).toFixed(2)}m`
+        isLowEnclosedRoom
+          ? `Đã dựng phòng kín ${(maxX - minX).toFixed(2)}m × ${(maxY - minY).toFixed(2)}m (Trần thấp ${h.toFixed(1)}m)`
+          : `Đã dựng phòng ${(maxX - minX).toFixed(2)}m × ${(maxY - minY).toFixed(2)}m`
       );
       return true;
     },
@@ -1347,30 +1431,60 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({ ...hist, project: next, isDirty: true, selection: null });
     },
 
-    addOpening: (wallId, type, offsetFromStart) => {
+    addOpening: (wallId, type, offsetFromStart, opts) => {
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const wall = floor.walls.find((w) => w.id === wallId);
       if (!wall) return null;
 
+      const isDoorLike = type === 'door' || type === 'arch';
+      const variant: OpeningVariant = opts?.variant
+        ? opts.variant
+        : isDoorLike
+        ? type === 'arch'
+          ? 'arch'
+          : get().activeDoorVariant
+        : get().activeWindowVariant;
+      const preset = isDoorLike
+        ? getDoorPreset(variant as DoorVariant)
+        : getWindowPreset(variant as WindowVariant);
+
       const len = wallLength(wall);
-      const width = type === 'door' ? 0.9 : 1.4;
+      const width = preset.defaultWidth;
       if (len < width + 0.15) return null;
 
       const clampedOffset = roundToMm(
         Math.max(width / 2 + 0.08, Math.min(len - width / 2 - 0.08, offsetFromStart))
       );
+      const presetSill = 'defaultSillHeight' in preset ? preset.defaultSillHeight : 0;
+      const sillHeight = roundToMm(
+        Math.min(presetSill, Math.max(0, wall.height - 0.5))
+      );
+      const height = roundToMm(
+        Math.max(0.4, Math.min(preset.defaultHeight, wall.height - sillHeight - 0.05))
+      );
 
       const hist = pushHistory();
-      const count = floor.openings.filter((o) => o.type === type).length + 1;
+      const openingType: OpeningType = variant === 'arch' ? 'arch' : type;
+      const count =
+        floor.openings.filter((o) => (isDoorLike ? o.type === 'door' || o.type === 'arch' : o.type === 'window'))
+          .length + 1;
+      const label =
+        variant === 'single'
+          ? `Cửa đi D${count}`
+          : variant === 'casement_2'
+          ? `Cửa sổ W${count}`
+          : `${preset.shortName} ${isDoorLike ? 'D' : 'W'}${count}`;
+
       const newOpening: OpeningElement = {
         id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         wallId,
-        type,
+        type: openingType,
+        variant,
         offsetFromStart: clampedOffset,
         width,
-        height: type === 'door' ? 2.15 : 1.4,
-        sillHeight: type === 'door' ? 0 : 0.9,
-        label: type === 'door' ? `Cửa đi D${count}` : `Cửa sổ W${count}`,
+        height,
+        sillHeight,
+        label,
       };
 
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
@@ -1413,6 +1527,66 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         rooms: fl.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
       }));
       set({ ...hist, project: next, isDirty: true });
+    },
+
+    syncRoomWallsHeight: (roomId, heightMeters) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const room = floor.rooms.find((r) => r.id === roomId);
+      if (!room || room.polygon.length < 3) return 0;
+
+      const safeH = roundToMm(Math.max(1.0, Math.min(15.0, heightMeters)));
+      const distPointToPolyBoundary = (pt: Point2D, poly: Point2D[]): number => {
+        let minD = Infinity;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const b = poly[(i + 1) % poly.length];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const lenSq = dx * dx + dy * dy;
+          const t =
+            lenSq < 1e-8
+              ? 0
+              : Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+          const px = a.x + t * dx;
+          const py = a.y + t * dy;
+          const d = Math.hypot(pt.x - px, pt.y - py);
+          if (d < minD) minD = d;
+        }
+        return minD;
+      };
+
+      const matchingWallIds = new Set<string>();
+      for (const w of floor.walls) {
+        const dStart = distPointToPolyBoundary(w.start, room.polygon);
+        const dEnd = distPointToPolyBoundary(w.end, room.polygon);
+        const mid: Point2D = { x: (w.start.x + w.end.x) / 2, y: (w.start.y + w.end.y) / 2 };
+        const dMid = distPointToPolyBoundary(mid, room.polygon);
+        if (dStart <= 0.15 && dEnd <= 0.15 && dMid <= 0.15) {
+          matchingWallIds.add(w.id);
+        }
+      }
+
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        walls: fl.walls.map((w) => (matchingWallIds.has(w.id) ? { ...w, height: safeH } : w)),
+        rooms: fl.rooms.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                ceilingHeight: safeH,
+                ceilingType: r.ceilingType && r.ceilingType !== 'none' ? r.ceilingType : 'flat_gypsum',
+              }
+            : r
+        ),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+      triggerToast(
+        matchingWallIds.size > 0
+          ? `Đã đồng bộ ${matchingWallIds.size} đoạn tường quanh "${room.name}" & trần về ${safeH.toFixed(2)}m`
+          : `Đã cập nhật cao độ trần "${room.name}" = ${safeH.toFixed(2)}m`
+      );
+      return matchingWallIds.size;
     },
 
     addPin: (position, category = 'note') => {

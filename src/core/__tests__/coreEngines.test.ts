@@ -14,6 +14,17 @@ import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../boq/bo
 import { exportFloorToDXF } from '../export/dxfExporter';
 import { FURNITURE_CATALOG, getFurniturePreset } from '../furniture/furnitureCatalog';
 import {
+  CEILING_PRESETS,
+  DOOR_PRESETS,
+  WINDOW_PRESETS,
+} from '../architecture/architecturalCatalog';
+import {
+  buildCeilingAssembly3D,
+  buildFloorRoof3DGroup,
+  buildOpening3DGroup,
+  computeRoomNestingDepth,
+} from '../architecture/openingAndCeiling3DBuilder';
+import {
   detectModelFormat,
   parseCustomModelBuffer,
   registerParsedCustomModel,
@@ -50,6 +61,15 @@ import {
   parseUploadedScanJson,
   type RawRoomScanPayload,
 } from '../scan/roomScanNormalizer';
+import {
+  appendCornerToArSession,
+  buildRawScanPayloadFromArSession,
+  createInitialArSession,
+  raycastPoseToFloorPlane,
+  raycastPoseToScannedWall,
+  sampleVideoEdgesTo3DPoints,
+  type ArCameraPose,
+} from '../scan/liveCameraArEngine';
 import {
   isAllowedFalQueueUrl,
   isAllowedGlbHost,
@@ -983,5 +1003,344 @@ describe('Kubo BIM-lite Core Engines', () => {
     expect(useKuboStore.getState().project.floors.length).toBe(2);
     expect(useKuboStore.getState().activeFloorIndex).toBe(1);
     expect(useKuboStore.getState().project.floors[1].walls.length).toBe(6);
+  });
+
+  it('handles real-world floorplan image challenges (colored floors + doorway gaps) and split-face AutoCAD DXF walls + TEXT room names', () => {
+    // 1. Brochure-style floorplan image: warm wooden floor fill (#D4A373) + black walls + 0.9m doorway gap in divider wall
+    const w = 240;
+    const h = 160;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      rgba[i * 4] = 252;
+      rgba[i * 4 + 1] = 252;
+      rgba[i * 4 + 2] = 252;
+      rgba[i * 4 + 3] = 255;
+    }
+    const fillBox = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          const idx = (y * w + x) * 4;
+          rgba[idx] = r;
+          rgba[idx + 1] = g;
+          rgba[idx + 2] = b;
+        }
+      }
+    };
+    // Colored wood floor inside apartment (should NOT become walls!)
+    fillBox(35, 30, 205, 130, 208, 162, 114);
+    // Dark structural walls (outer rectangle + interior divider with a 18px (~0.9m) doorway gap at y=68..86)
+    fillBox(30, 25, 210, 31, 20, 20, 20);
+    fillBox(30, 129, 210, 135, 20, 20, 20);
+    fillBox(30, 25, 36, 135, 20, 20, 20);
+    fillBox(204, 25, 210, 135, 20, 20, 20);
+    fillBox(117, 25, 123, 66, 20, 20, 20);
+    fillBox(117, 86, 123, 135, 20, 20, 20);
+
+    const brochureRes = extractFloorplanFromImageRGBA(rgba, w, h, {
+      style: 'filled',
+      ignoreColoredFills: true,
+      detectDoorGaps: true,
+      targetWidthMeters: 12.0,
+      wallHeight: 2.8,
+    });
+    expect(brochureRes.rooms.length).toBe(2);
+    expect(brochureRes.openings.length).toBeGreaterThanOrEqual(1);
+    expect(brochureRes.openings[0].type).toBe('door');
+
+    // 2. Gemini 0..1000 integer grounding scale auto-normalization
+    const geminiInt = normalizeGeminiFloorplanAnalysis({
+      widthMeters: 10,
+      walls: [
+        { x1: 100, y1: 100, x2: 900, y2: 100, thicknessM: 0.2 },
+        { x1: 900, y1: 100, x2: 900, y2: 700, thicknessM: 0.2 },
+      ],
+      openings: [{ type: 'door', x: 500, y: 100, widthM: 0.9 }],
+      roomLabels: [{ name: 'Phòng khách', x: 500, y: 400 }],
+    });
+    expect(geminiInt.walls[0].x1).toBeCloseTo(0.1, 3);
+    expect(geminiInt.walls[0].x2).toBeCloseTo(0.9, 3);
+    expect(geminiInt.openings[0].x).toBeCloseTo(0.5, 3);
+
+    // 3. Real-world AutoCAD DXF: 10m continuous outer wall + 2 split inner wall faces (200mm thick)
+    //    + interior T-junction partition with a 0.9m doorway gap containing a 90-deg ARC + TEXT/MTEXT room labels!
+    const realCadDxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // North exterior wall: continuous 10m outer face at y=6.0, split inner faces at y=5.8 (left 0.2..4.9, right 5.1..9.8)
+      '0', 'LINE', '8', 'A-WALL', '10', '0', '20', '6.0', '11', '10.0', '21', '6.0',
+      '0', 'LINE', '8', 'A-WALL', '10', '0.2', '20', '5.8', '11', '4.9', '21', '5.8',
+      '0', 'LINE', '8', 'A-WALL', '10', '5.1', '20', '5.8', '11', '9.8', '21', '5.8',
+      // South exterior wall: continuous 10m outer face at y=0.0, split inner faces at y=0.2
+      '0', 'LINE', '8', 'A-WALL', '10', '0', '20', '0.0', '11', '10.0', '21', '0.0',
+      '0', 'LINE', '8', 'A-WALL', '10', '0.2', '20', '0.2', '11', '4.9', '21', '0.2',
+      '0', 'LINE', '8', 'A-WALL', '10', '5.1', '20', '0.2', '11', '9.8', '21', '0.2',
+      // West exterior wall (200mm thick)
+      '0', 'LINE', '8', 'A-WALL', '10', '0.0', '20', '0.0', '11', '0.0', '21', '6.0',
+      '0', 'LINE', '8', 'A-WALL', '10', '0.2', '20', '0.2', '11', '0.2', '21', '5.8',
+      // East exterior wall (200mm thick)
+      '0', 'LINE', '8', 'A-WALL', '10', '10.0', '20', '0.0', '11', '10.0', '21', '6.0',
+      '0', 'LINE', '8', 'A-WALL', '10', '9.8', '20', '0.2', '11', '9.8', '21', '5.8',
+      // Interior partition at x=5.0 (200mm thick: x=4.9 & x=5.1) with 0.9m doorway gap at y=2.5..3.4!
+      '0', 'LINE', '8', 'A-WALL', '10', '4.9', '20', '0.2', '11', '4.9', '21', '2.5',
+      '0', 'LINE', '8', 'A-WALL', '10', '5.1', '20', '0.2', '11', '5.1', '21', '2.5',
+      '0', 'LINE', '8', 'A-WALL', '10', '4.9', '20', '3.4', '11', '4.9', '21', '5.8',
+      '0', 'LINE', '8', 'A-WALL', '10', '5.1', '20', '3.4', '11', '5.1', '21', '5.8',
+      // 90-deg door swing ARC inside the 0.9m partition gap (center at (5.0, 2.5), radius 0.9)
+      '0', 'ARC', '8', 'A-DOOR', '10', '5.0', '20', '2.5', '40', '0.9', '50', '0', '51', '90',
+      // Room labels via TEXT and MTEXT
+      '0', 'TEXT', '8', 'A-TEXT', '10', '2.5', '20', '3.0', '40', '0.25', '1', 'PHONG KHACH',
+      '0', 'MTEXT', '8', 'A-TEXT', '10', '7.5', '20', '3.0', '40', '0.25', '1', '{\\fArial|b1;PHONG NGU 1}',
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+
+    const realDoc = parseDxfText(realCadDxf);
+    expect(realDoc.texts.length).toBe(2);
+    expect(realDoc.texts[1].text).toBe('PHONG NGU 1');
+
+    const realExtracted = extractFloorplanFromDxf(realDoc, {
+      unitOverride: 'm',
+      mergeDoubleWalls: true,
+      extractOpeningsAndStructures: true,
+    });
+    expect(realExtracted.rooms.length).toBe(2);
+    expect(realExtracted.rooms.map((r) => r.name).sort()).toEqual(['PHONG KHACH', 'PHONG NGU 1']);
+    expect(realExtracted.openings.length).toBe(1);
+    expect(realExtracted.openings[0].type).toBe('door');
+    expect(realExtracted.openings[0].width).toBeCloseTo(0.9, 1);
+  });
+
+  it('builds all 7 door variants, 6 window variants, 6 ceiling assemblies, and supports low-ceiling enclosed rooms inside a tall warehouse', () => {
+    // 1. Every door & window variant produces valid non-empty 3D geometry
+    for (const preset of DOOR_PRESETS) {
+      const grp = buildOpening3DGroup(
+        {
+          id: `test-d-${preset.id}`,
+          wallId: 'w-test',
+          type: preset.id === 'arch' ? 'arch' : 'door',
+          variant: preset.id,
+          offsetFromStart: 2.5,
+          width: preset.defaultWidth,
+          height: preset.defaultHeight,
+          sillHeight: 0,
+        },
+        0.2,
+        { isActiveFloor: true }
+      );
+      const bb = new THREE.Box3().setFromObject(grp);
+      expect(bb.isEmpty()).toBe(false);
+    }
+
+    for (const preset of WINDOW_PRESETS) {
+      const grp = buildOpening3DGroup(
+        {
+          id: `test-w-${preset.id}`,
+          wallId: 'w-test',
+          type: 'window',
+          variant: preset.id,
+          offsetFromStart: 2.5,
+          width: preset.defaultWidth,
+          height: preset.defaultHeight,
+          sillHeight: preset.defaultSillHeight,
+        },
+        0.2,
+        { isActiveFloor: true }
+      );
+      const bb = new THREE.Box3().setFromObject(grp);
+      expect(bb.isEmpty()).toBe(false);
+    }
+
+    // 2. Every non-empty ceiling type produces valid 3D geometry at target elevation
+    const testPoly = [
+      { x: 0, y: 0 },
+      { x: 6, y: 0 },
+      { x: 6, y: 4 },
+      { x: 0, y: 4 },
+    ];
+    for (const cp of CEILING_PRESETS) {
+      if (cp.id === 'none') continue;
+      const ceilGrp = buildCeilingAssembly3D(testPoly, cp.id, 3.2, { opacity: 1 });
+      expect(ceilGrp).not.toBeNull();
+      const bb = new THREE.Box3().setFromObject(ceilGrp!);
+      expect(bb.isEmpty()).toBe(false);
+      expect(bb.max.y).toBeGreaterThanOrEqual(3.2);
+    }
+
+    // 3. Warehouse (16m × 10m, 6.5m tall walls + pitched_metal roof) with enclosed 4m × 3m office (2.8m walls & ceiling)
+    const store = useKuboStore.getState();
+    store.createBlankProject({ name: 'Nhà kho A1', ceilingHeight: 6.5 });
+    useKuboStore.getState().updateFloorMeta(0, { ceilingType: 'pitched_metal' });
+    useKuboStore.getState().setDefaultDrawWallHeight(null);
+
+    // Draw 16m × 10m warehouse outer shell (6.5m tall)
+    expect(useKuboStore.getState().addRectangularRoom({ x: 0, y: 0 }, { x: 16, y: 10 })).toBe(true);
+
+    // Place a 3.0m × 3.2m industrial roller door & a high warehouse louver window on the 16m outer wall
+    const warehouseFloor1 = useKuboStore.getState().project.floors[0];
+    const outerWall = warehouseFloor1.walls[0];
+    expect(outerWall.height).toBeCloseTo(6.5, 2);
+
+    const roller = useKuboStore.getState().addOpening(outerWall.id, 'door', 8.0, { variant: 'roller' });
+    expect(roller).not.toBeNull();
+    expect(roller!.variant).toBe('roller');
+    expect(roller!.width).toBeCloseTo(3.0, 2);
+    expect(roller!.height).toBeCloseTo(3.2, 2);
+
+    const louver = useKuboStore.getState().addOpening(outerWall.id, 'window', 3.0, { variant: 'louver' });
+    expect(louver).not.toBeNull();
+    expect(louver!.variant).toBe('louver');
+
+    // Draw an interior 4m × 3m enclosed office room at lower height (2.8m) inside the 6.5m warehouse
+    useKuboStore.getState().setDefaultDrawWallHeight(2.8);
+    expect(useKuboStore.getState().addRectangularRoom({ x: 2, y: 2 }, { x: 6, y: 5 })).toBe(true);
+
+    const floorAfter = useKuboStore.getState().project.floors[0];
+    expect(floorAfter.rooms.length).toBe(2);
+
+    const warehouseRoomIdx = floorAfter.rooms.findIndex((r) => polygonArea(r.polygon) > 100);
+    const officeRoomIdx = floorAfter.rooms.findIndex((r) => polygonArea(r.polygon) < 20);
+    expect(warehouseRoomIdx).toBeGreaterThanOrEqual(0);
+    expect(officeRoomIdx).toBeGreaterThanOrEqual(0);
+
+    // Interior office is nested inside the warehouse (depth 1 vs 0) and auto-assigned 2.8m flat gypsum ceiling
+    expect(computeRoomNestingDepth(warehouseRoomIdx, floorAfter.rooms)).toBe(0);
+    expect(computeRoomNestingDepth(officeRoomIdx, floorAfter.rooms)).toBe(1);
+    const officeRoom = floorAfter.rooms[officeRoomIdx];
+    expect(officeRoom.ceilingType).toBe('flat_gypsum');
+    expect(officeRoom.ceilingHeight).toBeCloseTo(2.8, 2);
+
+    // Sync interior office walls to 3.0m -> only the 4 office walls change; 6.5m outer warehouse walls remain intact!
+    const syncedCount = useKuboStore.getState().syncRoomWallsHeight(officeRoom.id, 3.0);
+    expect(syncedCount).toBe(4);
+    const floorSynced = useKuboStore.getState().project.floors[0];
+    const tallWalls = floorSynced.walls.filter((w) => Math.abs(w.height - 6.5) < 0.05);
+    const lowWalls = floorSynced.walls.filter((w) => Math.abs(w.height - 3.0) < 0.05);
+    expect(tallWalls.length).toBe(4);
+    expect(lowWalls.length).toBe(4);
+
+    // Overarching warehouse roof 3D builds cleanly
+    const roofGrp = buildFloorRoof3DGroup(floorSynced, { opacity: 0.25 });
+    expect(roofGrp).not.toBeNull();
+    expect(new THREE.Box3().setFromObject(roofGrp!).isEmpty()).toBe(false);
+
+    // BOQ totals ceiling area = 160m² warehouse pitched roof + 12m² enclosed office ceiling = 172m²
+    const boq = calculateFloorBOQ(floorSynced, useKuboStore.getState().project.materials);
+    expect(boq.totalCeilingArea).toBeCloseTo(172, 1);
+    expect(boq.lineItems.some((item) => item.id === 'boq-ceiling')).toBe(true);
+
+    // Reset defaultDrawWallHeight cleanly
+    useKuboStore.getState().setDefaultDrawWallHeight(null);
+  });
+
+  it('raycasts live AR camera poses to floor & scanned walls, samples video edges, and transfers closed room into 3D studio', () => {
+    const pose: ArCameraPose = {
+      x: 0,
+      y: 1.5,
+      z: 0,
+      yawRad: 0, // Looking North (-Z)
+      pitchRad: -Math.PI / 6, // 30 deg downward -> hits floor at d = 1.5 / tan(30°) = 2.598m
+      rollRad: 0,
+      fovDeg: 62,
+    };
+
+    // 1. Exact floor-plane raycast math
+    const floorHit = raycastPoseToFloorPlane(pose, 16 / 10);
+    expect(floorHit.hit).toBe(true);
+    expect(floorHit.point).not.toBeNull();
+    expect(floorHit.point!.x).toBeCloseTo(0, 2);
+    expect(floorHit.point!.y).toBeCloseTo(-2.598, 1);
+    expect(floorHit.distanceM).toBeCloseTo(2.598, 1);
+
+    // Looking above horizon returns hit: false with 'look_down' guidance
+    const skyHit = raycastPoseToFloorPlane({ ...pose, pitchRad: 0.2 }, 16 / 10);
+    expect(skyHit.hit).toBe(false);
+    expect(skyHit.reason).toBe('look_down');
+
+    // 2. Build a 4-wall room live by sweeping corners, snapping magnetically on the 4th corner to close the loop
+    let arSession = createInitialArSession();
+    const corners = [
+      { x: -2.0, y: -3.0 },
+      { x: 2.0, y: -3.0 },
+      { x: 2.0, y: 1.0 },
+      { x: -2.0, y: 1.0 },
+    ];
+    for (const c of corners) {
+      arSession = appendCornerToArSession(arSession, c, { ceilingHeight: 3.0 }).next;
+    }
+    // Aiming near Corner #1 snaps magnetically and closes the room loop!
+    const snapClose = raycastPoseToFloorPlane(
+      { ...pose, x: -2.0, z: -0.4, yawRad: 0, pitchRad: -Math.atan2(1.5, 2.55) },
+      16 / 10,
+      {
+        chainStart: arSession.chainStart,
+        chainSegmentCount: arSession.chainSegmentCount,
+        snapToleranceM: 0.45,
+      }
+    );
+    expect(snapClose.hit).toBe(true);
+    expect(snapClose.closesLoop).toBe(true);
+    const closedRes = appendCornerToArSession(arSession, snapClose.point!, {
+      ceilingHeight: 3.0,
+      closesLoop: snapClose.closesLoop,
+    });
+    arSession = closedRes.next;
+    expect(closedRes.closedRoom).toBe(true);
+    expect(arSession.walls.length).toBe(4);
+    expect(arSession.activeAnchor).toBeNull();
+
+    // 3. Aim at the North scanned wall (y = -3.0) to place a 3D Door in AR
+    const wallHit = raycastPoseToScannedWall(
+      { ...pose, x: 0, y: 1.5, z: 0, yawRad: 0, pitchRad: -0.05 },
+      16 / 10,
+      arSession.walls
+    );
+    expect(wallHit).not.toBeNull();
+    expect(wallHit!.wall.id).toBe(arSession.walls[0].id);
+    expect(wallHit!.offsetFromStart).toBeCloseTo(2.0, 1);
+
+    const arOpenings = [
+      {
+        id: 'ar-op-door-1',
+        wallId: wallHit!.wall.id,
+        type: 'door' as const,
+        offsetFromStart: wallHit!.offsetFromStart,
+        width: 0.9,
+        height: 2.15,
+        sillHeight: 0,
+      },
+    ];
+
+    // 4. Sample live camera RGBA frame structural edges into 3D LiDAR-like scan points
+    const vw = 64;
+    const vh = 40;
+    const frame = new Uint8ClampedArray(vw * vh * 4).fill(230);
+    // Draw a crisp dark vertical wall edge down the center of the camera frame
+    for (let y = 4; y < vh - 4; y++) {
+      for (let x = 28; x <= 34; x++) {
+        const idx = (y * vw + x) * 4;
+        frame[idx] = 20;
+        frame[idx + 1] = 20;
+        frame[idx + 2] = 20;
+      }
+    }
+    const cloudPts = sampleVideoEdgesTo3DPoints(frame, vw, vh, { ...pose, pitchRad: -0.1 }, arSession.walls);
+    expect(cloudPts.length).toBeGreaterThan(5);
+    expect(cloudPts.some((p) => p.confidence === 1.0)).toBe(true);
+
+    // 5. Convert AR scan session -> normalize -> transfer into Kubo 3D studio store
+    const payload = buildRawScanPayloadFromArSession(arSession.walls, arOpenings, 3.0);
+    expect(payload).not.toBeNull();
+    const norm = normalizeRoomScan(payload!);
+    expect(norm.walls.length).toBe(4);
+    expect(norm.rooms.length).toBe(1);
+    expect(norm.openings.length).toBe(1);
+    expect(polygonArea(norm.rooms[0].polygon)).toBeCloseTo(16.0, 1);
+
+    useKuboStore.getState().setViewMode('2d');
+    useKuboStore.getState().applyNormalizedScan(norm, payload!.label);
+    const stateAfter = useKuboStore.getState();
+    expect(stateAfter.project.floors[0].walls.length).toBe(4);
+    expect(stateAfter.project.floors[0].rooms.length).toBe(1);
+    expect(stateAfter.project.floors[0].openings.length).toBe(1);
+    expect(stateAfter.viewMode).not.toBe('2d'); // Automatically reveals 3D space!
   });
 });

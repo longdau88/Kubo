@@ -24,6 +24,10 @@ export interface ImageFloorplanOptions {
   style?: ImageFloorplanStyle;
   /** Contrast threshold 20..180 for separating wall ink from background (default: 85) */
   threshold?: number;
+  /** Suppress colorful floor fills & furniture icons on marketing floorplans (default: true) */
+  ignoreColoredFills?: boolean;
+  /** Bridge collinear 0.55m–1.55m doorway gaps into continuous walls + door openings (default: true) */
+  detectDoorGaps?: boolean;
   /** Calibrated real-world width of the image (or crop region) in meters (default: 12.0) */
   targetWidthMeters?: number;
   /** Wall height in meters (default: 2.8) */
@@ -34,11 +38,12 @@ export interface ImageFloorplanOptions {
   phase?: WallPhase;
   /** Snap nearly horizontal/vertical walls to exact 0°/90° (default: true) */
   orthogonalize?: boolean;
-  /** Minimum wall segment length in meters to keep (default: 0.4) */
+  /** Minimum wall segment length in meters to keep (default: 0.38) */
   minWallLengthMeters?: number;
 }
 
 export interface ImageFloorplanOverlayWall {
+  wallId: string;
   /** Normalized 0..1 coordinates on the sampled image/crop */
   x1: number;
   y1: number;
@@ -48,6 +53,7 @@ export interface ImageFloorplanOverlayWall {
 
 export interface ImageFloorplanResult {
   walls: WallElement[];
+  openings: OpeningElement[];
   rooms: RoomSpace[];
   overlayWalls: ImageFloorplanOverlayWall[];
   widthMeters: number;
@@ -60,6 +66,7 @@ export interface ImageFloorplanResult {
   stats: {
     rawSegmentCount: number;
     wallCount: number;
+    openingCount: number;
     roomCount: number;
   };
 }
@@ -128,7 +135,156 @@ function erode4(src: Uint8Array, w: number, h: number): Uint8Array {
   return out;
 }
 
-function removeSmallComponents(src: Uint8Array, w: number, h: number, minPixels: number): Uint8Array {
+function erode8(src: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      if (
+        src[idx] &&
+        src[idx - 1] &&
+        src[idx + 1] &&
+        src[idx - w] &&
+        src[idx + w] &&
+        src[idx - w - 1] &&
+        src[idx - w + 1] &&
+        src[idx + w - 1] &&
+        src[idx + w + 1]
+      ) {
+        out[idx] = 1;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 2-pass L1 Manhattan distance transform on a binary mask (0 = background, >0 = distance to nearest 0).
+ */
+function computeDistanceTransform(mask: Uint8Array, w: number, h: number): Uint16Array {
+  const total = w * h;
+  const dist = new Uint16Array(total);
+  const INF = 65000;
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const idx = row + x;
+      if (!mask[idx]) {
+        dist[idx] = 0;
+        continue;
+      }
+      let d = INF;
+      if (x === 0 || y === 0) {
+        d = 1;
+      } else {
+        const up = dist[idx - w] + 1;
+        const left = dist[idx - 1] + 1;
+        d = up < left ? up : left;
+      }
+      dist[idx] = d;
+    }
+  }
+
+  for (let y = h - 1; y >= 0; y--) {
+    const row = y * w;
+    for (let x = w - 1; x >= 0; x--) {
+      const idx = row + x;
+      if (!mask[idx]) continue;
+      let d = dist[idx];
+      if (x === w - 1 || y === h - 1) {
+        d = 1;
+      } else {
+        const down = dist[idx + w] + 1;
+        const right = dist[idx + 1] + 1;
+        if (down < d) d = down;
+        if (right < d) d = right;
+      }
+      dist[idx] = d;
+    }
+  }
+
+  return dist;
+}
+
+/**
+ * Isolates structural wall strokes in `filled` mode by:
+ * 1) Estimating dominant wall stroke half-width via distance transform,
+ * 2) Opening thin 1px furniture/dimension/text lines,
+ * 3) Suppressing giant solid blobs (logos, black title boxes, photos) thicker than walls.
+ */
+function isolateFilledWallMask(ink: Uint8Array, w: number, h: number, expectedWallPx: number): Uint8Array {
+  const dist = computeDistanceTransform(ink, w, h);
+  const total = w * h;
+
+  // Build histogram of ridge distances in plausible wall half-width range [2..16] px
+  const hist = new Int32Array(20);
+  let totalRidge = 0;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      const d = dist[idx];
+      if (d < 2 || d >= 18) continue;
+      // Local ridge check (horizontal or vertical center of a stroke)
+      const isHorizRidge = d >= dist[idx - w] && d >= dist[idx + w];
+      const isVertRidge = d >= dist[idx - 1] && d >= dist[idx + 1];
+      if (isHorizRidge || isVertRidge) {
+        hist[d]++;
+        totalRidge++;
+      }
+    }
+  }
+
+  let dominantHalf = Math.max(2, Math.min(8, Math.round(expectedWallPx * 0.5)));
+  if (totalRidge > 30) {
+    let bestCount = -1;
+    for (let d = 2; d <= 14; d++) {
+      if (hist[d] > bestCount) {
+        bestCount = hist[d];
+        dominantHalf = d;
+      }
+    }
+  }
+
+  // Strip thin 1px lines when walls are at least 4px thick (half >= 2)
+  const opened = dominantHalf >= 3 ? dilate4(erode4(ink, w, h), w, h) : dilate4(erode4(ink, w, h), w, h);
+
+  // Suppress oversized solid blobs (logos / dark furniture patches / photo blocks) much thicker than structural walls
+  const maxAllowedHalf = Math.max(12, Math.round(dominantHalf * 2.75), Math.round(expectedWallPx * 1.8));
+  const coreBigBlob = new Uint8Array(total);
+  let hasBigBlob = false;
+  for (let i = 0; i < total; i++) {
+    if (dist[i] > maxAllowedHalf) {
+      coreBigBlob[i] = 1;
+      hasBigBlob = true;
+    }
+  }
+
+  if (!hasBigBlob) return opened;
+
+  // Dilate oversized core slightly so its boundary doesn't create a fake rectangular wall ring
+  let bigZone: Uint8Array = coreBigBlob;
+  const expandSteps = Math.min(maxAllowedHalf + 1, 14);
+  for (let k = 0; k < expandSteps; k++) {
+    bigZone = dilate8(bigZone, w, h);
+  }
+
+  const out = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    out[i] = opened[i] && !bigZone[i] ? 1 : 0;
+  }
+  return out;
+}
+
+function removeSmallComponents(
+  src: Uint8Array,
+  w: number,
+  h: number,
+  minPixels: number,
+  minSpanPx = 0
+): Uint8Array {
   const total = w * h;
   const visited = new Uint8Array(total);
   const out = new Uint8Array(total);
@@ -141,10 +297,20 @@ function removeSmallComponents(src: Uint8Array, w: number, h: number, minPixels:
     visited[i] = 1;
     queue[tail++] = i;
 
+    let minX = w;
+    let maxX = 0;
+    let minY = h;
+    let maxY = 0;
+
     while (head < tail) {
       const curr = queue[head++];
       const cx = curr % w;
       const cy = (curr - cx) / w;
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy;
+      if (cy > maxY) maxY = cy;
+
       for (let dy = -1; dy <= 1; dy++) {
         const ny = cy + dy;
         if (ny < 0 || ny >= h) continue;
@@ -162,7 +328,8 @@ function removeSmallComponents(src: Uint8Array, w: number, h: number, minPixels:
       }
     }
 
-    if (tail >= minPixels) {
+    const span = Math.max(maxX - minX + 1, maxY - minY + 1);
+    if (tail >= minPixels && span >= minSpanPx) {
       for (let k = 0; k < tail; k++) {
         out[queue[k]] = 1;
       }
@@ -174,9 +341,8 @@ function removeSmallComponents(src: Uint8Array, w: number, h: number, minPixels:
 /**
  * Zhang-Suen parallel morphological thinning to produce a clean 1-pixel topological skeleton.
  */
-function skeletonizeZhangSuen(src: Uint8Array, w: number, h: number, maxIters = 28): Uint8Array {
+function skeletonizeZhangSuen(src: Uint8Array, w: number, h: number, maxIters = 32): Uint8Array {
   const img = new Uint8Array(src);
-  // Clear 1px border so 8-neighborhood checks stay strictly in-bounds
   for (let x = 0; x < w; x++) {
     img[x] = 0;
     img[(h - 1) * w + x] = 0;
@@ -242,6 +408,74 @@ function skeletonizeZhangSuen(src: Uint8Array, w: number, h: number, maxIters = 
     }
 
     if (!changed) break;
+  }
+
+  return img;
+}
+
+/**
+ * Prunes short skeleton barbs/Y-forks created at thick 90° corners and T-junctions
+ * so traced polylines remain straight and crisp.
+ */
+function pruneSkeletonSpurs(skel: Uint8Array, w: number, h: number, maxSpurLen = 9): Uint8Array {
+  const img = new Uint8Array(skel);
+  const total = w * h;
+
+  const getNbrs = (idx: number): number[] => {
+    const x = idx % w;
+    const y = (idx - x) / w;
+    const res: number[] = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= h) continue;
+      const nrow = ny * w;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= w) continue;
+        if (img[nrow + nx]) res.push(nrow + nx);
+      }
+    }
+    return res;
+  };
+
+  for (let pass = 0; pass < 3; pass++) {
+    let prunedAny = false;
+    for (let i = 0; i < total; i++) {
+      if (!img[i]) continue;
+      const nbrs = getNbrs(i);
+      if (nbrs.length !== 1) continue;
+
+      // Walk from degree-1 endpoint up to maxSpurLen steps
+      const branch: number[] = [i];
+      let prev = i;
+      let curr = nbrs[0];
+      let hitJunction = false;
+
+      while (branch.length <= maxSpurLen) {
+        const cNbrs = getNbrs(curr);
+        if (cNbrs.length >= 3) {
+          hitJunction = true;
+          break;
+        }
+        branch.push(curr);
+        if (cNbrs.length <= 1) {
+          // Tiny isolated short segment
+          break;
+        }
+        const next = cNbrs[0] === prev ? cNbrs[1] : cNbrs[0];
+        prev = curr;
+        curr = next;
+      }
+
+      if ((hitJunction && branch.length <= maxSpurLen) || (!hitJunction && branch.length <= Math.min(6, maxSpurLen))) {
+        for (const p of branch) {
+          img[p] = 0;
+        }
+        prunedAny = true;
+      }
+    }
+    if (!prunedAny) break;
   }
 
   return img;
@@ -332,7 +566,6 @@ function traceSkeletonPolylines(skel: Uint8Array, w: number, h: number): Array<{
 
   const chains: Array<{ points: Point2D[]; closed: boolean }> = [];
 
-  // 1. Trace all paths starting from endpoints (deg=1) and junctions (deg>=3)
   for (let i = 0; i < total; i++) {
     if (!skel[i] || degree[i] === 2) continue;
     const nbrs = neighborsOf(i);
@@ -362,14 +595,13 @@ function traceSkeletonPolylines(skel: Uint8Array, w: number, h: number): Array<{
 
       if (path.length >= 4) {
         chains.push({
-          points: ramerDouglasPeucker(path.map(toPt), 2.2),
+          points: ramerDouglasPeucker(path.map(toPt), 2.4),
           closed: path[0] === path[path.length - 1],
         });
       }
     }
   }
 
-  // 2. Trace isolated closed loops where every pixel has degree === 2 (e.g. clean rectangle perimeter)
   for (let i = 0; i < total; i++) {
     if (!skel[i] || degree[i] !== 2) continue;
     const nbrs = neighborsOf(i);
@@ -391,10 +623,7 @@ function traceSkeletonPolylines(skel: Uint8Array, w: number, h: number): Array<{
       const nxt = cNbrs.find((n) => n !== prev);
       if (nxt === undefined) break;
       const nek = edgeKey(curr, nxt);
-      if (visitedEdges.has(nek)) {
-        if (nxt === i) break;
-        break;
-      }
+      if (visitedEdges.has(nek)) break;
       visitedEdges.add(nek);
       prev = curr;
       curr = nxt;
@@ -402,7 +631,7 @@ function traceSkeletonPolylines(skel: Uint8Array, w: number, h: number): Array<{
 
     if (path.length >= 8) {
       chains.push({
-        points: simplifyClosedChain(path.map(toPt), 2.2),
+        points: simplifyClosedChain(path.map(toPt), 2.4),
         closed: true,
       });
     }
@@ -417,176 +646,77 @@ interface MetricSeg {
   thickness?: number;
 }
 
-function finalizeMetricSegmentsToFloorplan(
-  rawSegments: MetricSeg[],
-  opts: {
-    widthMeters: number;
-    heightMeters: number;
-    wallHeight: number;
-    defaultWallThickness: number;
-    phase: WallPhase;
-    orthogonalize: boolean;
-    minWallLengthMeters: number;
-    parallelTol: number;
-    gapTol: number;
-    idPrefix: string;
-  }
-): {
-  walls: WallElement[];
-  rooms: RoomSpace[];
-  overlayWalls: ImageFloorplanOverlayWall[];
-  centerShift: Point2D;
-} {
-  const {
-    widthMeters,
-    heightMeters,
-    wallHeight,
-    defaultWallThickness,
-    phase,
-    orthogonalize,
-    minWallLengthMeters,
-    parallelTol,
-    gapTol,
-    idPrefix,
-  } = opts;
+interface InferredGapOpening {
+  center: Point2D;
+  width: number;
+  orientation: 'h' | 'v';
+}
 
-  const orthoTolRad = (7.5 * Math.PI) / 180;
-  const orthoSegs: MetricSeg[] = rawSegments.map((seg) => {
-    if (!orthogonalize) return seg;
-    const len = distance2D(seg.start, seg.end);
-    const mid = { x: (seg.start.x + seg.end.x) / 2, y: (seg.start.y + seg.end.y) / 2 };
-    const ang = Math.atan2(seg.end.y - seg.start.y, seg.end.x - seg.start.x);
-    let norm = ang % Math.PI;
-    if (norm < 0) norm += Math.PI;
-    const distH = Math.min(norm, Math.PI - norm);
-    const distV = Math.abs(norm - Math.PI / 2);
+function segAxisType(s: MetricSeg): 'h' | 'v' | 'angled' {
+  const dx = Math.abs(s.end.x - s.start.x);
+  const dy = Math.abs(s.end.y - s.start.y);
+  if (dy <= 1e-4 && dx > 1e-4) return 'h';
+  if (dx <= 1e-4 && dy > 1e-4) return 'v';
+  return 'angled';
+}
 
-    if (distH <= orthoTolRad) {
-      const dir = Math.cos(ang) >= 0 ? 1 : -1;
-      return {
-        ...seg,
-        start: { x: mid.x - (dir * len) / 2, y: mid.y },
-        end: { x: mid.x + (dir * len) / 2, y: mid.y },
-      };
-    }
-    if (distV <= orthoTolRad) {
-      const dir = Math.sin(ang) >= 0 ? 1 : -1;
-      return {
-        ...seg,
-        start: { x: mid.x, y: mid.y - (dir * len) / 2 },
-        end: { x: mid.x, y: mid.y + (dir * len) / 2 },
-      };
-    }
-    return seg;
-  });
-
-  const merged = mergeCollinearAndParallelSegments(orthoSegs, parallelTol, gapTol);
-
-  const snapTol = Math.max(0.16, Math.min(0.4, defaultWallThickness * 1.35));
-  const clusters: Point2D[] = [];
-  const snapCorner = (p: Point2D): Point2D => {
-    for (const c of clusters) {
-      if (distance2D(c, p) <= snapTol) return { ...c };
-    }
-    const rounded = { x: roundToMm(p.x), y: roundToMm(p.y) };
-    clusters.push(rounded);
-    return rounded;
-  };
-
-  let snappedSegs = merged
-    .map((s) => ({
-      start: snapCorner(s.start),
-      end: snapCorner(s.end),
-      thickness: s.thickness,
-    }))
-    .filter((s) => distance2D(s.start, s.end) >= minWallLengthMeters);
-
-  const tempWalls: WallElement[] = snappedSegs.map((s, idx) => ({
-    id: `tmp-${idx}`,
-    start: s.start,
-    end: s.end,
-    thickness: s.thickness ?? defaultWallThickness,
-    height: wallHeight,
-    phase,
-    materialId: 'mat-paint-white',
-    captureSource: 'manual',
+/**
+ * Aligns parallel horizontal wall Y-coordinates and vertical wall X-coordinates
+ * within `clusterTol` to length-weighted consensus grid coordinates (Manhattan alignment).
+ */
+function alignManhattanAxes(segs: MetricSeg[], clusterTol: number): MetricSeg[] {
+  const out = segs.map((s) => ({
+    start: { ...s.start },
+    end: { ...s.end },
+    thickness: s.thickness,
   }));
 
-  snappedSegs = snappedSegs.map((s, idx) => {
-    const snapEndToWall = (pt: Point2D): Point2D => {
-      let best = pt;
-      let bestDist = snapTol;
-      for (let j = 0; j < tempWalls.length; j++) {
-        if (j === idx) continue;
-        const proj = projectPointOntoWall(pt, tempWalls[j]);
-        if (proj && proj.distance > 0.005 && proj.distance < bestDist) {
-          bestDist = proj.distance;
-          best = { x: roundToMm(proj.projected.x), y: roundToMm(proj.projected.y) };
+  const clusterAxis = (kind: 'h' | 'v') => {
+    const items: Array<{ idx: number; coord: number; len: number }> = [];
+    out.forEach((s, idx) => {
+      if (segAxisType(s) !== kind) return;
+      const len = distance2D(s.start, s.end);
+      const coord = kind === 'h' ? (s.start.y + s.end.y) / 2 : (s.start.x + s.end.x) / 2;
+      items.push({ idx, coord, len });
+    });
+    if (items.length < 2) return;
+    items.sort((a, b) => a.coord - b.coord);
+
+    let group: typeof items = [items[0]];
+    const flush = () => {
+      if (group.length === 0) return;
+      let wSum = 0;
+      let cSum = 0;
+      for (const it of group) {
+        wSum += it.len;
+        cSum += it.coord * it.len;
+      }
+      const consensus = roundToMm(cSum / Math.max(1e-6, wSum));
+      for (const it of group) {
+        if (kind === 'h') {
+          out[it.idx].start.y = consensus;
+          out[it.idx].end.y = consensus;
+        } else {
+          out[it.idx].start.x = consensus;
+          out[it.idx].end.x = consensus;
         }
       }
-      return best;
     };
-    return {
-      ...s,
-      start: snapEndToWall(s.start),
-      end: snapEndToWall(s.end),
-    };
-  });
 
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const s of snappedSegs) {
-    minX = Math.min(minX, s.start.x, s.end.x);
-    maxX = Math.max(maxX, s.start.x, s.end.x);
-    minY = Math.min(minY, s.start.y, s.end.y);
-    maxY = Math.max(maxY, s.start.y, s.end.y);
-  }
-  const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
-  const cy = Number.isFinite(minY) ? (minY + maxY) / 2 : 0;
-
-  const ts = Date.now();
-  const dedupe = new Set<string>();
-  const walls: WallElement[] = [];
-  const overlayWalls: ImageFloorplanOverlayWall[] = [];
-
-  snappedSegs.forEach((s, idx) => {
-    const start = { x: roundToMm(s.start.x - cx), y: roundToMm(s.start.y - cy) };
-    const end = { x: roundToMm(s.end.x - cx), y: roundToMm(s.end.y - cy) };
-    if (distance2D(start, end) < minWallLengthMeters) return;
-
-    const k1 = `${start.x.toFixed(2)},${start.y.toFixed(2)}-${end.x.toFixed(2)},${end.y.toFixed(2)}`;
-    const k2 = `${end.x.toFixed(2)},${end.y.toFixed(2)}-${start.x.toFixed(2)},${start.y.toFixed(2)}`;
-    if (dedupe.has(k1) || dedupe.has(k2)) return;
-    dedupe.add(k1);
-
-    walls.push({
-      id: `${idPrefix}-${ts}-${idx}`,
-      start,
-      end,
-      thickness: s.thickness ?? defaultWallThickness,
-      height: wallHeight,
-      phase,
-      materialId: 'mat-paint-white',
-      captureSource: 'manual',
-    });
-
-    overlayWalls.push({
-      x1: Math.max(0, Math.min(1, s.start.x / widthMeters + 0.5)),
-      y1: Math.max(0, Math.min(1, s.start.y / heightMeters + 0.5)),
-      x2: Math.max(0, Math.min(1, s.end.x / widthMeters + 0.5)),
-      y2: Math.max(0, Math.min(1, s.end.y / heightMeters + 0.5)),
-    });
-  });
-
-  const rooms = detectClosedRooms(walls, []);
-  return {
-    walls,
-    rooms,
-    overlayWalls,
-    centerShift: { x: cx, y: cy },
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].coord - group[group.length - 1].coord <= clusterTol) {
+        group.push(items[i]);
+      } else {
+        flush();
+        group = [items[i]];
+      }
+    }
+    flush();
   };
+
+  clusterAxis('h');
+  clusterAxis('v');
+  return out;
 }
 
 function mergeCollinearAndParallelSegments(segs: MetricSeg[], parallelTol = 0.14, gapTol = 0.22): MetricSeg[] {
@@ -598,7 +728,7 @@ function mergeCollinearAndParallelSegments(segs: MetricSeg[], parallelTol = 0.14
   let mergedAny = true;
   let pass = 0;
 
-  while (mergedAny && pass < 5) {
+  while (mergedAny && pass < 6) {
     mergedAny = false;
     pass++;
     const next: MetricSeg[] = [];
@@ -626,7 +756,7 @@ function mergeCollinearAndParallelSegments(segs: MetricSeg[], parallelTol = 0.14
         if (blen < 0.05) continue;
 
         const dot = Math.abs((bdx / blen) * ux + (bdy / blen) * uy);
-        if (dot < 0.985) continue; // ~10 deg angle gate
+        if (dot < 0.985) continue;
 
         const aOff = a.start.x * nx + a.start.y * ny;
         const bOff1 = b.start.x * nx + b.start.y * ny;
@@ -676,9 +806,454 @@ function mergeCollinearAndParallelSegments(segs: MetricSeg[], parallelTol = 0.14
 }
 
 /**
+ * Bridges collinear doorway gaps (0.55m .. 1.55m) between aligned H/V walls so rooms close cleanly,
+ * while recording exact door opening locations to cut into the bridged walls.
+ */
+function bridgeCollinearDoorwayGaps(
+  segs: MetricSeg[],
+  minGapM = 0.55,
+  maxGapM = 1.55
+): { segs: MetricSeg[]; openings: InferredGapOpening[] } {
+  const openings: InferredGapOpening[] = [];
+  const working = segs.map((s) => ({
+    start: { ...s.start },
+    end: { ...s.end },
+    thickness: s.thickness,
+  }));
+
+  const isCrossedByPerpWall = (
+    kind: 'h' | 'v',
+    axisCoord: number,
+    gStart: number,
+    gEnd: number
+  ): boolean => {
+    for (const s of working) {
+      const t = segAxisType(s);
+      if (kind === 'h' && t === 'v') {
+        const vx = s.start.x;
+        const vyMin = Math.min(s.start.y, s.end.y);
+        const vyMax = Math.max(s.start.y, s.end.y);
+        if (vx > gStart + 0.15 && vx < gEnd - 0.15 && vyMin < axisCoord - 0.2 && vyMax > axisCoord + 0.2) {
+          return true;
+        }
+      } else if (kind === 'v' && t === 'h') {
+        const hy = s.start.y;
+        const hxMin = Math.min(s.start.x, s.end.x);
+        const hxMax = Math.max(s.start.x, s.end.x);
+        if (hy > gStart + 0.15 && hy < gEnd - 0.15 && hxMin < axisCoord - 0.2 && hxMax > axisCoord + 0.2) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  let bridgedAny = true;
+  let pass = 0;
+  while (bridgedAny && pass < 4) {
+    bridgedAny = false;
+    pass++;
+
+    for (const kind of ['h', 'v'] as const) {
+      const indices: number[] = [];
+      working.forEach((s, idx) => {
+        if (segAxisType(s) === kind) indices.push(idx);
+      });
+
+      for (let aPos = 0; aPos < indices.length; aPos++) {
+        const i = indices[aPos];
+        const sA = working[i];
+        if (!sA) continue;
+        const axisA = kind === 'h' ? sA.start.y : sA.start.x;
+        const aMin = kind === 'h' ? Math.min(sA.start.x, sA.end.x) : Math.min(sA.start.y, sA.end.y);
+        const aMax = kind === 'h' ? Math.max(sA.start.x, sA.end.x) : Math.max(sA.start.y, sA.end.y);
+
+        let bestJ = -1;
+        let bestGap = Infinity;
+        let bestGapSpan: [number, number] = [0, 0];
+
+        for (let bPos = aPos + 1; bPos < indices.length; bPos++) {
+          const j = indices[bPos];
+          const sB = working[j];
+          if (!sB) continue;
+          const axisB = kind === 'h' ? sB.start.y : sB.start.x;
+          if (Math.abs(axisA - axisB) > 0.12) continue;
+
+          const bMin = kind === 'h' ? Math.min(sB.start.x, sB.end.x) : Math.min(sB.start.y, sB.end.y);
+          const bMax = kind === 'h' ? Math.max(sB.start.x, sB.end.x) : Math.max(sB.start.y, sB.end.y);
+
+          const gap = Math.max(bMin - aMax, aMin - bMax);
+          if (gap >= minGapM && gap <= maxGapM && gap < bestGap) {
+            const gStart = bMin > aMax ? aMax : bMax;
+            const gEnd = bMin > aMax ? bMin : aMin;
+            if (!isCrossedByPerpWall(kind, (axisA + axisB) / 2, gStart, gEnd)) {
+              bestGap = gap;
+              bestJ = j;
+              bestGapSpan = [gStart, gEnd];
+            }
+          }
+        }
+
+        if (bestJ !== -1) {
+          const sB = working[bestJ];
+          const bMin = kind === 'h' ? Math.min(sB.start.x, sB.end.x) : Math.min(sB.start.y, sB.end.y);
+          const bMax = kind === 'h' ? Math.max(sB.start.x, sB.end.x) : Math.max(sB.start.y, sB.end.y);
+          const uMin = Math.min(aMin, bMin);
+          const uMax = Math.max(aMax, bMax);
+          const axisMid = roundToMm(((kind === 'h' ? sA.start.y + sB.start.y : sA.start.x + sB.start.x)) / 2);
+
+          if (kind === 'h') {
+            working[i] = {
+              start: { x: uMin, y: axisMid },
+              end: { x: uMax, y: axisMid },
+              thickness: sA.thickness ?? sB.thickness,
+            };
+            openings.push({
+              center: { x: (bestGapSpan[0] + bestGapSpan[1]) / 2, y: axisMid },
+              width: roundToMm(bestGap),
+              orientation: 'h',
+            });
+          } else {
+            working[i] = {
+              start: { x: axisMid, y: uMin },
+              end: { x: axisMid, y: uMax },
+              thickness: sA.thickness ?? sB.thickness,
+            };
+            openings.push({
+              center: { x: axisMid, y: (bestGapSpan[0] + bestGapSpan[1]) / 2 },
+              width: roundToMm(bestGap),
+              orientation: 'v',
+            });
+          }
+          working.splice(bestJ, 1);
+          bridgedAny = true;
+          break;
+        }
+      }
+      if (bridgedAny) break;
+    }
+  }
+
+  return { segs: working, openings };
+}
+
+/**
+ * Axis-preserving L-corner & T-junction snapping:
+ * Extends or trims orthogonal H/V walls strictly along their own axis to meet perpendicular walls
+ * within `extendTol` meters — eliminating diagonal drift while sealing watertight corners!
+ */
+function snapOrthogonalIntersections(segs: MetricSeg[], extendTol: number): MetricSeg[] {
+  const out = segs.map((s) => ({
+    start: { ...s.start },
+    end: { ...s.end },
+    thickness: s.thickness,
+  }));
+
+  for (let i = 0; i < out.length; i++) {
+    const s = out[i];
+    const kind = segAxisType(s);
+    if (kind === 'angled') continue;
+
+    if (kind === 'h') {
+      const y = s.start.y;
+      const isStartLeft = s.start.x <= s.end.x;
+      let leftX = Math.min(s.start.x, s.end.x);
+      let rightX = Math.max(s.start.x, s.end.x);
+      let bestLeftDist = extendTol;
+      let bestRightDist = extendTol;
+      let snappedLeft = leftX;
+      let snappedRight = rightX;
+
+      for (let j = 0; j < out.length; j++) {
+        if (j === i || segAxisType(out[j]) !== 'v') continue;
+        const v = out[j];
+        const vx = v.start.x;
+        const vyMin = Math.min(v.start.y, v.end.y);
+        const vyMax = Math.max(v.start.y, v.end.y);
+        if (y < vyMin - extendTol || y > vyMax + extendTol) continue;
+
+        const dLeft = Math.abs(vx - leftX);
+        if (dLeft < bestLeftDist) {
+          bestLeftDist = dLeft;
+          snappedLeft = vx;
+        }
+        const dRight = Math.abs(vx - rightX);
+        if (dRight < bestRightDist) {
+          bestRightDist = dRight;
+          snappedRight = vx;
+        }
+      }
+
+      if (snappedRight - snappedLeft > 0.15) {
+        if (isStartLeft) {
+          s.start.x = snappedLeft;
+          s.end.x = snappedRight;
+        } else {
+          s.end.x = snappedLeft;
+          s.start.x = snappedRight;
+        }
+      }
+    } else if (kind === 'v') {
+      const x = s.start.x;
+      const isStartTop = s.start.y <= s.end.y;
+      let topY = Math.min(s.start.y, s.end.y);
+      let botY = Math.max(s.start.y, s.end.y);
+      let bestTopDist = extendTol;
+      let bestBotDist = extendTol;
+      let snappedTop = topY;
+      let snappedBot = botY;
+
+      for (let j = 0; j < out.length; j++) {
+        if (j === i || segAxisType(out[j]) !== 'h') continue;
+        const hSeg = out[j];
+        const hy = hSeg.start.y;
+        const hxMin = Math.min(hSeg.start.x, hSeg.end.x);
+        const hxMax = Math.max(hSeg.start.x, hSeg.end.x);
+        if (x < hxMin - extendTol || x > hxMax + extendTol) continue;
+
+        const dTop = Math.abs(hy - topY);
+        if (dTop < bestTopDist) {
+          bestTopDist = dTop;
+          snappedTop = hy;
+        }
+        const dBot = Math.abs(hy - botY);
+        if (dBot < bestBotDist) {
+          bestBotDist = dBot;
+          snappedBot = hy;
+        }
+      }
+
+      if (snappedBot - snappedTop > 0.15) {
+        if (isStartTop) {
+          s.start.y = snappedTop;
+          s.end.y = snappedBot;
+        } else {
+          s.end.y = snappedTop;
+          s.start.y = snappedBot;
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+function finalizeMetricSegmentsToFloorplan(
+  rawSegments: MetricSeg[],
+  opts: {
+    widthMeters: number;
+    heightMeters: number;
+    wallHeight: number;
+    defaultWallThickness: number;
+    phase: WallPhase;
+    orthogonalize: boolean;
+    detectDoorGaps: boolean;
+    minWallLengthMeters: number;
+    parallelTol: number;
+    gapTol: number;
+    idPrefix: string;
+  }
+): {
+  walls: WallElement[];
+  openings: OpeningElement[];
+  rooms: RoomSpace[];
+  overlayWalls: ImageFloorplanOverlayWall[];
+  centerShift: Point2D;
+} {
+  const {
+    widthMeters,
+    heightMeters,
+    wallHeight,
+    defaultWallThickness,
+    phase,
+    orthogonalize,
+    detectDoorGaps,
+    minWallLengthMeters,
+    parallelTol,
+    gapTol,
+    idPrefix,
+  } = opts;
+
+  // 1. Orthogonalize near-horizontal / near-vertical segments (within 8.5 deg)
+  const orthoTolRad = (8.5 * Math.PI) / 180;
+  const orthoSegs: MetricSeg[] = rawSegments.map((seg) => {
+    if (!orthogonalize) return seg;
+    const len = distance2D(seg.start, seg.end);
+    const mid = { x: (seg.start.x + seg.end.x) / 2, y: (seg.start.y + seg.end.y) / 2 };
+    const ang = Math.atan2(seg.end.y - seg.start.y, seg.end.x - seg.start.x);
+    let norm = ang % Math.PI;
+    if (norm < 0) norm += Math.PI;
+    const distH = Math.min(norm, Math.PI - norm);
+    const distV = Math.abs(norm - Math.PI / 2);
+
+    if (distH <= orthoTolRad) {
+      const dir = Math.cos(ang) >= 0 ? 1 : -1;
+      return {
+        ...seg,
+        start: { x: mid.x - (dir * len) / 2, y: mid.y },
+        end: { x: mid.x + (dir * len) / 2, y: mid.y },
+      };
+    }
+    if (distV <= orthoTolRad) {
+      const dir = Math.sin(ang) >= 0 ? 1 : -1;
+      return {
+        ...seg,
+        start: { x: mid.x, y: mid.y - (dir * len) / 2 },
+        end: { x: mid.x, y: mid.y + (dir * len) / 2 },
+      };
+    }
+    return seg;
+  });
+
+  // 2. Manhattan grid coordinate clustering (align collinear/parallel segments cleanly)
+  const axisAligned = orthogonalize
+    ? alignManhattanAxes(orthoSegs, Math.max(0.14, defaultWallThickness * 0.95))
+    : orthoSegs;
+
+  // 3. Merge touching / slightly gapped collinear & residual parallel double-line segments
+  let merged = mergeCollinearAndParallelSegments(axisAligned, parallelTol, gapTol);
+
+  // 4. Bridge collinear doorway gaps (0.55m .. 1.55m) and infer door openings
+  let inferredOpenings: InferredGapOpening[] = [];
+  if (detectDoorGaps && orthogonalize) {
+    const bridged = bridgeCollinearDoorwayGaps(merged, 0.55, 1.55);
+    merged = bridged.segs;
+    inferredOpenings = bridged.openings;
+  }
+
+  // 5. Axis-preserving L-corner & T-junction snapping (2 passes so L-corners lock mutually)
+  const extendTol = Math.max(0.26, Math.min(0.48, defaultWallThickness * 2.0));
+  let snappedSegs = orthogonalize
+    ? snapOrthogonalIntersections(snapOrthogonalIntersections(merged, extendTol), extendTol)
+    : merged;
+
+  // 6. Snap remaining angled wall endpoints cleanly
+  const angledSnapTol = Math.max(0.16, Math.min(0.35, defaultWallThickness * 1.4));
+  const corners: Point2D[] = [];
+  for (const s of snappedSegs) {
+    if (segAxisType(s) !== 'angled') {
+      corners.push(s.start, s.end);
+    }
+  }
+  snappedSegs = snappedSegs
+    .map((s) => {
+      if (segAxisType(s) !== 'angled') return s;
+      const snapPt = (p: Point2D): Point2D => {
+        for (const c of corners) {
+          if (distance2D(c, p) <= angledSnapTol) return { ...c };
+        }
+        return { x: roundToMm(p.x), y: roundToMm(p.y) };
+      };
+      return { ...s, start: snapPt(s.start), end: snapPt(s.end) };
+    })
+    .filter((s) => distance2D(s.start, s.end) >= minWallLengthMeters);
+
+  // Final collinear merge after corner snapping
+  snappedSegs = mergeCollinearAndParallelSegments(snappedSegs, 0.06, 0.08).filter(
+    (s) => distance2D(s.start, s.end) >= minWallLengthMeters
+  );
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const s of snappedSegs) {
+    minX = Math.min(minX, s.start.x, s.end.x);
+    maxX = Math.max(maxX, s.start.x, s.end.x);
+    minY = Math.min(minY, s.start.y, s.end.y);
+    maxY = Math.max(maxY, s.start.y, s.end.y);
+  }
+  const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
+  const cy = Number.isFinite(minY) ? (minY + maxY) / 2 : 0;
+
+  const ts = Date.now();
+  const dedupe = new Set<string>();
+  const walls: WallElement[] = [];
+  const overlayWalls: ImageFloorplanOverlayWall[] = [];
+
+  snappedSegs.forEach((s, idx) => {
+    const start = { x: roundToMm(s.start.x - cx), y: roundToMm(s.start.y - cy) };
+    const end = { x: roundToMm(s.end.x - cx), y: roundToMm(s.end.y - cy) };
+    if (distance2D(start, end) < minWallLengthMeters) return;
+
+    const k1 = `${start.x.toFixed(2)},${start.y.toFixed(2)}-${end.x.toFixed(2)},${end.y.toFixed(2)}`;
+    const k2 = `${end.x.toFixed(2)},${end.y.toFixed(2)}-${start.x.toFixed(2)},${start.y.toFixed(2)}`;
+    if (dedupe.has(k1) || dedupe.has(k2)) return;
+    dedupe.add(k1);
+
+    const wallId = `${idPrefix}-${ts}-${idx}`;
+    walls.push({
+      id: wallId,
+      start,
+      end,
+      thickness: s.thickness ?? defaultWallThickness,
+      height: wallHeight,
+      phase,
+      materialId: 'mat-paint-white',
+      captureSource: 'manual',
+    });
+
+    overlayWalls.push({
+      wallId,
+      x1: Math.max(0, Math.min(1, s.start.x / widthMeters + 0.5)),
+      y1: Math.max(0, Math.min(1, s.start.y / heightMeters + 0.5)),
+      x2: Math.max(0, Math.min(1, s.end.x / widthMeters + 0.5)),
+      y2: Math.max(0, Math.min(1, s.end.y / heightMeters + 0.5)),
+    });
+  });
+
+  // Project bridged doorway gaps onto final walls as OpeningElements
+  const openings: OpeningElement[] = [];
+  for (const inf of inferredOpenings) {
+    const pt: Point2D = { x: inf.center.x - cx, y: inf.center.y - cy };
+    let bestWall: WallElement | null = null;
+    let bestDist = 0.25;
+    let bestOffset = 0;
+    for (const w of walls) {
+      const proj = projectPointOntoWall(pt, w);
+      if (proj && proj.distance < bestDist) {
+        bestDist = proj.distance;
+        bestWall = w;
+        bestOffset = proj.offsetFromStart;
+      }
+    }
+    if (!bestWall) continue;
+    const wLen = wallLength(bestWall);
+    const safeW = roundToMm(Math.max(0.6, Math.min(wLen - 0.14, inf.width)));
+    if (safeW < 0.55) continue;
+    const clampedOffset = roundToMm(
+      Math.max(safeW / 2 + 0.07, Math.min(wLen - safeW / 2 - 0.07, bestOffset))
+    );
+    if (openings.some((o) => o.wallId === bestWall!.id && Math.abs(o.offsetFromStart - clampedOffset) < safeW * 0.55)) {
+      continue;
+    }
+    openings.push({
+      id: `op-img-${ts}-${openings.length}`,
+      wallId: bestWall.id,
+      type: 'door',
+      offsetFromStart: clampedOffset,
+      width: safeW,
+      height: Math.min(2.15, bestWall.height - 0.1),
+      sillHeight: 0,
+      label: 'Cửa đi (tự nhận diện)',
+    });
+  }
+
+  const rooms = detectClosedRooms(walls, []);
+  return {
+    walls,
+    openings,
+    rooms,
+    overlayWalls,
+    centerShift: { x: cx, y: cy },
+  };
+}
+
+/**
  * Pure pixel-buffer floorplan vectorizer (zero DOM dependency, safe for Vitest & Workers).
  * Detects structural wall strokes on light OR dark architectural floorplan images,
- * extracts clean skeletonized centerlines, orthogonalizes & closes corners, and detects rooms.
+ * filters colored floors & thin furniture/text clutter, prunes skeleton spurs,
+ * aligns Manhattan axes, bridges doorway gaps, closes corners, and detects rooms.
  */
 export function extractFloorplanFromImageRGBA(
   rgba: Uint8ClampedArray,
@@ -689,12 +1264,14 @@ export function extractFloorplanFromImageRGBA(
   const {
     style = 'auto',
     threshold = 85,
+    ignoreColoredFills = true,
+    detectDoorGaps = true,
     targetWidthMeters = 12.0,
     wallHeight = 2.8,
     defaultWallThickness = 0.15,
     phase = 'existing',
     orthogonalize = true,
-    minWallLengthMeters = 0.4,
+    minWallLengthMeters = 0.38,
   } = options;
 
   const safeW = Math.max(16, imgWidth);
@@ -703,12 +1280,14 @@ export function extractFloorplanFromImageRGBA(
   const widthMeters = Math.max(1, targetWidthMeters);
   const heightMeters = roundToMm(widthMeters / Math.max(0.1, aspectRatio));
   const mPerPx = widthMeters / safeW;
+  const expectedWallPx = Math.max(2, Math.min(18, defaultWallThickness / Math.max(1e-4, mPerPx)));
 
   const total = safeW * safeH;
   const lum = new Float32Array(total);
+  const maxChan = new Float32Array(total);
+  const sat = new Float32Array(total);
   const alpha = new Uint8Array(total);
 
-  // Sample border luminance to detect white-background vs dark-background AutoCAD screenshots
   let borderLumSum = 0;
   let borderCount = 0;
   let transparentCount = 0;
@@ -717,11 +1296,19 @@ export function extractFloorplanFromImageRGBA(
     for (let x = 0; x < safeW; x++) {
       const idx = y * safeW + x;
       const o = idx * 4;
+      const r = rgba[o];
+      const g = rgba[o + 1];
+      const b = rgba[o + 2];
       const a = rgba[o + 3];
       alpha[idx] = a;
-      const l = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const hi = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const lo = r < g ? (r < b ? r : b) : g < b ? g : b;
       lum[idx] = l;
-      if (x === 0 || x === safeW - 1 || y === 0 || y === safeH - 1) {
+      maxChan[idx] = hi;
+      sat[idx] = hi - lo;
+
+      if (x <= 1 || x >= safeW - 2 || y <= 1 || y >= safeH - 2) {
         if (a < 100) transparentCount++;
         else {
           borderLumSum += l;
@@ -731,7 +1318,7 @@ export function extractFloorplanFromImageRGBA(
     }
   }
 
-  const borderTotal = safeW * 2 + safeH * 2 - 4;
+  const borderTotal = safeW * 4 + safeH * 4 - 16;
   const mostlyTransparent = transparentCount > borderTotal * 0.5;
   const bgLum = borderCount > 0 ? borderLumSum / borderCount : 255;
   const invertedBackground = !mostlyTransparent && bgLum < 95;
@@ -741,11 +1328,13 @@ export function extractFloorplanFromImageRGBA(
     if (mostlyTransparent) {
       ink[i] = alpha[i] >= 100 ? 1 : 0;
     } else if (invertedBackground) {
-      // Bright CAD lines on dark AutoCAD viewport
-      ink[i] = lum[i] - bgLum >= threshold ? 1 : 0;
+      // Bright CAD lines (including colored cyan/yellow/blue/red lines) on dark AutoCAD viewport
+      ink[i] = maxChan[i] - bgLum >= threshold ? 1 : 0;
     } else {
       // Dark architectural walls on white/cream/colored background
-      ink[i] = bgLum - lum[i] >= threshold ? 1 : 0;
+      const rawContrast = bgLum - lum[i];
+      const chromaPenalty = ignoreColoredFills && lum[i] > 72 && sat[i] > 32 ? sat[i] * 0.7 : 0;
+      ink[i] = rawContrast - chromaPenalty >= threshold ? 1 : 0;
     }
   }
 
@@ -762,29 +1351,43 @@ export function extractFloorplanFromImageRGBA(
       if (eroded1[i]) erodedCount++;
     }
     const thickRatio = inkCount > 0 ? erodedCount / inkCount : 0;
-    detectedStyle = thickRatio >= 0.36 ? 'filled' : 'double_line';
+    detectedStyle = thickRatio >= 0.34 ? 'filled' : 'double_line';
   } else {
     detectedStyle = style;
   }
 
   let wallMask: Uint8Array;
-  const minCompPixels = Math.max(18, Math.round(Math.min(safeW, safeH) * 0.08));
+  const minCompPixels = Math.max(20, Math.round(Math.min(safeW, safeH) * 0.1));
+  const minSpanPx = Math.max(8, Math.round(minWallLengthMeters / Math.max(1e-4, mPerPx) * 0.65));
 
   if (detectedStyle === 'filled') {
-    // Strip 1-2px dimension lines & text, keep solid structural walls
-    const opened = dilate4(erode4(ink, safeW, safeH), safeW, safeH);
-    wallMask = removeSmallComponents(opened, safeW, safeH, minCompPixels);
+    const isolated = isolateFilledWallMask(ink, safeW, safeH, expectedWallPx);
+    wallMask = removeSmallComponents(isolated, safeW, safeH, minCompPixels, minSpanPx);
   } else if (detectedStyle === 'double_line') {
-    // Bridge hollow space between parallel AutoCAD wall lines (2px dilate -> 2px erode)
-    const closed = erode4(erode4(dilate8(dilate4(ink, safeW, safeH), safeW, safeH), safeW, safeH), safeW, safeH);
-    wallMask = removeSmallComponents(closed, safeW, safeH, minCompPixels);
+    // Adaptive morphological closing to bridge hollow space between parallel AutoCAD wall faces
+    const bridgeSteps = Math.max(2, Math.min(4, Math.round(expectedWallPx * 0.45)));
+    let closed: Uint8Array = ink;
+    for (let k = 0; k < bridgeSteps; k++) {
+      closed = k === 0 ? dilate8(closed, safeW, safeH) : dilate4(closed, safeW, safeH);
+    }
+    for (let k = 0; k < bridgeSteps; k++) {
+      closed = k === 0 ? erode8(closed, safeW, safeH) : erode4(closed, safeW, safeH);
+    }
+    wallMask = removeSmallComponents(closed, safeW, safeH, minCompPixels, minSpanPx);
   } else {
-    // Sketch / single-line: gentle gap close without erasing 1px strokes
     const bridged = erode4(dilate4(ink, safeW, safeH), safeW, safeH);
-    wallMask = removeSmallComponents(bridged, safeW, safeH, Math.max(12, Math.round(minCompPixels * 0.6)));
+    wallMask = removeSmallComponents(
+      bridged,
+      safeW,
+      safeH,
+      Math.max(12, Math.round(minCompPixels * 0.6)),
+      Math.max(6, Math.round(minSpanPx * 0.7))
+    );
   }
 
-  const skel = skeletonizeZhangSuen(wallMask, safeW, safeH);
+  const rawSkel = skeletonizeZhangSuen(wallMask, safeW, safeH);
+  const spurLen = Math.max(7, Math.min(16, Math.round(expectedWallPx * 1.4)));
+  const skel = pruneSkeletonSpurs(rawSkel, safeW, safeH, spurLen);
   const chains = traceSkeletonPolylines(skel, safeW, safeH);
 
   // Convert skeleton polylines from pixel space -> metric space relative to image center
@@ -806,6 +1409,7 @@ export function extractFloorplanFromImageRGBA(
   if (rawSegments.length === 0) {
     return {
       walls: [],
+      openings: [],
       rooms: [],
       overlayWalls: [],
       widthMeters,
@@ -814,25 +1418,30 @@ export function extractFloorplanFromImageRGBA(
       underlayOffset: { x: 0, y: 0 },
       detectedStyle,
       invertedBackground,
-      stats: { rawSegmentCount: 0, wallCount: 0, roomCount: 0 },
+      stats: { rawSegmentCount: 0, wallCount: 0, openingCount: 0, roomCount: 0 },
     };
   }
 
-  const { walls, rooms, overlayWalls, centerShift } = finalizeMetricSegmentsToFloorplan(rawSegments, {
-    widthMeters,
-    heightMeters,
-    wallHeight,
-    defaultWallThickness,
-    phase,
-    orthogonalize,
-    minWallLengthMeters,
-    parallelTol: Math.max(0.14, mPerPx * 4.5),
-    gapTol: Math.max(0.2, mPerPx * 5),
-    idPrefix: 'w-img',
-  });
+  const { walls, openings, rooms, overlayWalls, centerShift } = finalizeMetricSegmentsToFloorplan(
+    rawSegments,
+    {
+      widthMeters,
+      heightMeters,
+      wallHeight,
+      defaultWallThickness,
+      phase,
+      orthogonalize,
+      detectDoorGaps,
+      minWallLengthMeters,
+      parallelTol: Math.max(0.14, mPerPx * 4.5),
+      gapTol: Math.max(0.22, mPerPx * 5.5),
+      idPrefix: 'w-img',
+    }
+  );
 
   return {
     walls,
+    openings,
     rooms,
     overlayWalls,
     widthMeters,
@@ -847,6 +1456,7 @@ export function extractFloorplanFromImageRGBA(
     stats: {
       rawSegmentCount: rawSegments.length,
       wallCount: walls.length,
+      openingCount: openings.length,
       roomCount: rooms.length,
     },
   };
@@ -878,7 +1488,7 @@ export function buildFloorplanFromGeminiAnalysis(
     defaultWallThickness?: number;
     phase?: WallPhase;
   } = {}
-): ImageFloorplanResult & { openings: OpeningElement[] } {
+): ImageFloorplanResult {
   const widthMeters = Math.max(2, options.targetWidthMeters ?? analysis.widthMeters ?? 12);
   const safeRatio = Math.max(0.1, aspectRatio);
   const heightMeters = roundToMm(widthMeters / safeRatio);
@@ -904,7 +1514,7 @@ export function buildFloorplanFromGeminiAnalysis(
       underlayOffset: { x: 0, y: 0 },
       detectedStyle: 'filled',
       invertedBackground: false,
-      stats: { rawSegmentCount: 0, wallCount: 0, roomCount: 0 },
+      stats: { rawSegmentCount: 0, wallCount: 0, openingCount: 0, roomCount: 0 },
     };
   }
 
@@ -915,6 +1525,7 @@ export function buildFloorplanFromGeminiAnalysis(
     defaultWallThickness,
     phase,
     orthogonalize: true,
+    detectDoorGaps: false,
     minWallLengthMeters: 0.35,
     parallelTol: 0.14,
     gapTol: 0.18,
@@ -1011,6 +1622,7 @@ export function buildFloorplanFromGeminiAnalysis(
     stats: {
       rawSegmentCount: rawSegments.length,
       wallCount: walls.length,
+      openingCount: openings.length,
       roomCount: namedRooms.length,
     },
   };
@@ -1024,7 +1636,7 @@ export async function extractFloorplanFromImageUrl(
   imageUrl: string,
   options: ImageFloorplanOptions & { crop?: NormalizedCropRect; maxProcessingDim?: number } = {}
 ): Promise<ImageFloorplanResult & { underlayDraft: Omit<BlueprintUnderlay, 'id' | 'name'> & { dataUrl: string } }> {
-  const { crop, maxProcessingDim = 540, ...extractOpts } = options;
+  const { crop, maxProcessingDim = 640, ...extractOpts } = options;
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
@@ -1055,7 +1667,6 @@ export async function extractFloorplanFromImageUrl(
 
   const result = extractFloorplanFromImageRGBA(imgData.data, procW, procH, extractOpts);
 
-  // Also create a crisp underlay dataUrl (up to 1600px) matching the exact crop region
   const ulScale = Math.min(1, 1600 / Math.max(sw, sh));
   const ulW = Math.max(64, Math.round(sw * ulScale));
   const ulH = Math.max(64, Math.round(sh * ulScale));

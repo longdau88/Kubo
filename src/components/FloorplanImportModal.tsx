@@ -8,6 +8,8 @@ import {
   Box,
   CheckCircle2,
   ClipboardPaste,
+  Crop,
+  Eraser,
   Eye,
   EyeOff,
   FileCode2,
@@ -18,6 +20,8 @@ import {
   LayoutGrid,
   Loader2,
   Map as MapIcon,
+  PenTool,
+  RotateCcw,
   Ruler,
   Sparkles,
   Upload,
@@ -26,7 +30,10 @@ import {
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import {
+  applyOrthoSnap,
   computeWallSolidBoxes,
+  detectClosedRooms,
+  distance2D,
   polygonArea,
   polygonCentroid,
   roundToMm,
@@ -34,6 +41,7 @@ import {
 } from '../core/geometry/geometryEngine';
 import {
   extractFloorplanFromDxf,
+  getDxfSheetPreview,
   parseDxfText,
   selectDefaultFloorplanLayers,
   type DxfFloorplanResult,
@@ -45,6 +53,7 @@ import {
   type ImageFloorplanOverlayWall,
   type ImageFloorplanStyle,
 } from '../core/models/floorplanImageExtractor';
+import { disposeObject3DDeep } from '../core/models/customModelLoader';
 import {
   analyzeFloorplanWithGemini,
   extractImageRegionDataUrl,
@@ -55,6 +64,7 @@ import {
 import { getCachedMediaDataUrl, loadMediaDataUrl } from '../core/models/mediaStorage';
 import type {
   BlueprintUnderlay,
+  NormalizedCropRect,
   OpeningElement,
   Point2D,
   RoomSpace,
@@ -67,15 +77,24 @@ type SourceKind = 'image' | 'dxf';
 type ImageMethod = 'offline' | 'gemini';
 type PreviewTab = 'source' | '2d' | '3d';
 type TargetMode = 'replace' | 'merge' | 'new_floor';
+type EditTool = 'none' | 'crop' | 'calibrate' | 'erase' | 'add_wall';
 
-interface FloorplanPreviewData {
+interface FloorplanBaseData {
   walls: WallElement[];
   openings: OpeningElement[];
   rooms: RoomSpace[];
   structures: StructureElement[];
   overlayWalls: ImageFloorplanOverlayWall[];
+  widthMeters: number;
+  heightMeters: number;
+  underlayOffset: Point2D;
   detectedUnit?: 'm' | 'cm' | 'mm';
   underlayDraft?: Omit<BlueprintUnderlay, 'id' | 'name'> & { dataUrl: string };
+}
+
+function isFullCrop(rect: NormalizedCropRect | null): boolean {
+  if (!rect) return true;
+  return rect.x <= 0.01 && rect.y <= 0.01 && rect.w >= 0.98 && rect.h >= 0.98;
 }
 
 export const FloorplanImportModal: React.FC = () => {
@@ -105,7 +124,8 @@ export const FloorplanImportModal: React.FC = () => {
   const existingUnderlay = activeFloor.underlay ?? null;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const imageBoxRef = useRef<HTMLDivElement>(null);
+  const sourceBoxRef = useRef<HTMLDivElement>(null);
+  const svg2DRef = useRef<SVGSVGElement>(null);
   const preview3DRef = useRef<HTMLDivElement>(null);
   const rigRef = useRef<{
     scene: THREE.Scene;
@@ -120,6 +140,7 @@ export const FloorplanImportModal: React.FC = () => {
   const [floorLabel, setFloorLabel] = useState('');
   const [previewTab, setPreviewTab] = useState<PreviewTab>('source');
   const [targetMode, setTargetMode] = useState<TargetMode>('replace');
+  const [editTool, setEditTool] = useState<EditTool>('none');
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -129,6 +150,18 @@ export const FloorplanImportModal: React.FC = () => {
   const [drawPhase, setDrawPhase] = useState<WallPhase>(
     defaultDrawPhase === 'new' ? 'existing' : defaultDrawPhase
   );
+
+  // Shared ROI Crop box (works on BOTH Image & full DXF Model Space!)
+  const [cropRect, setCropRect] = useState<NormalizedCropRect | null>(null);
+  const [cropDraft, setCropDraft] = useState<NormalizedCropRect | null>(null);
+  const cropDragStartRef = useRef<Point2D | null>(null);
+
+  // Interactive Wall Cleanup & Manual Wall Drawing overrides
+  const [removedWallIds, setRemovedWallIds] = useState<string[]>([]);
+  const [manualWalls, setManualWalls] = useState<WallElement[]>([]);
+  const [addWallStart, setAddWallStart] = useState<Point2D | null>(null);
+  const [addWallCursor, setAddWallCursor] = useState<Point2D | null>(null);
+  const [hoveredWallId, setHoveredWallId] = useState<string | null>(null);
 
   // DXF states
   const [dxfDoc, setDxfDoc] = useState<ParsedDxfDocument | null>(null);
@@ -144,14 +177,15 @@ export const FloorplanImportModal: React.FC = () => {
   const [imageMethod, setImageMethod] = useState<ImageMethod>('offline');
   const [imageStyle, setImageStyle] = useState<ImageFloorplanStyle>('auto');
   const [imageThreshold, setImageThreshold] = useState(85);
+  const [ignoreColoredFills, setIgnoreColoredFills] = useState(true);
+  const [detectDoorGaps, setDetectDoorGaps] = useState(true);
   const [imageOrtho, setImageOrtho] = useState(true);
   const [targetWidthMeters, setTargetWidthMeters] = useState(12.0);
   const [keepUnderlay, setKeepUnderlay] = useState(true);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
-  const [imageExtractResult, setImageExtractResult] = useState<FloorplanPreviewData | null>(null);
+  const [imageBaseData, setImageBaseData] = useState<FloorplanBaseData | null>(null);
 
   // 2-Point Scale Calibration on image
-  const [calibrating, setCalibrating] = useState(false);
   const [calibPts, setCalibPts] = useState<Point2D[]>([]);
   const [calibInputUnit, setCalibInputUnit] = useState<'m' | 'mm'>(
     project.displayUnit === 'mm' ? 'mm' : 'm'
@@ -168,6 +202,14 @@ export const FloorplanImportModal: React.FC = () => {
   const [geminiAnalysis, setGeminiAnalysis] = useState<GeminiFloorplanAnalysis | null>(null);
   const geminiAbortRef = useRef<AbortController | null>(null);
 
+  const clearManualEdits = () => {
+    setRemovedWallIds([]);
+    setManualWalls([]);
+    setAddWallStart(null);
+    setAddWallCursor(null);
+    setHoveredWallId(null);
+  };
+
   const resetState = () => {
     geminiAbortRef.current?.abort();
     geminiAbortRef.current = null;
@@ -179,10 +221,15 @@ export const FloorplanImportModal: React.FC = () => {
     setFloorLabel('');
     setPreviewTab('source');
     setTargetMode('replace');
+    setEditTool('none');
     setError(null);
     setWallHeight(activeFloor.defaultCeilingHeight || 2.8);
     setWallThickness(0.15);
     setDrawPhase('existing');
+    setCropRect(null);
+    setCropDraft(null);
+    cropDragStartRef.current = null;
+    clearManualEdits();
     setDxfDoc(null);
     setDxfUnit('auto');
     setSelectedDxfLayers([]);
@@ -194,12 +241,13 @@ export const FloorplanImportModal: React.FC = () => {
     setImageMethod('offline');
     setImageStyle('auto');
     setImageThreshold(85);
+    setIgnoreColoredFills(true);
+    setDetectDoorGaps(true);
     setImageOrtho(true);
     setTargetWidthMeters(12.0);
     setKeepUnderlay(true);
     setIsProcessingImage(false);
-    setImageExtractResult(null);
-    setCalibrating(false);
+    setImageBaseData(null);
     setCalibPts([]);
     setGeminiAnalysis(null);
     setIsAnalyzingGemini(false);
@@ -248,6 +296,9 @@ export const FloorplanImportModal: React.FC = () => {
       return;
     }
     setError(null);
+    clearManualEdits();
+    setCropRect(null);
+    setCropDraft(null);
     setSourceKind('image');
     setFileName(existingUnderlay.name);
     setFloorLabel(existingUnderlay.name.replace(/\.[^.]+$/, ''));
@@ -280,13 +331,17 @@ export const FloorplanImportModal: React.FC = () => {
         if (imageUrl && imageIsBlobUrl) URL.revokeObjectURL(imageUrl);
         setImageUrl(null);
         setImageIsBlobUrl(false);
+        clearManualEdits();
+        setCropRect(null);
+        setCropDraft(null);
+        setEditTool('none');
         setSourceKind('dxf');
         setFileName(file.name);
         setFloorLabel(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim());
         setDxfDoc(doc);
         setDxfUnit('auto');
         setSelectedDxfLayers(selectDefaultFloorplanLayers(doc.layers));
-        setPreviewTab('3d');
+        setPreviewTab('2d');
       } catch {
         setError('Không thể đọc dữ liệu từ file AutoCAD .DXF này.');
       }
@@ -307,6 +362,10 @@ export const FloorplanImportModal: React.FC = () => {
       img.src = blobUrl;
 
       setDxfDoc(null);
+      clearManualEdits();
+      setCropRect(null);
+      setCropDraft(null);
+      setEditTool('none');
       setSourceKind('image');
       setFileName(file.name);
       setFloorLabel(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim());
@@ -315,7 +374,6 @@ export const FloorplanImportModal: React.FC = () => {
       setGeminiAnalysis(null);
       setImageMethod('offline');
       setCalibPts([]);
-      setCalibrating(false);
       setPreviewTab('source');
       return;
     }
@@ -376,6 +434,21 @@ export const FloorplanImportModal: React.FC = () => {
     }
   };
 
+  const activeCrop = cropRect && !isFullCrop(cropRect) ? cropRect : undefined;
+  const croppedImageAspect = useMemo(() => {
+    if (!activeCrop) return imageAspect;
+    return Math.max(0.15, (imageAspect * activeCrop.w) / Math.max(0.05, activeCrop.h));
+  }, [imageAspect, activeCrop]);
+
+  // Full DXF sheet preview (for visual ROI cropping of multi-drawing Model Space sheets)
+  const dxfSheetPreview = useMemo(() => {
+    if (sourceKind !== 'dxf' || !dxfDoc) return null;
+    return getDxfSheetPreview(
+      dxfDoc,
+      selectedDxfLayers.length > 0 ? new Set(selectedDxfLayers) : undefined
+    );
+  }, [sourceKind, dxfDoc, selectedDxfLayers]);
+
   // Compute DXF floorplan live
   const dxfResult: DxfFloorplanResult | null = useMemo(() => {
     if (sourceKind !== 'dxf' || !dxfDoc) return null;
@@ -387,6 +460,7 @@ export const FloorplanImportModal: React.FC = () => {
       selectedLayers: selectedDxfLayers.length > 0 ? new Set(selectedDxfLayers) : undefined,
       mergeDoubleWalls,
       extractOpeningsAndStructures,
+      boundsCrop: activeCrop,
     });
   }, [
     sourceKind,
@@ -398,9 +472,10 @@ export const FloorplanImportModal: React.FC = () => {
     selectedDxfLayers,
     mergeDoubleWalls,
     extractOpeningsAndStructures,
+    activeCrop,
   ]);
 
-  // Run Offline Image-to-Floorplan extraction automatically whenever parameters change
+  // Run Offline Image-to-Floorplan extraction whenever parameters or crop change
   useEffect(() => {
     if (sourceKind !== 'image' || !imageUrl || imageMethod !== 'offline') return;
     let cancelled = false;
@@ -408,8 +483,11 @@ export const FloorplanImportModal: React.FC = () => {
     setError(null);
 
     extractFloorplanFromImageUrl(imageUrl, {
+      crop: activeCrop,
       style: imageStyle,
       threshold: imageThreshold,
+      ignoreColoredFills,
+      detectDoorGaps,
       targetWidthMeters,
       wallHeight,
       defaultWallThickness: wallThickness,
@@ -418,12 +496,17 @@ export const FloorplanImportModal: React.FC = () => {
     })
       .then((res) => {
         if (cancelled) return;
-        setImageExtractResult({
+        setRemovedWallIds([]);
+        setManualWalls([]);
+        setImageBaseData({
           walls: res.walls,
-          openings: [],
+          openings: res.openings,
           rooms: res.rooms,
           structures: [],
           overlayWalls: res.overlayWalls,
+          widthMeters: res.widthMeters,
+          heightMeters: res.heightMeters,
+          underlayOffset: res.underlayOffset,
           underlayDraft: res.underlayDraft,
         });
         setIsProcessingImage(false);
@@ -441,8 +524,11 @@ export const FloorplanImportModal: React.FC = () => {
     sourceKind,
     imageUrl,
     imageMethod,
+    activeCrop,
     imageStyle,
     imageThreshold,
+    ignoreColoredFills,
+    detectDoorGaps,
     targetWidthMeters,
     wallHeight,
     wallThickness,
@@ -450,10 +536,10 @@ export const FloorplanImportModal: React.FC = () => {
     imageOrtho,
   ]);
 
-  // Rebuild Gemini floorplan result when width/height/thickness/phase changes
+  // Rebuild Gemini floorplan result when width/height/thickness/phase/crop changes
   useEffect(() => {
     if (sourceKind !== 'image' || !imageUrl || imageMethod !== 'gemini' || !geminiAnalysis) return;
-    const built = buildFloorplanFromGeminiAnalysis(geminiAnalysis, imageAspect, {
+    const built = buildFloorplanFromGeminiAnalysis(geminiAnalysis, croppedImageAspect, {
       targetWidthMeters,
       wallHeight,
       defaultWallThickness: wallThickness,
@@ -461,15 +547,20 @@ export const FloorplanImportModal: React.FC = () => {
     });
 
     let cancelled = false;
-    extractImageRegionDataUrl(imageUrl, undefined, { maxDim: 1600, paddingRatio: 0, mimeType: 'image/png' })
+    extractImageRegionDataUrl(imageUrl, activeCrop, { maxDim: 1600, paddingRatio: 0, mimeType: 'image/png' })
       .then((dataUrl) => {
         if (cancelled) return;
-        setImageExtractResult({
+        setRemovedWallIds([]);
+        setManualWalls([]);
+        setImageBaseData({
           walls: built.walls,
           openings: built.openings,
           rooms: built.rooms,
           structures: [],
           overlayWalls: built.overlayWalls,
+          widthMeters: built.widthMeters,
+          heightMeters: built.heightMeters,
+          underlayOffset: built.underlayOffset,
           underlayDraft: {
             widthMeters: built.widthMeters,
             heightMeters: built.heightMeters,
@@ -487,21 +578,43 @@ export const FloorplanImportModal: React.FC = () => {
       })
       .catch(() => {
         if (cancelled) return;
-        setImageExtractResult({
+        setImageBaseData({
           walls: built.walls,
           openings: built.openings,
           rooms: built.rooms,
           structures: [],
           overlayWalls: built.overlayWalls,
+          widthMeters: built.widthMeters,
+          heightMeters: built.heightMeters,
+          underlayOffset: built.underlayOffset,
         });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [sourceKind, imageUrl, imageMethod, geminiAnalysis, imageAspect, targetWidthMeters, wallHeight, wallThickness, drawPhase]);
+  }, [
+    sourceKind,
+    imageUrl,
+    imageMethod,
+    geminiAnalysis,
+    croppedImageAspect,
+    activeCrop,
+    targetWidthMeters,
+    wallHeight,
+    wallThickness,
+    drawPhase,
+  ]);
 
-  const activePreview: FloorplanPreviewData | null = useMemo(() => {
+  // Reset manual edits when DXF extraction inputs change
+  useEffect(() => {
+    if (sourceKind === 'dxf') {
+      clearManualEdits();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dxfDoc, dxfUnit, selectedDxfLayers, mergeDoubleWalls, extractOpeningsAndStructures, activeCrop]);
+
+  const baseData: FloorplanBaseData | null = useMemo(() => {
     if (sourceKind === 'dxf' && dxfResult) {
       return {
         walls: dxfResult.walls,
@@ -509,14 +622,63 @@ export const FloorplanImportModal: React.FC = () => {
         rooms: dxfResult.rooms,
         structures: dxfResult.structures,
         overlayWalls: [],
+        widthMeters: 12,
+        heightMeters: 10,
+        underlayOffset: { x: 0, y: 0 },
         detectedUnit: dxfResult.detectedUnit,
       };
     }
-    if (sourceKind === 'image' && imageExtractResult) {
-      return imageExtractResult;
+    if (sourceKind === 'image' && imageBaseData) {
+      return imageBaseData;
     }
     return null;
-  }, [sourceKind, dxfResult, imageExtractResult]);
+  }, [sourceKind, dxfResult, imageBaseData]);
+
+  // Apply user's interactive wall deletions & manual wall additions + recompute rooms live!
+  const activePreview = useMemo(() => {
+    if (!baseData) return null;
+    const removedSet = new Set(removedWallIds);
+    const hasEdits = removedSet.size > 0 || manualWalls.length > 0;
+
+    const walls = [
+      ...baseData.walls.filter((w) => !removedSet.has(w.id)),
+      ...manualWalls,
+    ];
+    const keptWallIds = new Set(walls.map((w) => w.id));
+    const openings = baseData.openings.filter((o) => keptWallIds.has(o.wallId));
+    const rooms = hasEdits ? detectClosedRooms(walls, baseData.rooms) : baseData.rooms;
+
+    // Build normalized [0..1] overlay coordinates on the FULL image (accounting for cropRect!)
+    const cX = activeCrop ? activeCrop.x : 0;
+    const cY = activeCrop ? activeCrop.y : 0;
+    const cW = activeCrop ? activeCrop.w : 1;
+    const cH = activeCrop ? activeCrop.h : 1;
+
+    const toFullImageOverlay = (w: WallElement): ImageFloorplanOverlayWall => {
+      // World point p -> crop-local metric = p - underlayOffset -> crop-local [0..1] = (local / size + 0.5)
+      const lx1 = (w.start.x - baseData.underlayOffset.x) / Math.max(0.1, baseData.widthMeters) + 0.5;
+      const ly1 = (w.start.y - baseData.underlayOffset.y) / Math.max(0.1, baseData.heightMeters) + 0.5;
+      const lx2 = (w.end.x - baseData.underlayOffset.x) / Math.max(0.1, baseData.widthMeters) + 0.5;
+      const ly2 = (w.end.y - baseData.underlayOffset.y) / Math.max(0.1, baseData.heightMeters) + 0.5;
+      return {
+        wallId: w.id,
+        x1: Math.max(0, Math.min(1, cX + lx1 * cW)),
+        y1: Math.max(0, Math.min(1, cY + ly1 * cH)),
+        x2: Math.max(0, Math.min(1, cX + lx2 * cW)),
+        y2: Math.max(0, Math.min(1, cY + ly2 * cH)),
+      };
+    };
+
+    const overlayWalls = sourceKind === 'image' ? walls.map(toFullImageOverlay) : [];
+
+    return {
+      ...baseData,
+      walls,
+      openings,
+      rooms,
+      overlayWalls,
+    };
+  }, [baseData, removedWallIds, manualWalls, activeCrop, sourceKind]);
 
   // Persistent 3D WebGL preview when previewTab === '3d'
   useEffect(() => {
@@ -577,6 +739,11 @@ export const FloorplanImportModal: React.FC = () => {
     return () => {
       cancelAnimationFrame(rafId);
       ro?.disconnect();
+      while (contentGroup.children.length > 0) {
+        const child = contentGroup.children[0];
+        contentGroup.remove(child);
+        disposeObject3DDeep(child);
+      }
       controls.dispose();
       envTarget.dispose();
       pmrem.dispose();
@@ -587,13 +754,15 @@ export const FloorplanImportModal: React.FC = () => {
     };
   }, [floorplanImportModalOpen, sourceKind, previewTab]);
 
-  // Update 3D preview meshes cleanly
+  // Update 3D preview meshes cleanly with full disposal
   useEffect(() => {
     const rig = rigRef.current;
     if (!rig || previewTab !== '3d' || !activePreview) return;
     const { contentGroup, camera, controls } = rig;
     while (contentGroup.children.length > 0) {
-      contentGroup.remove(contentGroup.children[0]);
+      const child = contentGroup.children[0];
+      contentGroup.remove(child);
+      disposeObject3DDeep(child);
     }
 
     const planGroup = new THREE.Group();
@@ -663,6 +832,36 @@ export const FloorplanImportModal: React.FC = () => {
     controls.update();
   }, [activePreview, previewTab, wallHeight]);
 
+  // Compute SVG bounding box for crisp 2D preview (must run before conditional return to keep hooks order stable)
+  const svg2DBounds = useMemo(() => {
+    if (!activePreview || activePreview.walls.length === 0) {
+      return { vx: -6, vy: -6, vw: 12, vh: 12, viewBox: '-6 -6 12 12', strokeW: 0.1 };
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const w of activePreview.walls) {
+      minX = Math.min(minX, w.start.x, w.end.x);
+      maxX = Math.max(maxX, w.start.x, w.end.x);
+      minY = Math.min(minY, w.start.y, w.end.y);
+      maxY = Math.max(maxY, w.start.y, w.end.y);
+    }
+    const pad = Math.max(1.2, Math.max(maxX - minX, maxY - minY) * 0.15);
+    const vx = minX - pad;
+    const vy = minY - pad;
+    const vw = Math.max(2, maxX - minX + pad * 2);
+    const vh = Math.max(2, maxY - minY + pad * 2);
+    return {
+      vx,
+      vy,
+      vw,
+      vh,
+      viewBox: `${vx} ${vy} ${vw} ${vh}`,
+      strokeW: Math.max(0.05, vw * 0.0085),
+    };
+  }, [activePreview]);
+
   if (!floorplanImportModalOpen) return null;
 
   const handleRunGeminiFloorplan = async () => {
@@ -680,7 +879,7 @@ export const FloorplanImportModal: React.FC = () => {
     try {
       const keys = loadAiKeys();
       saveAiKeys({ ...keys, geminiKey: geminiKey.trim() });
-      const dataUrl = await extractImageRegionDataUrl(imageUrl, undefined, {
+      const dataUrl = await extractImageRegionDataUrl(imageUrl, activeCrop, {
         maxDim: 1600,
         paddingRatio: 0,
         mimeType: 'image/jpeg',
@@ -703,18 +902,178 @@ export const FloorplanImportModal: React.FC = () => {
     }
   };
 
-  const handleImageCalibrationClick = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!calibrating || !imageBoxRef.current) return;
-    const rect = imageBoxRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const pt: Point2D = {
+  const getNormalizedSourcePt = (e: React.PointerEvent<HTMLDivElement>): Point2D | null => {
+    const el = sourceBoxRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
       x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
       y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
     };
-    if (calibPts.length >= 2) {
-      setCalibPts([pt]);
+  };
+
+  const fullNormToWorld = (pt: Point2D): Point2D | null => {
+    if (!baseData) return null;
+    const cX = activeCrop ? activeCrop.x : 0;
+    const cY = activeCrop ? activeCrop.y : 0;
+    const cW = activeCrop ? activeCrop.w : 1;
+    const cH = activeCrop ? activeCrop.h : 1;
+    const lx = (pt.x - cX) / Math.max(0.05, cW);
+    const ly = (pt.y - cY) / Math.max(0.05, cH);
+    return {
+      x: roundToMm((lx - 0.5) * baseData.widthMeters + baseData.underlayOffset.x),
+      y: roundToMm((ly - 0.5) * baseData.heightMeters + baseData.underlayOffset.y),
+    };
+  };
+
+  const snapWorldPtToWalls = (raw: Point2D, anchor: Point2D | null): Point2D => {
+    const ortho = anchor ? applyOrthoSnap(anchor, raw, true) : raw;
+    if (!activePreview) return ortho;
+    let best = ortho;
+    let bestDist = 0.25;
+    for (const w of activePreview.walls) {
+      for (const endPt of [w.start, w.end]) {
+        const d = distance2D(ortho, endPt);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { ...endPt };
+        }
+      }
+    }
+    return best;
+  };
+
+  const commitManualWall = (start: Point2D, end: Point2D) => {
+    if (distance2D(start, end) < 0.25) return;
+    const nextWall: WallElement = {
+      id: `w-manual-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      start: { x: roundToMm(start.x), y: roundToMm(start.y) },
+      end: { x: roundToMm(end.x), y: roundToMm(end.y) },
+      thickness: wallThickness,
+      height: wallHeight,
+      phase: drawPhase,
+      materialId: 'mat-paint-white',
+      captureSource: 'manual',
+    };
+    setManualWalls((prev) => [...prev, nextWall]);
+  };
+
+  const handleEraseWall = (wallId: string) => {
+    if (manualWalls.some((w) => w.id === wallId)) {
+      setManualWalls((prev) => prev.filter((w) => w.id !== wallId));
     } else {
-      setCalibPts((prev) => [...prev, pt]);
+      setRemovedWallIds((prev) => (prev.includes(wallId) ? prev : [...prev, wallId]));
+    }
+  };
+
+  const handleSourcePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pt = getNormalizedSourcePt(e);
+    if (!pt) return;
+
+    if (editTool === 'crop') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      cropDragStartRef.current = pt;
+      setCropDraft({ x: pt.x, y: pt.y, w: 0.02, h: 0.02 });
+      return;
+    }
+
+    if (editTool === 'calibrate' && sourceKind === 'image') {
+      if (calibPts.length >= 2) {
+        setCalibPts([pt]);
+      } else {
+        setCalibPts((prev) => [...prev, pt]);
+      }
+      return;
+    }
+
+    if (editTool === 'add_wall' && sourceKind === 'image') {
+      const worldPt = fullNormToWorld(pt);
+      if (!worldPt) return;
+      const snapped = snapWorldPtToWalls(worldPt, addWallStart);
+      if (!addWallStart) {
+        setAddWallStart(snapped);
+        setAddWallCursor(snapped);
+      } else {
+        commitManualWall(addWallStart, snapped);
+        setAddWallStart(null);
+        setAddWallCursor(null);
+      }
+    }
+  };
+
+  const handleSourcePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pt = getNormalizedSourcePt(e);
+    if (!pt) return;
+
+    if (editTool === 'crop' && cropDragStartRef.current) {
+      const s = cropDragStartRef.current;
+      setCropDraft({
+        x: Math.min(s.x, pt.x),
+        y: Math.min(s.y, pt.y),
+        w: Math.max(0.05, Math.abs(pt.x - s.x)),
+        h: Math.max(0.05, Math.abs(pt.y - s.y)),
+      });
+      return;
+    }
+
+    if (editTool === 'add_wall' && addWallStart && sourceKind === 'image') {
+      const worldPt = fullNormToWorld(pt);
+      if (worldPt) {
+        setAddWallCursor(snapWorldPtToWalls(worldPt, addWallStart));
+      }
+    }
+  };
+
+  const handleSourcePointerUp = () => {
+    if (editTool === 'crop' && cropDragStartRef.current) {
+      cropDragStartRef.current = null;
+      if (cropDraft && cropDraft.w >= 0.06 && cropDraft.h >= 0.06) {
+        setCropRect(cropDraft);
+        setEditTool('none');
+      }
+      setCropDraft(null);
+    }
+  };
+
+  const svgClientToWorld2D = (e: React.PointerEvent<SVGSVGElement>): Point2D | null => {
+    const svg = svg2DRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const scaleX = svg2DBounds.vw / rect.width;
+    const scaleY = svg2DBounds.vh / rect.height;
+    const scale = Math.max(scaleX, scaleY);
+    const renderedW = svg2DBounds.vw / scale;
+    const renderedH = svg2DBounds.vh / scale;
+    const padX = (rect.width - renderedW) / 2;
+    const padY = (rect.height - renderedH) / 2;
+    return {
+      x: roundToMm(svg2DBounds.vx + (e.clientX - rect.left - padX) * scale),
+      y: roundToMm(svg2DBounds.vy + (e.clientY - rect.top - padY) * scale),
+    };
+  };
+
+  const handleSvg2DPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (editTool !== 'add_wall') return;
+    const raw = svgClientToWorld2D(e);
+    if (!raw) return;
+    const snapped = snapWorldPtToWalls(raw, addWallStart);
+    if (!addWallStart) {
+      setAddWallStart(snapped);
+      setAddWallCursor(snapped);
+    } else {
+      commitManualWall(addWallStart, snapped);
+      setAddWallStart(null);
+      setAddWallCursor(null);
+    }
+  };
+
+  const handleSvg2DPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (editTool !== 'add_wall' || !addWallStart) return;
+    const raw = svgClientToWorld2D(e);
+    if (raw) {
+      setAddWallCursor(snapWorldPtToWalls(raw, addWallStart));
     }
   };
 
@@ -726,23 +1085,26 @@ export const FloorplanImportModal: React.FC = () => {
       return;
     }
     const realMeters = calibInputUnit === 'mm' ? rawVal / 1000 : rawVal;
+    // Measure distance in full-image normalized width units, then convert to cropped width
     const dx = calibPts[1].x - calibPts[0].x;
     const dy = (calibPts[1].y - calibPts[0].y) / Math.max(0.1, imageAspect);
-    const normSpan = Math.hypot(dx, dy);
-    if (normSpan < 0.01) {
+    const fullSpanInFullWidth = Math.hypot(dx, dy);
+    if (fullSpanInFullWidth < 0.01) {
       setError('2 điểm hiệu chuẩn quá gần nhau. Hãy chọn 2 điểm xa hơn.');
       return;
     }
-    const nextWidthM = roundToMm(Math.max(1.5, Math.min(200, realMeters / normSpan)));
+    const fullImageWidthM = realMeters / fullSpanInFullWidth;
+    const cropFractionW = activeCrop ? activeCrop.w : 1;
+    const nextWidthM = roundToMm(Math.max(1.5, Math.min(200, fullImageWidthM * cropFractionW)));
     setTargetWidthMeters(nextWidthM);
-    setCalibrating(false);
+    setEditTool('none');
     setCalibPts([]);
-    showToast(`Đã hiệu chuẩn chiều rộng mặt bằng thành ${nextWidthM.toFixed(2)} m`);
+    showToast(`Đã hiệu chuẩn chiều rộng vùng mặt bằng thành ${nextWidthM.toFixed(2)} m`);
   };
 
   const handleCommitFloorplan = () => {
     if (!activePreview || activePreview.walls.length === 0) {
-      setError('Chưa nhận diện được đoạn tường nào. Hãy điều chỉnh độ nhạy tách tường hoặc chọn thêm Layer CAD.');
+      setError('Chưa nhận diện được đoạn tường nào. Hãy điều chỉnh độ nhạy tách tường, khoanh vùng hoặc chọn thêm Layer CAD.');
       return;
     }
     let underlayToApply: BlueprintUnderlay | null | undefined = undefined;
@@ -771,39 +1133,40 @@ export const FloorplanImportModal: React.FC = () => {
     ? activePreview.rooms.reduce((sum, r) => sum + polygonArea(r.polygon), 0)
     : 0;
 
-  // Compute SVG bounding box for crisp 2D preview
-  const svg2DBounds = useMemo(() => {
-    if (!activePreview || activePreview.walls.length === 0) {
-      return { viewBox: '-6 -6 12 12', strokeW: 0.1 };
-    }
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const w of activePreview.walls) {
-      minX = Math.min(minX, w.start.x, w.end.x);
-      maxX = Math.max(maxX, w.start.x, w.end.x);
-      minY = Math.min(minY, w.start.y, w.end.y);
-      maxY = Math.max(maxY, w.start.y, w.end.y);
-    }
-    const pad = Math.max(1.2, Math.max(maxX - minX, maxY - minY) * 0.14);
-    const vx = minX - pad;
-    const vy = minY - pad;
-    const vw = Math.max(2, maxX - minX + pad * 2);
-    const vh = Math.max(2, maxY - minY + pad * 2);
-    return { viewBox: `${vx} ${vy} ${vw} ${vh}`, strokeW: Math.max(0.05, vw * 0.008) };
-  }, [activePreview]);
+  // Aspect-accurate SVG coordinate space for source overlay
+  const srcViewW = sourceKind === 'dxf' && dxfSheetPreview
+    ? Math.round(1000 * dxfSheetPreview.aspectRatio)
+    : Math.round(1000 * imageAspect);
+  const srcViewH = 1000;
+  const displayCrop = cropDraft ?? cropRect;
+
+  const hasWallEdits = removedWallIds.length > 0 || manualWalls.length > 0;
+
+  // Helper to convert world point back to full-image SVG coords for live add-wall ghost on image
+  const worldToSourceSvgPt = (p: Point2D): Point2D | null => {
+    if (!baseData) return null;
+    const cX = activeCrop ? activeCrop.x : 0;
+    const cY = activeCrop ? activeCrop.y : 0;
+    const cW = activeCrop ? activeCrop.w : 1;
+    const cH = activeCrop ? activeCrop.h : 1;
+    const lx = (p.x - baseData.underlayOffset.x) / Math.max(0.1, baseData.widthMeters) + 0.5;
+    const ly = (p.y - baseData.underlayOffset.y) / Math.max(0.1, baseData.heightMeters) + 0.5;
+    return {
+      x: (cX + lx * cW) * srcViewW,
+      y: (cY + ly * cH) * srcViewH,
+    };
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-5 select-none kubo-fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4 select-none kubo-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) setFloorplanImportModalOpen(false);
       }}
     >
-      <div className="w-full sm:max-w-4xl max-h-[94dvh] pb-safe sm:pb-0 rounded-t-3xl sm:rounded-2xl border-t sm:border border-surface-border bg-surface-panel shadow-kubo-float flex flex-col overflow-hidden kubo-slide-up sm:kubo-pop-in">
+      <div className="w-full sm:max-w-5xl max-h-[94dvh] pb-safe sm:pb-0 rounded-t-3xl sm:rounded-2xl border-t sm:border border-surface-border bg-surface-panel shadow-kubo-float flex flex-col overflow-hidden kubo-slide-up sm:kubo-pop-in">
         {/* Header */}
         <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -815,7 +1178,7 @@ export const FloorplanImportModal: React.FC = () => {
                 Import Bản vẽ Mặt bằng (Ảnh / AutoCAD .DXF) → Dựng Mặt bằng 2D & 3D
               </h2>
               <p className="text-[11px] text-ink-muted truncate">
-                Tự động tách tường, khoanh phòng tính m², nhận diện cửa/cột từ ảnh chụp bản vẽ hoặc file CAD
+                Khoanh vùng mặt bằng, tự động tách tường & cửa, xóa/thêm tường thừa trực tiếp trước khi dựng 3D
               </p>
             </div>
           </div>
@@ -868,15 +1231,15 @@ export const FloorplanImportModal: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-sm font-bold text-ink-primary">
-                    Kéo thả file bản vẽ mặt bằng, chọn từ máy hoặc bấm{' '}
+                    Kéo thả bản vẽ mặt bằng, chọn từ máy hoặc bấm{' '}
                     <kbd className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-xs text-emerald-400">
                       Ctrl + V
                     </kbd>{' '}
                     để dán ảnh
                   </div>
                   <p className="text-xs text-ink-muted mt-1 leading-relaxed max-w-xl mx-auto">
-                    Hỗ trợ mặt bằng dạng <strong>Ảnh (.PNG, .JPG, .WEBP)</strong> — tự động tách nét tường Offline hoặc bằng Gemini AI,
-                    và <strong>AutoCAD (.DXF)</strong> — gộp nét đôi tường, cửa, cột và tự nhận diện phòng kín.
+                    Hỗ trợ mặt bằng dạng <strong>Ảnh (.PNG, .JPG, .WEBP)</strong> — tự lọc nền màu & nội thất, nối khoảng hở cửa hoặc đọc bằng Gemini AI,
+                    và <strong>AutoCAD (.DXF)</strong> — khoanh vùng bản vẽ nhiều tầng, gộp nét đôi tường nhiều đoạn, nhận diện cửa (ARC), cột & tên phòng (TEXT/MTEXT).
                   </p>
                 </div>
 
@@ -917,27 +1280,29 @@ export const FloorplanImportModal: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* LEFT: Preview & Interactive Scale Calibration */}
-              <div className="lg:col-span-7 flex flex-col gap-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* LEFT: Interactive Preview, ROI Crop & Wall Cleanup Editor */}
+              <div className="lg:col-span-7 flex flex-col gap-2">
+                {/* Preview View Switcher + Quick Interactive Tools */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center bg-surface-elevated p-0.5 rounded-xl border border-surface-border">
-                    {sourceKind === 'image' && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewTab('source')}
-                        className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
-                          previewTab === 'source'
-                            ? 'bg-brand-600 text-white'
-                            : 'text-ink-secondary hover:text-ink-primary'
-                        }`}
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" />
-                        <span>Ảnh & Nét tường</span>
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={() => setPreviewTab('2d')}
+                      onClick={() => setPreviewTab('source')}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                        previewTab === 'source'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-ink-secondary hover:text-ink-primary'
+                      }`}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>{sourceKind === 'dxf' ? 'Bản vẽ CAD gốc' : 'Ảnh & Nét tường'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewTab('2d');
+                        if (editTool === 'crop' || editTool === 'calibrate') setEditTool('none');
+                      }}
                       className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
                         previewTab === '2d'
                           ? 'bg-brand-600 text-white'
@@ -949,7 +1314,10 @@ export const FloorplanImportModal: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPreviewTab('3d')}
+                      onClick={() => {
+                        setPreviewTab('3d');
+                        setEditTool('none');
+                      }}
                       className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
                         previewTab === '3d'
                           ? 'bg-brand-600 text-white'
@@ -971,92 +1339,308 @@ export const FloorplanImportModal: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Interactive Edit Toolbar (Crop / Erase Wall / Add Wall / Reset) */}
+                {previewTab !== '3d' && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewTab('source');
+                        setAddWallStart(null);
+                        setEditTool((t) => (t === 'crop' ? 'none' : 'crop'));
+                      }}
+                      className={`h-7 px-2.5 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ${
+                        editTool === 'crop'
+                          ? 'bg-violet-600 text-white border-violet-500'
+                          : activeCrop
+                            ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                            : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary border-surface-border'
+                      }`}
+                      title="Kéo khoanh vùng chứa mặt bằng để loại bỏ khung tên, bảng chú thích hoặc tầng khác"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>{activeCrop ? 'Đã khoanh vùng ✓' : 'Khoanh vùng (Crop)'}</span>
+                    </button>
+
+                    {activeCrop && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCropRect(null);
+                          setCropDraft(null);
+                        }}
+                        className="h-7 px-2 rounded-lg border border-surface-border bg-surface-elevated hover:text-ink-primary text-ink-muted text-[10px] font-semibold cursor-pointer"
+                      >
+                        Bỏ khoanh
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sourceKind === 'dxf' && previewTab === 'source') setPreviewTab('2d');
+                        setAddWallStart(null);
+                        setEditTool((t) => (t === 'erase' ? 'none' : 'erase'));
+                      }}
+                      className={`h-7 px-2.5 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ${
+                        editTool === 'erase'
+                          ? 'bg-rose-600 text-white border-rose-500'
+                          : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary border-surface-border'
+                      }`}
+                      title="Chạm trực tiếp vào đoạn tường thừa/nhiễu để xóa trước khi dựng"
+                    >
+                      <Eraser className="w-3.5 h-3.5" />
+                      <span>Xóa tường thừa</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sourceKind === 'dxf' && previewTab === 'source') setPreviewTab('2d');
+                        setAddWallStart(null);
+                        setEditTool((t) => (t === 'add_wall' ? 'none' : 'add_wall'));
+                      }}
+                      className={`h-7 px-2.5 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ${
+                        editTool === 'add_wall'
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary border-surface-border'
+                      }`}
+                      title="Chạm 2 điểm để vẽ bổ sung đoạn tường bị thiếu"
+                    >
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>Vẽ thêm tường</span>
+                    </button>
+
+                    {hasWallEdits && (
+                      <button
+                        type="button"
+                        onClick={clearManualEdits}
+                        className="h-7 px-2 rounded-lg border border-surface-border bg-surface-elevated hover:border-amber-500 text-amber-400 font-semibold flex items-center gap-1 cursor-pointer ml-auto"
+                        title="Khôi phục lại tất cả tường nhận diện ban đầu"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Khôi phục ({removedWallIds.length + manualWalls.length})</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Contextual Hint Banner for Active Tool */}
+                {editTool === 'crop' && (
+                  <div className="px-2.5 py-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 text-[11px] text-violet-300">
+                    Kéo chuột tạo khung hình chữ nhật bao quanh đúng khu vực mặt bằng (loại bỏ khung tên, chữ chú thích, hoặc các tầng khác).
+                  </div>
+                )}
+                {editTool === 'erase' && (
+                  <div className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-[11px] text-rose-300">
+                    Chạm trực tiếp vào bất kỳ đoạn tường nào bị nhận diện thừa/nhiễu để xóa. Số phòng & diện tích tự động cập nhật lại.
+                  </div>
+                )}
+                {editTool === 'add_wall' && (
+                  <div className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-300">
+                    {addWallStart
+                      ? 'Chạm điểm cuối để hoàn tất đoạn tường (tự động khóa góc 90° & bắt điểm góc tường).'
+                      : 'Chạm điểm đầu trên bản vẽ để bắt đầu vẽ thêm đoạn tường bị thiếu.'}
+                  </div>
+                )}
+
                 {/* Preview Canvas Container */}
-                <div className="relative h-72 sm:h-88 rounded-xl border border-surface-border bg-slate-950 overflow-hidden flex items-center justify-center">
-                  {sourceKind === 'image' && previewTab === 'source' && imageUrl && (
+                <div className="relative h-76 sm:h-92 rounded-xl border border-surface-border bg-slate-950 overflow-hidden flex items-center justify-center">
+                  {/* SOURCE TAB: Image or Full DXF Sheet with Crop + Overlay */}
+                  {previewTab === 'source' && (
                     <div
-                      ref={imageBoxRef}
-                      onPointerDown={handleImageCalibrationClick}
-                      className={`relative inline-block max-h-full max-w-full select-none ${
-                        calibrating ? 'cursor-crosshair' : ''
+                      ref={sourceBoxRef}
+                      onPointerDown={handleSourcePointerDown}
+                      onPointerMove={handleSourcePointerMove}
+                      onPointerUp={handleSourcePointerUp}
+                      onPointerCancel={handleSourcePointerUp}
+                      className={`relative inline-block max-h-full max-w-full select-none touch-none ${
+                        editTool === 'crop' || editTool === 'calibrate' || editTool === 'add_wall'
+                          ? 'cursor-crosshair'
+                          : ''
                       }`}
                     >
-                      <img
-                        src={imageUrl}
-                        alt={fileName}
-                        draggable={false}
-                        className="max-h-72 sm:max-h-88 w-auto block pointer-events-none"
-                      />
-                      {/* Detected walls & calibration line SVG overlay */}
+                      {sourceKind === 'image' && imageUrl ? (
+                        <img
+                          src={imageUrl}
+                          alt={fileName}
+                          draggable={false}
+                          className="max-h-76 sm:max-h-92 w-auto block pointer-events-none"
+                        />
+                      ) : (
+                        <div
+                          style={{ aspectRatio: `${dxfSheetPreview?.aspectRatio ?? 1.4}` }}
+                          className="h-72 sm:h-88 max-w-full bg-slate-950"
+                        />
+                      )}
+
                       <svg
-                        viewBox="0 0 1000 1000"
-                        preserveAspectRatio="none"
-                        className="absolute inset-0 w-full h-full pointer-events-none"
+                        viewBox={`0 0 ${srcViewW} ${srcViewH}`}
+                        preserveAspectRatio="xMidYMid meet"
+                        className="absolute inset-0 w-full h-full"
                       >
-                        {activePreview?.overlayWalls.map((w, i) => (
-                          <line
-                            key={i}
-                            x1={w.x1 * 1000}
-                            y1={w.y1 * 1000}
-                            x2={w.x2 * 1000}
-                            y2={w.y2 * 1000}
-                            stroke="#10B981"
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                            strokeOpacity="0.85"
-                          />
-                        ))}
+                        {/* Raw DXF Sheet Lines */}
+                        {sourceKind === 'dxf' &&
+                          dxfSheetPreview?.segments.map((seg, i) => (
+                            <line
+                              key={i}
+                              x1={seg.x1 * srcViewW}
+                              y1={seg.y1 * srcViewH}
+                              x2={seg.x2 * srcViewW}
+                              y2={seg.y2 * srcViewH}
+                              stroke="#64748B"
+                              strokeWidth="2.4"
+                              pointerEvents="none"
+                            />
+                          ))}
+
+                        {/* Detected Walls Overlay on Image (Interactive for Erase!) */}
+                        {sourceKind === 'image' &&
+                          activePreview?.overlayWalls.map((w) => {
+                            const isHover = editTool === 'erase' && hoveredWallId === w.wallId;
+                            return (
+                              <g key={w.wallId}>
+                                <line
+                                  x1={w.x1 * srcViewW}
+                                  y1={w.y1 * srcViewH}
+                                  x2={w.x2 * srcViewW}
+                                  y2={w.y2 * srcViewH}
+                                  stroke={isHover ? '#F43F5E' : '#10B981'}
+                                  strokeWidth={isHover ? 12 : 7}
+                                  strokeLinecap="round"
+                                  strokeOpacity="0.9"
+                                  pointerEvents="none"
+                                />
+                                {editTool === 'erase' && (
+                                  <line
+                                    x1={w.x1 * srcViewW}
+                                    y1={w.y1 * srcViewH}
+                                    x2={w.x2 * srcViewW}
+                                    y2={w.y2 * srcViewH}
+                                    stroke="transparent"
+                                    strokeWidth="28"
+                                    className="cursor-pointer"
+                                    onPointerEnter={() => setHoveredWallId(w.wallId)}
+                                    onPointerLeave={() => setHoveredWallId(null)}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      handleEraseWall(w.wallId);
+                                    }}
+                                  />
+                                )}
+                              </g>
+                            );
+                          })}
+
+                        {/* Live Manual Add-Wall Preview on Image */}
+                        {sourceKind === 'image' &&
+                          editTool === 'add_wall' &&
+                          addWallStart &&
+                          addWallCursor &&
+                          (() => {
+                            const p1 = worldToSourceSvgPt(addWallStart);
+                            const p2 = worldToSourceSvgPt(addWallCursor);
+                            if (!p1 || !p2) return null;
+                            return (
+                              <g pointerEvents="none">
+                                <line
+                                  x1={p1.x}
+                                  y1={p1.y}
+                                  x2={p2.x}
+                                  y2={p2.y}
+                                  stroke="#38BDF8"
+                                  strokeWidth="8"
+                                  strokeDasharray="16 10"
+                                />
+                                <circle cx={p1.x} cy={p1.y} r="10" fill="#38BDF8" />
+                                <circle cx={p2.x} cy={p2.y} r="10" fill="#38BDF8" />
+                              </g>
+                            );
+                          })()}
+
+                        {/* Active Crop Region Box */}
+                        {displayCrop && !isFullCrop(displayCrop) && (
+                          <g pointerEvents="none">
+                            <rect
+                              x={displayCrop.x * srcViewW}
+                              y={displayCrop.y * srcViewH}
+                              width={displayCrop.w * srcViewW}
+                              height={displayCrop.h * srcViewH}
+                              fill="#8B5CF6"
+                              fillOpacity="0.14"
+                              stroke="#A78BFA"
+                              strokeWidth="5"
+                              strokeDasharray="18 10"
+                            />
+                          </g>
+                        )}
+
+                        {/* 2-Point Calibration Markers (True Circles!) */}
                         {calibPts.length >= 1 && (
                           <circle
-                            cx={calibPts[0].x * 1000}
-                            cy={calibPts[0].y * 1000}
-                            r="12"
+                            cx={calibPts[0].x * srcViewW}
+                            cy={calibPts[0].y * srcViewH}
+                            r="13"
                             fill="#F59E0B"
-                            stroke="#FFF"
+                            stroke="#FFFFFF"
                             strokeWidth="4"
+                            pointerEvents="none"
                           />
                         )}
                         {calibPts.length >= 2 && (
-                          <>
+                          <g pointerEvents="none">
                             <line
-                              x1={calibPts[0].x * 1000}
-                              y1={calibPts[0].y * 1000}
-                              x2={calibPts[1].x * 1000}
-                              y2={calibPts[1].y * 1000}
+                              x1={calibPts[0].x * srcViewW}
+                              y1={calibPts[0].y * srcViewH}
+                              x2={calibPts[1].x * srcViewW}
+                              y2={calibPts[1].y * srcViewH}
                               stroke="#F59E0B"
                               strokeWidth="6"
-                              strokeDasharray="16 10"
+                              strokeDasharray="18 12"
                             />
                             <circle
-                              cx={calibPts[1].x * 1000}
-                              cy={calibPts[1].y * 1000}
-                              r="12"
+                              cx={calibPts[1].x * srcViewW}
+                              cy={calibPts[1].y * srcViewH}
+                              r="13"
                               fill="#F59E0B"
-                              stroke="#FFF"
+                              stroke="#FFFFFF"
                               strokeWidth="4"
                             />
-                          </>
+                          </g>
                         )}
                       </svg>
                     </div>
                   )}
 
+                  {/* 2D PREVIEW TAB (Interactive for Erase Wall & Add Wall!) */}
                   {previewTab === '2d' && (
-                    <svg viewBox={svg2DBounds.viewBox} className="w-full h-full p-3">
+                    <svg
+                      ref={svg2DRef}
+                      viewBox={svg2DBounds.viewBox}
+                      onPointerDown={handleSvg2DPointerDown}
+                      onPointerMove={handleSvg2DPointerMove}
+                      className={`w-full h-full p-3 ${editTool === 'add_wall' ? 'cursor-crosshair' : ''}`}
+                    >
                       {activePreview?.rooms.map((room) => {
                         const pts = room.polygon.map((p) => `${p.x},${p.y}`).join(' ');
                         const c = polygonCentroid(room.polygon);
                         const area = polygonArea(room.polygon);
                         return (
-                          <g key={room.id}>
-                            <polygon points={pts} fill="#10B981" fillOpacity="0.16" stroke="#10B981" strokeWidth={svg2DBounds.strokeW * 0.4} />
+                          <g key={room.id} pointerEvents="none">
+                            <polygon
+                              points={pts}
+                              fill="#10B981"
+                              fillOpacity="0.16"
+                              stroke="#10B981"
+                              strokeWidth={svg2DBounds.strokeW * 0.4}
+                            />
                             <text
                               x={c.x}
                               y={c.y}
                               textAnchor="middle"
                               dominantBaseline="middle"
                               fill="#E2E8F0"
-                              fontSize={svg2DBounds.strokeW * 4.2}
+                              fontSize={svg2DBounds.strokeW * 3.8}
                               fontWeight="600"
                             >
                               {room.name} ({area.toFixed(1)}m²)
@@ -1064,18 +1648,56 @@ export const FloorplanImportModal: React.FC = () => {
                           </g>
                         );
                       })}
-                      {activePreview?.walls.map((w) => (
-                        <line
-                          key={w.id}
-                          x1={w.start.x}
-                          y1={w.start.y}
-                          x2={w.end.x}
-                          y2={w.end.y}
-                          stroke="#F8FAFC"
-                          strokeWidth={Math.max(svg2DBounds.strokeW, w.thickness)}
-                          strokeLinecap="square"
+
+                      {activePreview?.structures.map((st) => (
+                        <rect
+                          key={st.id}
+                          x={st.position.x - st.width / 2}
+                          y={st.position.y - st.depth / 2}
+                          width={st.width}
+                          height={st.depth}
+                          rx={st.shape === 'round' ? st.width / 2 : 0}
+                          fill="#94A3B8"
+                          fillOpacity="0.85"
+                          pointerEvents="none"
                         />
                       ))}
+
+                      {activePreview?.walls.map((w) => {
+                        const isHover = editTool === 'erase' && hoveredWallId === w.id;
+                        return (
+                          <g key={w.id}>
+                            <line
+                              x1={w.start.x}
+                              y1={w.start.y}
+                              x2={w.end.x}
+                              y2={w.end.y}
+                              stroke={isHover ? '#F43F5E' : '#F8FAFC'}
+                              strokeWidth={Math.max(svg2DBounds.strokeW, w.thickness) * (isHover ? 1.45 : 1)}
+                              strokeLinecap="square"
+                              pointerEvents="none"
+                            />
+                            {editTool === 'erase' && (
+                              <line
+                                x1={w.start.x}
+                                y1={w.start.y}
+                                x2={w.end.x}
+                                y2={w.end.y}
+                                stroke="transparent"
+                                strokeWidth={Math.max(svg2DBounds.strokeW * 4.5, 0.45)}
+                                className="cursor-pointer"
+                                onPointerEnter={() => setHoveredWallId(w.id)}
+                                onPointerLeave={() => setHoveredWallId(null)}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  handleEraseWall(w.id);
+                                }}
+                              />
+                            )}
+                          </g>
+                        );
+                      })}
+
                       {activePreview?.openings.map((op) => {
                         const wall = activePreview.walls.find((w) => w.id === op.wallId);
                         if (!wall) return null;
@@ -1092,10 +1714,28 @@ export const FloorplanImportModal: React.FC = () => {
                             x2={cx + hx}
                             y2={cy + hy}
                             stroke={op.type === 'door' ? '#F59E0B' : '#38BDF8'}
-                            strokeWidth={Math.max(svg2DBounds.strokeW * 1.2, wall.thickness * 1.1)}
+                            strokeWidth={Math.max(svg2DBounds.strokeW * 1.25, wall.thickness * 1.15)}
+                            pointerEvents="none"
                           />
                         );
                       })}
+
+                      {/* Live Manual Add-Wall Preview on 2D */}
+                      {editTool === 'add_wall' && addWallStart && addWallCursor && (
+                        <g pointerEvents="none">
+                          <line
+                            x1={addWallStart.x}
+                            y1={addWallStart.y}
+                            x2={addWallCursor.x}
+                            y2={addWallCursor.y}
+                            stroke="#38BDF8"
+                            strokeWidth={Math.max(svg2DBounds.strokeW, wallThickness)}
+                            strokeDasharray={`${svg2DBounds.strokeW * 2} ${svg2DBounds.strokeW * 1.5}`}
+                          />
+                          <circle cx={addWallStart.x} cy={addWallStart.y} r={svg2DBounds.strokeW * 1.5} fill="#38BDF8" />
+                          <circle cx={addWallCursor.x} cy={addWallCursor.y} r={svg2DBounds.strokeW * 1.5} fill="#38BDF8" />
+                        </g>
+                      )}
                     </svg>
                   )}
 
@@ -1107,7 +1747,7 @@ export const FloorplanImportModal: React.FC = () => {
                       <span>
                         {isAnalyzingGemini
                           ? 'Gemini AI đang đọc tường, cửa & tên phòng...'
-                          : 'Đang tách nét tường & dựng mặt bằng...'}
+                          : 'Đang lọc nền, tách tường & khép kín phòng...'}
                       </span>
                     </div>
                   )}
@@ -1121,25 +1761,27 @@ export const FloorplanImportModal: React.FC = () => {
                         {activePreview.structures.length > 0 ? ` • ${activePreview.structures.length} cột` : ''}
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-slate-900/90 border border-slate-700 text-[10px] font-mono text-slate-300 uppercase">
-                        {sourceKind === 'dxf' ? `DXF • ${activePreview.detectedUnit ?? 'm'}` : `Ảnh • ${targetWidthMeters.toFixed(1)}m`}
+                        {sourceKind === 'dxf'
+                          ? `DXF • ${activePreview.detectedUnit ?? 'm'}`
+                          : `Ảnh • ${targetWidthMeters.toFixed(1)}m`}
                       </span>
                     </div>
                   )}
                 </div>
 
                 {/* 2-Point Scale Calibration Popover Bar for Image */}
-                {sourceKind === 'image' && calibrating && (
+                {sourceKind === 'image' && editTool === 'calibrate' && (
                   <div className="p-2.5 rounded-xl border border-amber-500/45 bg-amber-500/10 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-semibold text-amber-300">
                         {calibPts.length === 0 && 'Bước 1: Chạm điểm đầu của 1 cạnh tường đã biết kích thước trên ảnh'}
                         {calibPts.length === 1 && 'Bước 2: Chạm điểm cuối của cạnh tường đó'}
-                        {calibPts.length >= 2 && 'Bước 3: Nhập chiều dài thực tế của đoạn vừa chọn:'}
+                        {calibPts.length >= 2 && 'Bước 3: Nhập chiều dài thực tế của đoạn vừa đo:'}
                       </span>
                       <button
                         type="button"
                         onClick={() => {
-                          setCalibrating(false);
+                          setEditTool('none');
                           setCalibPts([]);
                         }}
                         className="text-[10px] text-ink-muted hover:text-ink-primary underline cursor-pointer"
@@ -1249,15 +1891,35 @@ export const FloorplanImportModal: React.FC = () => {
                           </div>
                         </div>
 
-                        <label className="flex items-center gap-2 text-[11px] text-ink-primary cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={imageOrtho}
-                            onChange={(e) => setImageOrtho(e.target.checked)}
-                            className="w-3.5 h-3.5 accent-brand-600 rounded"
-                          />
-                          <span>Tự động nắn thẳng tường vuông góc 90°</span>
-                        </label>
+                        <div className="space-y-1.5">
+                          <label className="flex items-center gap-2 text-[11px] text-ink-primary cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={ignoreColoredFills}
+                              onChange={(e) => setIgnoreColoredFills(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-brand-600 rounded"
+                            />
+                            <span>Lọc bỏ nền màu sàn & nội thất (ảnh brochure)</span>
+                          </label>
+                          <label className="flex items-center gap-2 text-[11px] text-ink-primary cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={detectDoorGaps}
+                              onChange={(e) => setDetectDoorGaps(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-brand-600 rounded"
+                            />
+                            <span>Tự nối khoảng hở cửa & tạo ô cửa khép kín phòng</span>
+                          </label>
+                          <label className="flex items-center gap-2 text-[11px] text-ink-primary cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={imageOrtho}
+                              onChange={(e) => setImageOrtho(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-brand-600 rounded"
+                            />
+                            <span>Nắn thẳng tường vuông góc 90° & đồng trục</span>
+                          </label>
+                        </div>
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -1320,7 +1982,7 @@ export const FloorplanImportModal: React.FC = () => {
                       <div className="grid grid-cols-2 gap-2 items-end">
                         <div className="space-y-1">
                           <label className="text-[10px] font-semibold text-ink-secondary">
-                            Rộng tổng ảnh (m)
+                            {activeCrop ? 'Rộng vùng khoanh (m)' : 'Rộng tổng ảnh (m)'}
                           </label>
                           <input
                             type="number"
@@ -1340,16 +2002,16 @@ export const FloorplanImportModal: React.FC = () => {
                           onClick={() => {
                             setPreviewTab('source');
                             setCalibPts([]);
-                            setCalibrating((v) => !v);
+                            setEditTool((t) => (t === 'calibrate' ? 'none' : 'calibrate'));
                           }}
                           className={`h-8 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer border ${
-                            calibrating
+                            editTool === 'calibrate'
                               ? 'bg-amber-500 text-white border-amber-400'
                               : 'bg-surface-panel border-surface-border hover:border-amber-500 text-amber-400'
                           }`}
                         >
                           <Ruler className="w-3.5 h-3.5" />
-                          <span>{calibrating ? 'Đang đo...' : 'Đo 2 điểm tỷ lệ'}</span>
+                          <span>{editTool === 'calibrate' ? 'Đang đo...' : 'Đo 2 điểm tỷ lệ'}</span>
                         </button>
                       </div>
 
@@ -1403,7 +2065,7 @@ export const FloorplanImportModal: React.FC = () => {
                         onChange={(e) => setExtractOpeningsAndStructures(e.target.checked)}
                         className="w-3.5 h-3.5 accent-brand-600 rounded"
                       />
-                      <span>Tự nhận diện Cửa đi / Cửa sổ (ARC) & Cột kết cấu</span>
+                      <span>Nối ô cửa (ARC/Door), trích cột & tên phòng (TEXT)</span>
                     </label>
 
                     <div className="space-y-1">
@@ -1537,7 +2199,7 @@ export const FloorplanImportModal: React.FC = () => {
           <span className="text-[11px] text-ink-muted flex items-center gap-1.5">
             <FileCode2 className="w-3.5 h-3.5 text-brand-500 shrink-0" />
             <span>
-              Sau khi dựng mặt bằng, bạn có thể kéo chỉnh nút tường, đặt thêm cửa hoặc nội thất 3D ngay
+              Mẹo: Dùng <strong>Khoanh vùng</strong> để loại bỏ khung tên/chú thích, sau đó dùng <strong>Xóa / Vẽ thêm tường</strong> để hoàn thiện 100% trước khi dựng
             </span>
           </span>
 

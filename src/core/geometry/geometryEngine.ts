@@ -170,9 +170,10 @@ export function findNearestWallForOpening(
   walls: WallElement[],
   type: OpeningType = 'door',
   maxDist = 0.55,
-  preferredWallId?: string
+  preferredWallId?: string,
+  desiredWidth?: number
 ): OpeningSnapPreview | null {
-  const defaultWidth = type === 'door' ? 0.9 : 1.4;
+  const defaultWidth = desiredWidth ?? (type === 'door' || type === 'arch' ? 0.9 : 1.4);
 
   const buildPreview = (wall: WallElement, proj: NonNullable<ReturnType<typeof projectPointOntoWall>>): OpeningSnapPreview => {
     const len = wallLength(wall);

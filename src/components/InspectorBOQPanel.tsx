@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   AlertTriangle,
   Armchair,
+  ArrowLeftRight,
   Building2,
   Calculator,
   Camera,
@@ -25,6 +26,13 @@ import {
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, formatVND } from '../core/boq/boqEngine';
+import {
+  CEILING_PRESETS,
+  DOOR_PRESETS,
+  WINDOW_PRESETS,
+  getCeilingPreset,
+  resolveOpeningVariant,
+} from '../core/architecture/architecturalCatalog';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
 import {
   compressImageFile,
@@ -32,6 +40,7 @@ import {
   subscribeMediaUpdated,
 } from '../core/models/mediaStorage';
 import type {
+  CeilingType,
   PhaseFilter,
   PinCategory,
   PinPhoto,
@@ -59,6 +68,16 @@ const FURNITURE_COLOR_SWATCHES = [
   '#1E3A8A',
 ];
 
+const CEILING_COLOR_SWATCHES = [
+  '#F8FAFC',
+  '#E2E8F0',
+  '#FEF3C7',
+  '#A16207',
+  '#94A3B8',
+  '#475569',
+  '#1E3A8A',
+];
+
 export const InspectorBOQPanel: React.FC = () => {
   const {
     project,
@@ -80,6 +99,7 @@ export const InspectorBOQPanel: React.FC = () => {
     updateOpening,
     deleteOpening,
     updateRoom,
+    syncRoomWallsHeight,
     updatePin,
     deletePin,
     addPinPhoto,
@@ -116,6 +136,7 @@ export const InspectorBOQPanel: React.FC = () => {
       updateOpening: s.updateOpening,
       deleteOpening: s.deleteOpening,
       updateRoom: s.updateRoom,
+      syncRoomWallsHeight: s.syncRoomWallsHeight,
       updatePin: s.updatePin,
       deletePin: s.deletePin,
       addPinPhoto: s.addPinPhoto,
@@ -336,9 +357,21 @@ export const InspectorBOQPanel: React.FC = () => {
               </div>
             </div>
 
-            {/* Extra KPI Strip for Furniture, Structures & Demolition when present */}
-            {(boq.furnitureCount > 0 || boq.demolishWallArea > 0 || boq.structureCount > 0) && (
+            {/* Extra KPI Strip for Ceilings, Furniture, Structures & Demolition when present */}
+            {(boq.totalCeilingArea > 0 || boq.furnitureCount > 0 || boq.demolishWallArea > 0 || boq.structureCount > 0) && (
               <div className="grid grid-cols-2 gap-2">
+                {boq.totalCeilingArea > 0 && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-2.5">
+                    <div className="text-[10px] text-ink-muted flex items-center gap-1">
+                      <Layers className="w-3 h-3 text-amber-500" /> Trần & Mái 3D
+                    </div>
+                    <div className="text-sm font-bold font-mono text-ink-primary mt-0.5">
+                      {boq.totalCeilingArea.toFixed(2)}{' '}
+                      <span className="text-[10px] font-normal text-ink-muted">m²</span>
+                    </div>
+                    <div className="text-[10px] text-amber-500">Đã tính vào BOQ</div>
+                  </div>
+                )}
                 {boq.furnitureCount > 0 && (
                   <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-2.5">
                     <div className="text-[10px] text-ink-muted flex items-center gap-1">
@@ -552,13 +585,31 @@ export const InspectorBOQPanel: React.FC = () => {
                     type="number"
                     step={0.1}
                     min={1.0}
-                    max={8.0}
+                    max={15.0}
                     value={selectedWall.height}
                     onChange={(e) =>
-                      updateWall(selectedWall.id, { height: Math.max(1, Number(e.target.value) || 2.8) })
+                      updateWall(selectedWall.id, {
+                        height: Math.max(1, Math.min(15, Number(e.target.value) || 2.8)),
+                      })
                     }
                     className="w-full h-10 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary"
                   />
+                  <div className="grid grid-cols-5 gap-1">
+                    {[2.8, 3.2, 4.5, 6.0, 8.0].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        onClick={() => updateWall(selectedWall.id, { height: h })}
+                        className={`h-7 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
+                          Math.abs(selectedWall.height - h) < 0.05
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-surface-elevated text-ink-secondary border-surface-border hover:border-brand-500'
+                        }`}
+                      >
+                        {h.toFixed(1)}m
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Phase: Existing / New / Demolish */}
@@ -604,12 +655,23 @@ export const InspectorBOQPanel: React.FC = () => {
                   </select>
                 </div>
               </div>
-            ) : selectedOpening ? (
+            ) : selectedOpening ? (() => {
+              const isDoorLike = selectedOpening.type === 'door' || selectedOpening.type === 'arch';
+              const activeVariant = resolveOpeningVariant(selectedOpening);
+              const hostWall = floor.walls.find((w) => w.id === selectedOpening.wallId);
+              const maxHostW = hostWall ? Math.max(0.4, wallLength(hostWall) - 0.15) : 10;
+              const maxHostH = hostWall ? Math.max(0.4, hostWall.height - 0.05) : 10;
+
+              return (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-xs font-bold text-amber-500 uppercase">
-                      {selectedOpening.type === 'door' ? 'IfcDoor' : 'IfcWindow'}
+                      {selectedOpening.type === 'window'
+                        ? 'IfcWindow'
+                        : selectedOpening.type === 'arch'
+                          ? 'IfcOpening (Ô thông)'
+                          : 'IfcDoor'}
                     </div>
                     <h3 className="text-sm font-bold text-ink-primary">
                       {selectedOpening.label ?? 'Cửa / Ô mở'}
@@ -623,6 +685,68 @@ export const InspectorBOQPanel: React.FC = () => {
                     <Trash2 className="w-3.5 h-3.5" /> Xóa
                   </button>
                 </div>
+
+                {/* Opening Variant Picker */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">
+                    {isDoorLike ? 'Kiểu cửa đi (7 loại)' : 'Kiểu cửa sổ (6 loại)'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(isDoorLike ? DOOR_PRESETS : WINDOW_PRESETS).map((preset) => {
+                      const active = activeVariant === preset.id;
+                      const presetSill = 'defaultSillHeight' in preset ? preset.defaultSillHeight : 0;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            const nextW = roundToMm(Math.min(preset.defaultWidth, maxHostW));
+                            const nextSill = roundToMm(
+                              Math.min(presetSill, Math.max(0, maxHostH - 0.45))
+                            );
+                            const nextH = roundToMm(
+                              Math.max(0.4, Math.min(preset.defaultHeight, maxHostH - nextSill))
+                            );
+                            updateOpening(selectedOpening.id, {
+                              type: preset.id === 'arch' ? 'arch' : isDoorLike ? 'door' : 'window',
+                              variant: preset.id,
+                              width: nextW,
+                              height: nextH,
+                              sillHeight: nextSill,
+                            });
+                          }}
+                          title={preset.description}
+                          className={`px-2 py-1.5 rounded-lg text-left border transition-colors cursor-pointer ${
+                            active
+                              ? isDoorLike
+                                ? 'bg-amber-600 text-white border-amber-500'
+                                : 'bg-sky-600 text-white border-sky-500'
+                              : 'bg-surface-elevated text-ink-secondary border-surface-border hover:border-brand-500'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold truncate">{preset.shortName}</div>
+                          <div className={`text-[9.5px] font-mono ${active ? 'text-white/85' : 'text-ink-muted'}`}>
+                            {preset.defaultWidth.toFixed(1)}×{preset.defaultHeight.toFixed(1)}m
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Flip Swing / Projection Direction */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateOpening(selectedOpening.id, { swingFlip: !selectedOpening.swingFlip })
+                  }
+                  className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated hover:border-brand-500 text-xs font-semibold text-ink-primary flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-brand-500" />
+                  <span>
+                    Lật chiều mở ({selectedOpening.swingFlip ? 'Mặt ngược lại' : 'Mặt mặc định'})
+                  </span>
+                </button>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-ink-secondary">Ký hiệu cửa</label>
@@ -641,10 +765,12 @@ export const InspectorBOQPanel: React.FC = () => {
                       type="number"
                       step={0.05}
                       min={0.4}
-                      max={5}
+                      max={10}
                       value={selectedOpening.width}
                       onChange={(e) =>
-                        updateOpening(selectedOpening.id, { width: Math.max(0.4, Number(e.target.value) || 0.9) })
+                        updateOpening(selectedOpening.id, {
+                          width: Math.max(0.4, Math.min(10, Number(e.target.value) || 0.9)),
+                        })
                       }
                       className="w-full h-10 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary"
                     />
@@ -655,10 +781,12 @@ export const InspectorBOQPanel: React.FC = () => {
                       type="number"
                       step={0.05}
                       min={0.4}
-                      max={3.5}
+                      max={10}
                       value={selectedOpening.height}
                       onChange={(e) =>
-                        updateOpening(selectedOpening.id, { height: Math.max(0.4, Number(e.target.value) || 2.1) })
+                        updateOpening(selectedOpening.id, {
+                          height: Math.max(0.4, Math.min(10, Number(e.target.value) || 2.1)),
+                        })
                       }
                       className="w-full h-10 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary"
                     />
@@ -673,11 +801,11 @@ export const InspectorBOQPanel: React.FC = () => {
                     type="number"
                     step={0.1}
                     min={0}
-                    max={2.0}
+                    max={10.0}
                     value={selectedOpening.sillHeight}
                     onChange={(e) =>
                       updateOpening(selectedOpening.id, {
-                        sillHeight: Math.max(0, Number(e.target.value) || 0),
+                        sillHeight: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
                       })
                     }
                     className="w-full h-10 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary"
@@ -692,7 +820,14 @@ export const InspectorBOQPanel: React.FC = () => {
                   (×2 mặt = {(selectedOpening.width * selectedOpening.height * 2).toFixed(2)} m²)
                 </div>
               </div>
-            ) : selectedRoom ? (
+              );
+            })() : selectedRoom ? (() => {
+              const roomCeilType: CeilingType = selectedRoom.ceilingType ?? 'none';
+              const roomCeilH = selectedRoom.ceilingHeight ?? floor.defaultCeilingHeight;
+              const isLowerThanFloor = roomCeilH < floor.defaultCeilingHeight - 0.15;
+              const ceilPreset = getCeilingPreset(roomCeilType);
+
+              return (
               <div className="space-y-4">
                 <div>
                   <div className="text-xs font-bold text-emerald-500 uppercase">Không gian IfcSpace</div>
@@ -724,6 +859,117 @@ export const InspectorBOQPanel: React.FC = () => {
                   </select>
                 </div>
 
+                {/* 3D Ceiling & Independent Room Height (Warehouse / Room-in-Room support) */}
+                <div className="rounded-xl border border-surface-border bg-surface-elevated/60 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-amber-500" />
+                      Trần 3D của phòng
+                    </span>
+                    <span className="text-[10px] font-mono text-ink-muted">
+                      Tầng/Kho: {floor.defaultCeilingHeight.toFixed(1)}m
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-semibold text-ink-secondary">Kiểu trần 3D</label>
+                    <select
+                      value={roomCeilType}
+                      onChange={(e) =>
+                        updateRoom(selectedRoom.id, {
+                          ceilingType: e.target.value as CeilingType,
+                          ceilingHeight: selectedRoom.ceilingHeight ?? floor.defaultCeilingHeight,
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel text-xs font-semibold text-ink-primary"
+                    >
+                      {CEILING_PRESETS.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          {cp.name}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10px] text-ink-muted leading-snug">{ceilPreset.description}</p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold text-ink-secondary">
+                        Cao độ trần phòng (m)
+                      </label>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={1.8}
+                        max={15.0}
+                        value={roomCeilH}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          if (!Number.isFinite(val)) return;
+                          updateRoom(selectedRoom.id, {
+                            ceilingHeight: roundToMm(Math.max(1.8, Math.min(15.0, val))),
+                          });
+                        }}
+                        className="w-24 h-8 px-2 rounded-lg border border-surface-border bg-surface-panel text-xs font-mono font-bold text-right text-ink-primary"
+                      />
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[2.6, 2.8, 3.2, floor.defaultCeilingHeight].map((h, idx) => (
+                        <button
+                          key={`${idx}-${h}`}
+                          type="button"
+                          onClick={() => updateRoom(selectedRoom.id, { ceilingHeight: h })}
+                          className={`h-6 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
+                            Math.abs(roomCeilH - h) < 0.05
+                              ? 'bg-amber-600 text-white border-amber-500'
+                              : 'bg-surface-panel text-ink-secondary border-surface-border hover:border-brand-500'
+                          }`}
+                        >
+                          {idx === 3 ? 'Theo tầng' : `${h.toFixed(1)}m`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {isLowerThanFloor && (
+                    <div className="rounded-lg bg-emerald-500/12 border border-emerald-500/30 px-2.5 py-1.5 text-[10.5px] text-emerald-500 leading-snug">
+                      Phòng kín trần thấp ({roomCeilH.toFixed(1)}m &lt; kho {floor.defaultCeilingHeight.toFixed(1)}m) — luôn hiển thị đặc bên trong mái kho ở chế độ 3D X-Ray.
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => syncRoomWallsHeight(selectedRoom.id, roomCeilH)}
+                    title="Tự động hạ/nâng chiều cao các đoạn tường bao quanh phòng này khớp với cao độ trần phòng (không làm thay đổi tường bao ngoài dài của kho)"
+                    className="w-full h-8 px-2.5 rounded-lg bg-brand-600/15 hover:bg-brand-600 text-brand-500 hover:text-white border border-brand-500/35 text-[11px] font-semibold cursor-pointer transition-colors"
+                  >
+                    Đồng bộ tường quanh phòng = {roomCeilH.toFixed(1)}m
+                  </button>
+
+                  {roomCeilType !== 'none' && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-ink-secondary">Màu trần</label>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {CEILING_COLOR_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => updateRoom(selectedRoom.id, { ceilingColor: hex })}
+                            style={{ backgroundColor: hex }}
+                            className={`w-6 h-6 rounded-md border-2 cursor-pointer transition-transform ${
+                              (selectedRoom.ceilingColor ?? ceilPreset.defaultColor).toLowerCase() ===
+                              hex.toLowerCase()
+                                ? 'border-brand-500 scale-110'
+                                : 'border-surface-border'
+                            }`}
+                            title={hex}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-xl bg-surface-elevated p-3">
                     <div className="text-[11px] text-ink-muted">Diện tích sàn</div>
@@ -739,7 +985,8 @@ export const InspectorBOQPanel: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ) : selectedFurniture ? (
+              );
+            })() : selectedFurniture ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -1197,7 +1444,7 @@ export const InspectorBOQPanel: React.FC = () => {
                       type="number"
                       step={0.05}
                       min={0.1}
-                      max={8}
+                      max={15}
                       value={selectedStructure.height}
                       onChange={(e) =>
                         updateStructure(selectedStructure.id, {

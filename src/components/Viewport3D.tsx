@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, Check, Compass, Eye, Magnet, RotateCcw, RotateCw, X } from 'lucide-react';
+import { Box, Check, Compass, Eye, Layers, Magnet, RotateCcw, RotateCw, X } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import {
   applyOrthoSnap,
@@ -20,6 +20,18 @@ import {
 import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  DOOR_PRESETS,
+  WINDOW_PRESETS,
+  getDoorPreset,
+  getWindowPreset,
+} from '../core/architecture/architecturalCatalog';
+import {
+  buildCeilingAssembly3D,
+  buildFloorRoof3DGroup,
+  buildOpening3DGroup,
+  computeRoomNestingDepth,
+} from '../core/architecture/openingAndCeiling3DBuilder';
+import {
   buildCustomModel3DGroup,
   disposeObject3DDeep,
   subscribeCustomModelLoaded,
@@ -31,6 +43,7 @@ import {
 } from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import type {
+  CeilingViewMode,
   CustomModelAsset,
   FloorLevel,
   FurnitureElement,
@@ -206,17 +219,18 @@ function buildFloor3DGroup(
   customModels: CustomModelAsset[],
   phaseFilter: PhaseFilter,
   selection: { type: string; id: string } | null,
-  options: { isActiveFloor: boolean; opacityOverride?: number }
+  options: { isActiveFloor: boolean; opacityOverride?: number; ceilingViewMode?: CeilingViewMode }
 ): THREE.Group {
-  const { isActiveFloor, opacityOverride } = options;
+  const { isActiveFloor, opacityOverride, ceilingViewMode = 'xray' } = options;
   const group = new THREE.Group();
   group.position.y = floor.elevation;
 
   const matLookup = new Map(materials.map((m) => [m.id, m]));
   const isFaded = opacityOverride !== undefined && opacityOverride < 0.99;
 
-  // 1. Floor Slabs from detected/defined Rooms
-  for (const room of floor.rooms) {
+  // 1. Floor Slabs from detected/defined Rooms (offset nested rooms slightly to prevent z-fighting)
+  for (let roomIdx = 0; roomIdx < floor.rooms.length; roomIdx++) {
+    const room = floor.rooms[roomIdx];
     if (room.polygon.length < 3) continue;
     const shape = new THREE.Shape();
     shape.moveTo(room.polygon[0].x, -room.polygon[0].y);
@@ -240,7 +254,8 @@ function buildFloor3DGroup(
 
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.y = 0.015;
+    const nestingDepth = computeRoomNestingDepth(roomIdx, floor.rooms);
+    floorMesh.position.y = 0.015 + nestingDepth * 0.006;
     floorMesh.receiveShadow = !isFaded;
     if (isActiveFloor) {
       floorMesh.userData = { kuboType: 'room', kuboId: room.id };
@@ -300,76 +315,14 @@ function buildFloor3DGroup(
       wallGroup.add(mesh);
     }
 
-    // 3. Render 3D Door / Window frames & glass inside the wall cutouts
+    // 3. Render detailed 3D Door / Window variants inside the wall cutouts
     for (const op of wallOpenings) {
       const opSelected = isActiveFloor && selection?.type === 'opening' && selection.id === op.id;
-      const opGroup = new THREE.Group();
-      opGroup.position.set(op.offsetFromStart, op.sillHeight + op.height / 2, 0);
-      if (isActiveFloor) {
-        opGroup.userData = { kuboType: 'opening', kuboId: op.id };
-      }
-
-      const frameThick = 0.05;
-      const frameDepth = wall.thickness + 0.03;
-      const frameMat = new THREE.MeshStandardMaterial({
-        color: opSelected ? 0x2563eb : op.type === 'door' ? 0x78350f : 0x334155,
-        roughness: 0.5,
-        metalness: op.type === 'window' ? 0.45 : 0.1,
-        transparent: isFaded,
-        opacity: opacityOverride ?? 1,
+      const opGroup = buildOpening3DGroup(op, wall.thickness, {
+        isSelected: opSelected,
+        isActiveFloor,
+        opacityOverride,
       });
-
-      const jambGeo = new THREE.BoxGeometry(frameThick, op.height, frameDepth);
-      const leftJamb = new THREE.Mesh(jambGeo, frameMat);
-      leftJamb.position.x = -op.width / 2 + frameThick / 2;
-      const rightJamb = new THREE.Mesh(jambGeo, frameMat);
-      rightJamb.position.x = op.width / 2 - frameThick / 2;
-      opGroup.add(leftJamb, rightJamb);
-
-      const headGeo = new THREE.BoxGeometry(op.width, frameThick, frameDepth);
-      const topHead = new THREE.Mesh(headGeo, frameMat);
-      topHead.position.y = op.height / 2 - frameThick / 2;
-      opGroup.add(topHead);
-
-      if (op.type === 'door') {
-        const panelW = Math.max(0.1, op.width - frameThick * 2);
-        const panelH = Math.max(0.1, op.height - frameThick);
-        const panelGeo = new THREE.BoxGeometry(panelW, panelH, 0.045);
-        const panelMat = new THREE.MeshStandardMaterial({
-          color: opSelected ? 0x60a5fa : 0xb45309,
-          roughness: 0.6,
-          transparent: isFaded,
-          opacity: opacityOverride ?? 1,
-        });
-        const pivot = new THREE.Group();
-        pivot.position.set(-panelW / 2, -frameThick / 2, 0);
-        pivot.rotation.y = 0.48;
-        const panelMesh = new THREE.Mesh(panelGeo, panelMat);
-        panelMesh.position.x = panelW / 2;
-        panelMesh.castShadow = !isFaded;
-        pivot.add(panelMesh);
-        opGroup.add(pivot);
-      } else {
-        const sillMesh = new THREE.Mesh(headGeo, frameMat);
-        sillMesh.position.y = -op.height / 2 + frameThick / 2;
-        opGroup.add(sillMesh);
-
-        const glassGeo = new THREE.BoxGeometry(
-          Math.max(0.1, op.width - frameThick * 2),
-          Math.max(0.1, op.height - frameThick * 2),
-          0.02
-        );
-        const glassMat = new THREE.MeshPhysicalMaterial({
-          color: opSelected ? 0x3b82f6 : 0x7dd3fc,
-          transparent: true,
-          opacity: isFaded ? Math.min(0.2, opacityOverride ?? 0.2) : 0.36,
-          roughness: 0.1,
-          metalness: 0.1,
-        });
-        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
-        opGroup.add(glassMesh);
-      }
-
       wallGroup.add(opGroup);
     }
 
@@ -411,6 +364,48 @@ function buildFloor3DGroup(
       stGroup.userData = {};
     }
     group.add(stGroup);
+  }
+
+  // 4c. 3D Ceilings per Room + Overarching Building/Warehouse Roof
+  if (ceilingViewMode !== 'hidden' && phaseFilter !== 'demolish') {
+    for (const room of floor.rooms) {
+      if (!room.ceilingType || room.ceilingType === 'none' || room.polygon.length < 3) continue;
+      const ceilH = room.ceilingHeight ?? floor.defaultCeilingHeight;
+      const isLowEnclosed = ceilH < floor.defaultCeilingHeight - 0.15;
+      const isSelected = isActiveFloor && selection?.type === 'room' && selection.id === room.id;
+
+      // In X-Ray mode, keep low enclosed interior rooms solid while making full-height roofs translucent
+      const baseCeilOp =
+        ceilingViewMode === 'xray' ? (isLowEnclosed ? 1 : 0.28) : 1;
+      const finalCeilOp =
+        opacityOverride !== undefined ? Math.min(baseCeilOp, opacityOverride) : baseCeilOp;
+
+      const ceilGroup = buildCeilingAssembly3D(room.polygon, room.ceilingType, ceilH, {
+        color: room.ceilingColor,
+        isSelected,
+        opacity: finalCeilOp,
+      });
+      if (ceilGroup) {
+        if (isActiveFloor && finalCeilOp >= 0.5) {
+          ceilGroup.userData = { kuboType: 'room', kuboId: room.id };
+        }
+        group.add(ceilGroup);
+      }
+    }
+
+    if (
+      floor.ceilingType &&
+      floor.ceilingType !== 'none' &&
+      (ceilingViewMode === 'xray' || ceilingViewMode === 'show_all')
+    ) {
+      const baseRoofOp = ceilingViewMode === 'xray' ? 0.24 : 1;
+      const finalRoofOp =
+        opacityOverride !== undefined ? Math.min(baseRoofOp, opacityOverride) : baseRoofOp;
+      const roofGroup = buildFloorRoof3DGroup(floor, { opacity: finalRoofOp });
+      if (roofGroup) {
+        group.add(roofGroup);
+      }
+    }
   }
 
   // 5. 3D Site Pins (active floor only so multi-floor stays clean)
@@ -482,6 +477,14 @@ export const Viewport3D: React.FC = () => {
     toggleGridSnap,
     defaultWallThickness,
     setDefaultWallThickness,
+    defaultDrawWallHeight,
+    setDefaultDrawWallHeight,
+    activeDoorVariant,
+    setActiveDoorVariant,
+    activeWindowVariant,
+    setActiveWindowVariant,
+    ceilingViewMode,
+    setCeilingViewMode,
     addWall,
     addRectangularRoom,
     updateWall,
@@ -524,6 +527,14 @@ export const Viewport3D: React.FC = () => {
       toggleGridSnap: s.toggleGridSnap,
       defaultWallThickness: s.defaultWallThickness,
       setDefaultWallThickness: s.setDefaultWallThickness,
+      defaultDrawWallHeight: s.defaultDrawWallHeight,
+      setDefaultDrawWallHeight: s.setDefaultDrawWallHeight,
+      activeDoorVariant: s.activeDoorVariant,
+      setActiveDoorVariant: s.setActiveDoorVariant,
+      activeWindowVariant: s.activeWindowVariant,
+      setActiveWindowVariant: s.setActiveWindowVariant,
+      ceilingViewMode: s.ceilingViewMode,
+      setCeilingViewMode: s.setCeilingViewMode,
       addWall: s.addWall,
       addRectangularRoom: s.addRectangularRoom,
       updateWall: s.updateWall,
@@ -623,6 +634,9 @@ export const Viewport3D: React.FC = () => {
     orthoSnap,
     gridSnap,
     defaultWallThickness,
+    defaultDrawWallHeight,
+    activeDoorVariant,
+    activeWindowVariant,
     drawStart,
     roomStart,
     measurePts,
@@ -659,6 +673,9 @@ export const Viewport3D: React.FC = () => {
     orthoSnap,
     gridSnap,
     defaultWallThickness,
+    defaultDrawWallHeight,
+    activeDoorVariant,
+    activeWindowVariant,
     drawStart,
     roomStart,
     measurePts,
@@ -873,7 +890,11 @@ export const Viewport3D: React.FC = () => {
 
     const raycastOpening = (clientX: number, clientY: number, type: 'door' | 'window'): OpeningSnapPreview | null => {
       if (!setRayFromClient(clientX, clientY)) return null;
-      const { visibleWalls: currWalls } = latestRef.current;
+      const { visibleWalls: currWalls, activeDoorVariant: doorVar, activeWindowVariant: winVar } = latestRef.current;
+      const desiredWidth =
+        type === 'door'
+          ? getDoorPreset(doorVar).defaultWidth
+          : getWindowPreset(winVar).defaultWidth;
 
       const hits = raycaster.intersectObjects(modelGroup.children, true);
       for (const hit of hits) {
@@ -885,7 +906,8 @@ export const Viewport3D: React.FC = () => {
               currWalls,
               type,
               0.75,
-              obj.userData.kuboId
+              obj.userData.kuboId,
+              desiredWidth
             );
           }
           obj = obj.parent;
@@ -894,7 +916,7 @@ export const Viewport3D: React.FC = () => {
 
       const groundPt = raycastGround(clientX, clientY);
       if (!groundPt) return null;
-      return findNearestWallForOpening(groundPt, currWalls, type, 0.55);
+      return findNearestWallForOpening(groundPt, currWalls, type, 0.55, undefined, desiredWidth);
     };
 
     const raycastPin = (clientX: number, clientY: number): Point3D | null => {
@@ -909,7 +931,7 @@ export const Viewport3D: React.FC = () => {
             return {
               x: roundToMm(hit.point.x),
               y: roundToMm(hit.point.z),
-              z: roundToMm(Math.max(0.2, Math.min(4.0, hit.point.y - elev))),
+              z: roundToMm(Math.max(0.2, Math.min(15.0, hit.point.y - elev))),
             };
           }
           obj = obj.parent;
@@ -1404,12 +1426,18 @@ export const Viewport3D: React.FC = () => {
       if (state.activeTool === 'door' || state.activeTool === 'window') {
         const target = raycastOpening(e.clientX, e.clientY, state.activeTool);
         if (target) {
-          const created = state.addOpening(target.wall.id, state.activeTool, target.offset);
+          const variant =
+            state.activeTool === 'door' ? state.activeDoorVariant : state.activeWindowVariant;
+          const preset =
+            state.activeTool === 'door'
+              ? getDoorPreset(state.activeDoorVariant)
+              : getWindowPreset(state.activeWindowVariant);
+          const created = state.addOpening(target.wall.id, state.activeTool, target.offset, {
+            variant,
+          });
           if (!created) {
             state.showToast(
-              state.activeTool === 'door'
-                ? 'Đoạn tường quá ngắn để đặt Cửa đi (cần ≥ 1.05m)'
-                : 'Đoạn tường quá ngắn để đặt Cửa sổ (cần ≥ 1.55m)'
+              `Đoạn tường quá ngắn để đặt ${preset.shortName} (cần ≥ ${(preset.defaultWidth + 0.15).toFixed(2)}m)`
             );
           }
         } else {
@@ -1611,6 +1639,7 @@ export const Viewport3D: React.FC = () => {
     const customModels = project.customModels ?? [];
     const activeBuilt = buildFloor3DGroup(floor, project.materials, customModels, phaseFilter, selection, {
       isActiveFloor: true,
+      ceilingViewMode,
     });
     activeGroup.add(activeBuilt);
 
@@ -1622,6 +1651,7 @@ export const Viewport3D: React.FC = () => {
         const built = buildFloor3DGroup(fl, project.materials, customModels, phaseFilter, null, {
           isActiveFloor: false,
           opacityOverride: isAbove ? 0.22 : 0.88,
+          ceilingViewMode,
         });
         contextGroup.add(built);
       });
@@ -1636,6 +1666,7 @@ export const Viewport3D: React.FC = () => {
     showAllFloors3D,
     phaseFilter,
     selection,
+    ceilingViewMode,
     customModelVersion,
   ]);
 
@@ -1766,6 +1797,7 @@ export const Viewport3D: React.FC = () => {
     if (draggingHandleRef.current || draggingFurnitureRef.current || draggingStructureRef.current) return;
 
     const ceilingH = floor.defaultCeilingHeight;
+    const drawWallH = defaultDrawWallHeight ?? ceilingH;
 
     // 0. Live 3D Structure (Column / Beam / Shaft) Ghost Preview
     if (activeTool === 'structure' && cursor2D) {
@@ -1912,10 +1944,10 @@ export const Viewport3D: React.FC = () => {
 
     // 3. Wall live 3D rubber-band extrusion preview
     if (activeTool === 'wall' && drawStart) {
-      const anchorGeo = new THREE.CylinderGeometry(0.06, 0.06, ceilingH, 12);
+      const anchorGeo = new THREE.CylinderGeometry(0.06, 0.06, drawWallH, 12);
       const anchorMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.75 });
       const anchorMesh = new THREE.Mesh(anchorGeo, anchorMat);
-      anchorMesh.position.set(drawStart.x, ceilingH / 2, drawStart.y);
+      anchorMesh.position.set(drawStart.x, drawWallH / 2, drawStart.y);
       preview.add(anchorMesh);
 
       if (cursor2D) {
@@ -1928,16 +1960,17 @@ export const Viewport3D: React.FC = () => {
             roughness: 0.4,
           });
           const edgeMat = new THREE.LineBasicMaterial({ color: 0x93c5fd });
-          const wallBox = createPreviewWallBox(drawStart, cursor2D, ceilingH, defaultWallThickness, fillMat, edgeMat);
+          const wallBox = createPreviewWallBox(drawStart, cursor2D, drawWallH, defaultWallThickness, fillMat, edgeMat);
           if (wallBox) preview.add(wallBox);
 
           labelWorldPosRef.current = new THREE.Vector3(
             (drawStart.x + cursor2D.x) / 2,
-            floorElevation + ceilingH + 0.25,
+            floorElevation + drawWallH + 0.25,
             (drawStart.y + cursor2D.y) / 2
           );
           setFloatingBadge({
             primary: formatDimension(len, project.displayUnit),
+            secondary: `Cao ${drawWallH.toFixed(1)}m`,
             variant: 'blue',
           });
           return;
@@ -1985,18 +2018,18 @@ export const Viewport3D: React.FC = () => {
           [{ x: minX, y: maxY }, { x: minX, y: minY }],
         ];
         for (const [a, b] of corners) {
-          const seg = createPreviewWallBox(a, b, ceilingH, defaultWallThickness, wallFillMat, edgeMat);
+          const seg = createPreviewWallBox(a, b, drawWallH, defaultWallThickness, wallFillMat, edgeMat);
           if (seg) preview.add(seg);
         }
 
         labelWorldPosRef.current = new THREE.Vector3(
           (minX + maxX) / 2,
-          floorElevation + ceilingH + 0.3,
+          floorElevation + drawWallH + 0.3,
           (minY + maxY) / 2
         );
         setFloatingBadge({
           primary: `${formatDimension(wM, project.displayUnit)} × ${formatDimension(hM, project.displayUnit)}`,
-          secondary: `${(wM * hM).toFixed(2)} m²`,
+          secondary: `${(wM * hM).toFixed(2)} m² • Cao ${drawWallH.toFixed(1)}m`,
           variant: valid ? 'blue' : 'rose',
         });
         return;
@@ -2006,8 +2039,13 @@ export const Viewport3D: React.FC = () => {
     // 5. Door / Window live 3D ghost cutout preview on wall
     if ((activeTool === 'door' || activeTool === 'window') && openingPreview) {
       const { wall, clampedOffset, canFit, defaultWidth } = openingPreview;
-      const opH = activeTool === 'door' ? 2.15 : 1.4;
-      const sillH = activeTool === 'door' ? 0 : 0.9;
+      const preset =
+        activeTool === 'door'
+          ? getDoorPreset(activeDoorVariant)
+          : getWindowPreset(activeWindowVariant);
+      const presetSill = 'defaultSillHeight' in preset ? preset.defaultSillHeight : 0;
+      const sillH = Math.min(presetSill, Math.max(0, wall.height - 0.5));
+      const opH = Math.max(0.4, Math.min(preset.defaultHeight, wall.height - sillH - 0.05));
       const angle = wallAngle(wall);
       const colorHex = !canFit ? 0xf43f5e : activeTool === 'door' ? 0xf59e0b : 0x0ea5e9;
 
@@ -2043,9 +2081,7 @@ export const Viewport3D: React.FC = () => {
       setFloatingBadge({
         primary: !canFit
           ? 'Tường quá ngắn'
-          : activeTool === 'door'
-            ? `Cửa đi ${formatDimension(defaultWidth, project.displayUnit)}`
-            : `Cửa sổ ${formatDimension(defaultWidth, project.displayUnit)}`,
+          : `${preset.shortName} ${formatDimension(defaultWidth, project.displayUnit)}×${formatDimension(opH, project.displayUnit)}`,
         secondary: canFit ? `Cách đầu tường ${formatDimension(clampedOffset, project.displayUnit)}` : undefined,
         variant: !canFit ? 'rose' : activeTool === 'door' ? 'amber' : 'blue',
       });
@@ -2168,6 +2204,9 @@ export const Viewport3D: React.FC = () => {
     measurePts,
     pinPreview,
     defaultWallThickness,
+    defaultDrawWallHeight,
+    activeDoorVariant,
+    activeWindowVariant,
     floor.defaultCeilingHeight,
     floorElevation,
     project.displayUnit,
@@ -2363,6 +2402,80 @@ export const Viewport3D: React.FC = () => {
           </button>
         )}
 
+        {/* Inline Quick Picker for 3D Door Variants */}
+        {activeTool === 'door' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            {DOOR_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setActiveDoorVariant(preset.id)}
+                title={`${preset.name} (${preset.defaultWidth}m × ${preset.defaultHeight}m)`}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeDoorVariant === preset.id
+                    ? 'bg-amber-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {preset.shortName}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Inline Quick Picker for 3D Window Variants */}
+        {activeTool === 'window' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            {WINDOW_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setActiveWindowVariant(preset.id)}
+                title={`${preset.name} (${preset.defaultWidth}m × ${preset.defaultHeight}m)`}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeWindowVariant === preset.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {preset.shortName}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Inline Quick Wall Height Picker in 3D */}
+        {(activeTool === 'wall' || activeTool === 'room') && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg px-1.5 py-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            <span className="text-[10px] font-semibold text-ink-muted shrink-0">Cao:</span>
+            <button
+              type="button"
+              onClick={() => setDefaultDrawWallHeight(null)}
+              className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                defaultDrawWallHeight === null
+                  ? 'bg-brand-600 text-white'
+                  : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+              }`}
+            >
+              Tầng ({floor.defaultCeilingHeight.toFixed(1)}m)
+            </button>
+            {[2.8, 3.2, 4.5, 6.0, 8.0].map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setDefaultDrawWallHeight(h)}
+                className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  defaultDrawWallHeight !== null && Math.abs(defaultDrawWallHeight - h) < 0.05
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {h.toFixed(1)}m
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Inline Quick Picker for 3D Structural Elements */}
         {activeTool === 'structure' && (
           <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
@@ -2525,8 +2638,38 @@ export const Viewport3D: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Camera Preset Controls */}
+        {/* Right: Ceiling View & Camera Preset Controls */}
         <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 p-1.5 rounded-2xl bg-surface-panel/94 backdrop-blur-md border border-surface-border shadow-kubo-float overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => {
+              const order: CeilingViewMode[] = ['xray', 'show_all', 'rooms_only', 'hidden'];
+              const nextMode = order[(order.indexOf(ceilingViewMode) + 1) % order.length];
+              setCeilingViewMode(nextMode);
+            }}
+            title="Chuyển chế độ hiển thị Trần 3D & Mái kho (X-Ray mái / Hiện tất cả / Chỉ trần phòng kín / Ẩn trần)"
+            className={`h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all active:scale-95 ${
+              ceilingViewMode === 'hidden'
+                ? 'text-ink-muted hover:bg-surface-elevated'
+                : ceilingViewMode === 'xray'
+                  ? 'bg-amber-500/15 text-amber-500 hover:bg-amber-500/25'
+                  : ceilingViewMode === 'rooms_only'
+                    ? 'bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25'
+                    : 'bg-brand-600 text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {ceilingViewMode === 'xray'
+                ? 'Trần: X-Ray'
+                : ceilingViewMode === 'show_all'
+                  ? 'Trần: Hiện'
+                  : ceilingViewMode === 'rooms_only'
+                    ? 'Trần: Phòng'
+                    : 'Trần: Ẩn'}
+            </span>
+          </button>
+          <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
           <button
             type="button"
             onClick={() => setCameraPreset('iso')}

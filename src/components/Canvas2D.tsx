@@ -33,6 +33,14 @@ import {
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  DOOR_PRESETS,
+  WINDOW_PRESETS,
+  getCeilingPreset,
+  getDoorPreset,
+  getWindowPreset,
+  resolveOpeningVariant,
+} from '../core/architecture/architecturalCatalog';
+import {
   getCachedMediaDataUrl,
   loadMediaDataUrl,
   subscribeMediaUpdated,
@@ -76,6 +84,12 @@ export const Canvas2D: React.FC = () => {
     toggleGridSnap,
     defaultWallThickness,
     setDefaultWallThickness,
+    defaultDrawWallHeight,
+    setDefaultDrawWallHeight,
+    activeDoorVariant,
+    setActiveDoorVariant,
+    activeWindowVariant,
+    setActiveWindowVariant,
     sunlightMode,
     addWall,
     addRectangularRoom,
@@ -127,6 +141,12 @@ export const Canvas2D: React.FC = () => {
       toggleGridSnap: s.toggleGridSnap,
       defaultWallThickness: s.defaultWallThickness,
       setDefaultWallThickness: s.setDefaultWallThickness,
+      defaultDrawWallHeight: s.defaultDrawWallHeight,
+      setDefaultDrawWallHeight: s.setDefaultDrawWallHeight,
+      activeDoorVariant: s.activeDoorVariant,
+      setActiveDoorVariant: s.setActiveDoorVariant,
+      activeWindowVariant: s.activeWindowVariant,
+      setActiveWindowVariant: s.setActiveWindowVariant,
       sunlightMode: s.sunlightMode,
       addWall: s.addWall,
       addRectangularRoom: s.addRectangularRoom,
@@ -508,14 +528,26 @@ export const Canvas2D: React.FC = () => {
     }
 
     if (activeTool === 'door' || activeTool === 'window') {
-      const target = findNearestWallForOpening(raw, visibleWalls, activeTool);
+      const preset =
+        activeTool === 'door'
+          ? getDoorPreset(activeDoorVariant)
+          : getWindowPreset(activeWindowVariant);
+      const desiredWidth = preset.defaultWidth;
+      const target = findNearestWallForOpening(
+        raw,
+        visibleWalls,
+        activeTool,
+        0.55,
+        undefined,
+        desiredWidth
+      );
       if (target) {
-        const created = addOpening(target.wall.id, activeTool, target.offset);
+        const created = addOpening(target.wall.id, activeTool, target.offset, {
+          variant: activeTool === 'door' ? activeDoorVariant : activeWindowVariant,
+        });
         if (!created) {
           showToast(
-            activeTool === 'door'
-              ? 'Đoạn tường quá ngắn để đặt Cửa đi (cần ≥ 1.05m)'
-              : 'Đoạn tường quá ngắn để đặt Cửa sổ (cần ≥ 1.55m)'
+            `Đoạn tường quá ngắn để đặt ${preset.shortName} (cần ≥ ${(desiredWidth + 0.15).toFixed(2)}m)`
           );
         }
       } else {
@@ -663,7 +695,18 @@ export const Canvas2D: React.FC = () => {
       setCursorWorld(point);
       setSnapKind(kind);
     } else if (activeTool === 'door' || activeTool === 'window') {
-      const best = findNearestWallForOpening(raw, visibleWalls, activeTool);
+      const desiredWidth =
+        activeTool === 'door'
+          ? getDoorPreset(activeDoorVariant).defaultWidth
+          : getWindowPreset(activeWindowVariant).defaultWidth;
+      const best = findNearestWallForOpening(
+        raw,
+        visibleWalls,
+        activeTool,
+        0.55,
+        undefined,
+        desiredWidth
+      );
       setOpeningPreview(best);
     } else {
       setCursorWorld(raw);
@@ -772,6 +815,13 @@ export const Canvas2D: React.FC = () => {
     const tPx = Math.max(8, wall.thickness * scale + 2);
     const deg = (angle * 180) / Math.PI;
     const isSelected = selection?.type === 'opening' && selection.id === op.id;
+    const variant = resolveOpeningVariant(op);
+    const flip = op.swingFlip ? -1 : 1;
+    const isDoorLike = op.type === 'door' || op.type === 'arch';
+    const doorStroke = isSelected ? '#2563EB' : '#D97706';
+    const doorArcStroke = isSelected ? '#2563EB' : '#F59E0B';
+    const winStroke = isSelected ? '#2563EB' : '#0EA5E9';
+    const winInner = isSelected ? '#2563EB' : '#38BDF8';
 
     return (
       <g
@@ -794,50 +844,216 @@ export const Canvas2D: React.FC = () => {
           height={tPx}
           fill={sunlightMode ? '#FFFFFF' : '#0F172A'}
         />
-        {op.type === 'door' ? (
+        {isDoorLike ? (
           <>
-            {/* Door frame jambs */}
-            <line x1={-wPx / 2} y1={-tPx / 2} x2={-wPx / 2} y2={tPx / 2} stroke="#D97706" strokeWidth={2.5} />
-            <line x1={wPx / 2} y1={-tPx / 2} x2={wPx / 2} y2={tPx / 2} stroke="#D97706" strokeWidth={2.5} />
-            {/* Door swing arc */}
-            <path
-              d={`M ${-wPx / 2} 0 L ${-wPx / 2} ${wPx * 0.85} A ${wPx * 0.85} ${wPx * 0.85} 0 0 0 ${wPx / 2} 0`}
-              fill={isSelected ? 'rgba(245, 158, 11, 0.2)' : 'rgba(245, 158, 11, 0.08)'}
-              stroke={isSelected ? '#2563EB' : '#F59E0B'}
-              strokeWidth={isSelected ? 2.5 : 1.5}
-              strokeDasharray="4 3"
-            />
-            {/* Door leaf */}
-            <line
-              x1={-wPx / 2}
-              y1={0}
-              x2={-wPx / 2}
-              y2={wPx * 0.85}
-              stroke={isSelected ? '#2563EB' : '#D97706'}
-              strokeWidth={3}
-              strokeLinecap="round"
-            />
+            {/* Jambs */}
+            <line x1={-wPx / 2} y1={-tPx / 2} x2={-wPx / 2} y2={tPx / 2} stroke={doorStroke} strokeWidth={2.5} />
+            <line x1={wPx / 2} y1={-tPx / 2} x2={wPx / 2} y2={tPx / 2} stroke={doorStroke} strokeWidth={2.5} />
+
+            {variant === 'double' && (
+              <>
+                {/* 2 symmetric door leaves & swing arcs */}
+                <path
+                  d={`M ${-wPx / 2} 0 L ${-wPx / 2} ${flip * wPx * 0.48} A ${wPx * 0.48} ${wPx * 0.48} 0 0 ${flip > 0 ? 0 : 1} 0 0`}
+                  fill={isSelected ? 'rgba(37, 99, 235, 0.16)' : 'rgba(245, 158, 11, 0.09)'}
+                  stroke={doorArcStroke}
+                  strokeWidth={isSelected ? 2.2 : 1.4}
+                  strokeDasharray="4 3"
+                />
+                <path
+                  d={`M ${wPx / 2} 0 L ${wPx / 2} ${flip * wPx * 0.48} A ${wPx * 0.48} ${wPx * 0.48} 0 0 ${flip > 0 ? 1 : 0} 0 0`}
+                  fill={isSelected ? 'rgba(37, 99, 235, 0.16)' : 'rgba(245, 158, 11, 0.09)'}
+                  stroke={doorArcStroke}
+                  strokeWidth={isSelected ? 2.2 : 1.4}
+                  strokeDasharray="4 3"
+                />
+                <line x1={-wPx / 2} y1={0} x2={-wPx / 2} y2={flip * wPx * 0.48} stroke={doorStroke} strokeWidth={2.8} strokeLinecap="round" />
+                <line x1={wPx / 2} y1={0} x2={wPx / 2} y2={flip * wPx * 0.48} stroke={doorStroke} strokeWidth={2.8} strokeLinecap="round" />
+              </>
+            )}
+
+            {variant === 'sliding' && (
+              <>
+                <rect x={-wPx / 2} y={-tPx * 0.35} width={wPx} height={tPx * 0.7} fill="rgba(56, 189, 248, 0.15)" stroke={doorArcStroke} strokeWidth={1.2} />
+                <line x1={-wPx / 2 + 2} y1={-tPx * 0.16} x2={wPx * 0.08} y2={-tPx * 0.16} stroke={isSelected ? '#2563EB' : '#38BDF8'} strokeWidth={2.8} strokeLinecap="round" />
+                <line x1={-wPx * 0.08} y1={tPx * 0.16} x2={wPx / 2 - 2} y2={tPx * 0.16} stroke={isSelected ? '#2563EB' : '#0284C7'} strokeWidth={2.8} strokeLinecap="round" />
+                <path d={`M ${-wPx * 0.14} ${-tPx * 0.16} L ${wPx * 0.14} ${-tPx * 0.16}`} stroke="#FFFFFF" strokeOpacity={0.7} strokeWidth={1} />
+              </>
+            )}
+
+            {variant === 'folding' && (
+              <>
+                <polyline
+                  points={`${-wPx / 2},0 ${-wPx / 4},${flip * Math.min(22, wPx * 0.22)} 0,0 ${wPx / 4},${flip * Math.min(22, wPx * 0.22)} ${wPx / 2},0`}
+                  fill="none"
+                  stroke={doorStroke}
+                  strokeWidth={2.6}
+                  strokeLinejoin="round"
+                />
+                <line x1={-wPx / 2} y1={0} x2={wPx / 2} y2={0} stroke={doorArcStroke} strokeWidth={1.1} strokeDasharray="3 3" />
+              </>
+            )}
+
+            {variant === 'roller' && (
+              <>
+                {/* Overhead roller shutter housing + double tracks */}
+                <rect
+                  x={-wPx / 2}
+                  y={-tPx * 0.55}
+                  width={wPx}
+                  height={tPx * 1.1}
+                  fill={isSelected ? 'rgba(37, 99, 235, 0.22)' : 'rgba(148, 163, 184, 0.28)'}
+                  stroke={isSelected ? '#2563EB' : '#94A3B8'}
+                  strokeWidth={1.8}
+                  strokeDasharray="5 3"
+                />
+                <line x1={-wPx / 2 + 2} y1={-tPx * 0.18} x2={wPx / 2 - 2} y2={-tPx * 0.18} stroke={doorStroke} strokeWidth={2} />
+                <line x1={-wPx / 2 + 2} y1={tPx * 0.18} x2={wPx / 2 - 2} y2={tPx * 0.18} stroke={doorStroke} strokeWidth={2} />
+                {wPx > 48 && (
+                  <text x={0} y={3} textAnchor="middle" className="font-mono text-[8px] font-bold pointer-events-none" fill={sunlightMode ? '#1E293B' : '#F8FAFC'}>
+                    CỬA CUỐN
+                  </text>
+                )}
+              </>
+            )}
+
+            {variant === 'glass_pivot' && (
+              <>
+                <path
+                  d={`M ${-wPx / 2} 0 L ${-wPx / 2} ${flip * wPx * 0.48} A ${wPx * 0.48} ${wPx * 0.48} 0 0 ${flip > 0 ? 0 : 1} 0 0`}
+                  fill="rgba(56, 189, 248, 0.14)"
+                  stroke={winStroke}
+                  strokeWidth={1.4}
+                  strokeDasharray="4 3"
+                />
+                <path
+                  d={`M ${wPx / 2} 0 L ${wPx / 2} ${flip * wPx * 0.48} A ${wPx * 0.48} ${wPx * 0.48} 0 0 ${flip > 0 ? 1 : 0} 0 0`}
+                  fill="rgba(56, 189, 248, 0.14)"
+                  stroke={winStroke}
+                  strokeWidth={1.4}
+                  strokeDasharray="4 3"
+                />
+                <line x1={-wPx / 2} y1={0} x2={-wPx / 2} y2={flip * wPx * 0.48} stroke={winInner} strokeWidth={3} strokeLinecap="round" />
+                <line x1={wPx / 2} y1={0} x2={wPx / 2} y2={flip * wPx * 0.48} stroke={winInner} strokeWidth={3} strokeLinecap="round" />
+                <circle cx={-wPx / 2 + 4} cy={0} r={2.2} fill="#E2E8F0" />
+                <circle cx={wPx / 2 - 4} cy={0} r={2.2} fill="#E2E8F0" />
+              </>
+            )}
+
+            {variant === 'arch' && (
+              <>
+                <line x1={-wPx / 2} y1={-tPx / 2} x2={wPx / 2} y2={-tPx / 2} stroke={doorArcStroke} strokeWidth={1.5} strokeDasharray="4 3" />
+                <line x1={-wPx / 2} y1={tPx / 2} x2={wPx / 2} y2={tPx / 2} stroke={doorArcStroke} strokeWidth={1.5} strokeDasharray="4 3" />
+              </>
+            )}
+
+            {variant === 'single' && (
+              <>
+                <path
+                  d={`M ${-wPx / 2} 0 L ${-wPx / 2} ${flip * wPx * 0.85} A ${wPx * 0.85} ${wPx * 0.85} 0 0 ${flip > 0 ? 0 : 1} ${wPx / 2} 0`}
+                  fill={isSelected ? 'rgba(37, 99, 235, 0.2)' : 'rgba(245, 158, 11, 0.08)'}
+                  stroke={doorArcStroke}
+                  strokeWidth={isSelected ? 2.5 : 1.5}
+                  strokeDasharray="4 3"
+                />
+                <line
+                  x1={-wPx / 2}
+                  y1={0}
+                  x2={-wPx / 2}
+                  y2={flip * wPx * 0.85}
+                  stroke={doorStroke}
+                  strokeWidth={3}
+                  strokeLinecap="round"
+                />
+              </>
+            )}
           </>
         ) : (
           <>
-            {/* Window double-pane symbol */}
-            <rect
-              x={-wPx / 2}
-              y={-tPx / 2}
-              width={wPx}
-              height={tPx}
-              fill={isSelected ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.25)'}
-              stroke={isSelected ? '#2563EB' : '#0EA5E9'}
-              strokeWidth={isSelected ? 2.5 : 1.8}
-            />
-            <line
-              x1={-wPx / 2}
-              y1={0}
-              x2={wPx / 2}
-              y2={0}
-              stroke={isSelected ? '#2563EB' : '#38BDF8'}
-              strokeWidth={1.5}
-            />
+            {/* Window symbols per variant */}
+            {variant === 'bay' ? (
+              <>
+                <polygon
+                  points={`${-wPx / 2},${-tPx / 2} ${wPx / 2},${-tPx / 2} ${wPx / 2},${tPx / 2} ${wPx * 0.34},${flip * (tPx / 2 + Math.min(20, wPx * 0.22))} ${-wPx * 0.34},${flip * (tPx / 2 + Math.min(20, wPx * 0.22))} ${-wPx / 2},${tPx / 2}`}
+                  fill={isSelected ? 'rgba(56, 189, 248, 0.4)' : 'rgba(56, 189, 248, 0.22)'}
+                  stroke={winStroke}
+                  strokeWidth={isSelected ? 2.4 : 1.8}
+                />
+              </>
+            ) : (
+              <rect
+                x={-wPx / 2}
+                y={-tPx / 2}
+                width={wPx}
+                height={tPx}
+                fill={
+                  variant === 'louver'
+                    ? isSelected
+                      ? 'rgba(56, 189, 248, 0.35)'
+                      : 'rgba(148, 163, 184, 0.35)'
+                    : isSelected
+                      ? 'rgba(56, 189, 248, 0.45)'
+                      : 'rgba(56, 189, 248, 0.25)'
+                }
+                stroke={variant === 'louver' && !isSelected ? '#64748B' : winStroke}
+                strokeWidth={isSelected ? 2.5 : 1.8}
+              />
+            )}
+
+            {variant === 'sliding_2' && (
+              <>
+                <line x1={-wPx / 2 + 2} y1={-tPx * 0.16} x2={wPx * 0.08} y2={-tPx * 0.16} stroke={winInner} strokeWidth={2.2} />
+                <line x1={-wPx * 0.08} y1={tPx * 0.16} x2={wPx / 2 - 2} y2={tPx * 0.16} stroke={winStroke} strokeWidth={2.2} />
+              </>
+            )}
+
+            {variant === 'fixed' && (
+              <>
+                <line x1={-wPx / 2} y1={0} x2={wPx / 2} y2={0} stroke={winInner} strokeWidth={2.4} />
+                <line x1={0} y1={-tPx / 2} x2={0} y2={tPx / 2} stroke={winStroke} strokeWidth={1.6} />
+              </>
+            )}
+
+            {variant === 'awning' && (
+              <>
+                <line x1={-wPx / 2} y1={0} x2={wPx / 2} y2={0} stroke={winInner} strokeWidth={1.5} />
+                <polyline
+                  points={`${-wPx / 2},${flip * tPx / 2} 0,${flip * (tPx / 2 + Math.min(14, wPx * 0.28))} ${wPx / 2},${flip * tPx / 2}`}
+                  fill="none"
+                  stroke={winStroke}
+                  strokeWidth={1.3}
+                  strokeDasharray="3 2"
+                />
+              </>
+            )}
+
+            {variant === 'louver' && (
+              <>
+                {Array.from({ length: Math.max(3, Math.min(10, Math.floor(wPx / 10))) }).map((_, i, arr) => {
+                  const x = -wPx / 2 + ((i + 0.5) / arr.length) * wPx;
+                  return (
+                    <line
+                      key={i}
+                      x1={x - 3}
+                      y1={-tPx * 0.35}
+                      x2={x + 3}
+                      y2={tPx * 0.35}
+                      stroke={isSelected ? '#2563EB' : '#94A3B8'}
+                      strokeWidth={1.3}
+                    />
+                  );
+                })}
+              </>
+            )}
+
+            {variant === 'casement_2' && (
+              <>
+                <line x1={-wPx / 2} y1={0} x2={wPx / 2} y2={0} stroke={winInner} strokeWidth={1.5} />
+                <line x1={0} y1={-tPx / 2} x2={0} y2={tPx / 2} stroke={winStroke} strokeWidth={1.6} />
+                <line x1={-wPx / 2} y1={flip * tPx / 2} x2={-wPx * 0.15} y2={flip * (tPx / 2 + Math.min(12, wPx * 0.18))} stroke={winStroke} strokeWidth={1.2} strokeDasharray="3 2" />
+                <line x1={wPx / 2} y1={flip * tPx / 2} x2={wPx * 0.15} y2={flip * (tPx / 2 + Math.min(12, wPx * 0.18))} stroke={winStroke} strokeWidth={1.2} strokeDasharray="3 2" />
+              </>
+            )}
           </>
         )}
       </g>
@@ -1224,6 +1440,82 @@ export const Canvas2D: React.FC = () => {
           </span>
         </div>
 
+        {/* Inline Quick Picker for Door Variants */}
+        {activeTool === 'door' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            {DOOR_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setActiveDoorVariant(preset.id)}
+                title={`${preset.name} (${preset.defaultWidth}m × ${preset.defaultHeight}m) — ${preset.description}`}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeDoorVariant === preset.id
+                    ? 'bg-amber-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {preset.shortName}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Inline Quick Picker for Window Variants */}
+        {activeTool === 'window' && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            {WINDOW_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setActiveWindowVariant(preset.id)}
+                title={`${preset.name} (${preset.defaultWidth}m × ${preset.defaultHeight}m) — ${preset.description}`}
+                className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeWindowVariant === preset.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {preset.shortName}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Inline Quick Wall Height Picker for Multi-Height Rooms / Warehouses */}
+        {(activeTool === 'wall' || activeTool === 'room') && (
+          <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg px-1.5 py-0.5 shadow-sm max-w-full overflow-x-auto no-scrollbar">
+            <span className="text-[10px] font-semibold text-ink-muted shrink-0">Cao tường:</span>
+            <button
+              type="button"
+              onClick={() => setDefaultDrawWallHeight(null)}
+              title={`Mặc định theo tầng (${floor.defaultCeilingHeight.toFixed(1)}m)`}
+              className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                defaultDrawWallHeight === null
+                  ? 'bg-brand-600 text-white'
+                  : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+              }`}
+            >
+              Tầng ({floor.defaultCeilingHeight.toFixed(1)}m)
+            </button>
+            {[2.8, 3.2, 4.5, 6.0, 8.0].map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setDefaultDrawWallHeight(h)}
+                title={`Vẽ tường / phòng kín cao ${h.toFixed(1)}m`}
+                className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  defaultDrawWallHeight !== null && Math.abs(defaultDrawWallHeight - h) < 0.05
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                }`}
+              >
+                {h.toFixed(1)}m
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Inline Quick Picker for Structural Elements (Column / Beam / Shaft) */}
         {activeTool === 'structure' && (
           <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
@@ -1495,6 +1787,17 @@ export const Canvas2D: React.FC = () => {
                 >
                   {area.toFixed(2)} m²
                 </text>
+                {room.ceilingType && room.ceilingType !== 'none' && (
+                  <text
+                    x={centroid.x}
+                    y={centroid.y + 24}
+                    textAnchor="middle"
+                    className="font-sans text-[9.5px] font-medium pointer-events-none"
+                    fill={sunlightMode ? '#475569' : '#94A3B8'}
+                  >
+                    Trần {(room.ceilingHeight ?? floor.defaultCeilingHeight).toFixed(1)}m • {getCeilingPreset(room.ceilingType).shortName}
+                  </text>
+                )}
               </g>
             );
           })}

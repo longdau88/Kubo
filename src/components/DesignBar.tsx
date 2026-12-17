@@ -15,7 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
-import type { PhaseFilter, WallPhase } from '../core/schema/kuboSchema';
+import { CEILING_PRESETS, getCeilingPreset } from '../core/architecture/architecturalCatalog';
+import type { CeilingType, PhaseFilter, WallPhase } from '../core/schema/kuboSchema';
 
 const PHASE_FILTERS: Array<{
   id: PhaseFilter;
@@ -264,23 +265,67 @@ export const DesignBar: React.FC = () => {
                         className="w-full h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary focus:outline-none focus:border-brand-500"
                       />
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-[11px] text-ink-secondary">Chiều cao trần (m)</label>
-                      <input
-                        type="number"
-                        step={0.1}
-                        min={1.8}
-                        max={8.0}
-                        value={activeFloor.defaultCeilingHeight}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!Number.isFinite(val)) return;
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] text-ink-secondary">Chiều cao trần / kho (m)</label>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={1.8}
+                          max={15.0}
+                          value={activeFloor.defaultCeilingHeight}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val)) return;
+                            updateFloorMeta(activeFloorIndex, {
+                              defaultCeilingHeight: val,
+                            });
+                          }}
+                          className="w-24 h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-right text-ink-primary focus:outline-none focus:border-brand-500"
+                        />
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {[2.8, 3.2, 4.5, 6.5, 9.0].map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            onClick={() => updateFloorMeta(activeFloorIndex, { defaultCeilingHeight: h })}
+                            className={`h-6 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
+                              Math.abs(activeFloor.defaultCeilingHeight - h) < 0.05
+                                ? 'bg-brand-600 text-white border-brand-600'
+                                : 'bg-surface-elevated text-ink-secondary border-surface-border hover:border-brand-500'
+                            }`}
+                          >
+                            {h.toFixed(1)}m
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] text-ink-secondary">
+                        Trần / Mái tổng tầng (Kho / Nhà)
+                      </label>
+                      <select
+                        value={activeFloor.ceilingType ?? 'none'}
+                        onChange={(e) =>
                           updateFloorMeta(activeFloorIndex, {
-                            defaultCeilingHeight: val,
-                          });
-                        }}
-                        className="w-24 h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-right text-ink-primary focus:outline-none focus:border-brand-500"
-                      />
+                            ceilingType: e.target.value as CeilingType,
+                          })
+                        }
+                        className="w-full h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary focus:outline-none focus:border-brand-500"
+                      >
+                        {CEILING_PRESETS.map((cp) => (
+                          <option key={cp.id} value={cp.id}>
+                            {cp.name}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10px] text-ink-muted leading-snug">
+                        {activeFloor.ceilingType && activeFloor.ceilingType !== 'none'
+                          ? `${getCeilingPreset(activeFloor.ceilingType).description} • Phòng kín bên trong vẫn có thể đặt trần thấp hơn riêng.`
+                          : 'Bật Mái tôn / Kèo thép cho nhà kho cao, sau đó vẽ phòng kín trần thấp (2.8m) bên trong.'}
+                      </p>
                     </div>
 
                     {project.floors.length > 1 && (
@@ -360,6 +405,7 @@ export const DesignBar: React.FC = () => {
           className="h-7 px-2 rounded-lg border border-emerald-500/45 bg-emerald-600/12 hover:bg-emerald-600 hover:text-white text-emerald-400 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
         >
           <MapIcon className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">Mặt bằng</span>
           <span className="hidden sm:inline">Import Mặt bằng</span>
         </button>
       </div>

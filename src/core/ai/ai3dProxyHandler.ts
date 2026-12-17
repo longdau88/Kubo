@@ -663,15 +663,41 @@ export function normalizeGeminiFloorplanAnalysis(raw: unknown): GeminiFloorplanA
       ? obj.summary.trim().slice(0, 320)
       : `Đã nhận diện mặt bằng rộng ước lượng ${widthMeters}m.`;
 
+  // Auto-detect whether Gemini returned native [0..1000] integer coordinates or [0..1] floats
+  let maxCoord = 0;
+  const scanNum = (v: unknown) => {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+  };
+  if (Array.isArray(obj.walls)) {
+    for (const item of obj.walls) {
+      if (!item || typeof item !== 'object') continue;
+      const w = item as Record<string, unknown>;
+      scanNum(w.x1);
+      scanNum(w.y1);
+      scanNum(w.x2);
+      scanNum(w.y2);
+    }
+  }
+  if (Array.isArray(obj.openings)) {
+    for (const item of obj.openings) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      scanNum(o.x);
+      scanNum(o.y);
+    }
+  }
+  const coordDivisor = maxCoord > 1.5 ? 1000 : 1;
+
   const clamp01 = (v: unknown): number | null => {
     const n = Number(v);
     if (!Number.isFinite(n)) return null;
-    return Math.max(0, Math.min(1, n));
+    return Math.max(0, Math.min(1, n / coordDivisor));
   };
 
   const walls: GeminiFloorplanWallSpec[] = [];
   if (Array.isArray(obj.walls)) {
-    for (const item of obj.walls.slice(0, 120)) {
+    for (const item of obj.walls.slice(0, 140)) {
       if (!item || typeof item !== 'object') continue;
       const w = item as Record<string, unknown>;
       const x1 = clamp01(w.x1);
@@ -731,31 +757,32 @@ export function normalizeGeminiFloorplanAnalysis(raw: unknown): GeminiFloorplanA
   return { widthMeters, summary, walls, openings, roomLabels };
 }
 
-const GEMINI_FLOORPLAN_PROMPT = `You are an expert BIM / architectural CAD digitizer converting a 2D architectural floorplan image into clean parametric wall centerlines, doors/windows, and room labels.
-Use NORMALIZED IMAGE COORDINATES [0..1] where (0,0) is the TOP-LEFT corner of the image and (1,1) is the BOTTOM-RIGHT corner.
+const GEMINI_FLOORPLAN_PROMPT = `You are a precision BIM / architectural CAD digitizer converting a 2D floorplan image into watertight parametric wall centerlines, doors/windows, and room labels.
+Use INTEGER IMAGE GRID COORDINATES [0..1000] where (0,0) is TOP-LEFT and (1000,1000) is BOTTOM-RIGHT of the image.
 
 Return ONLY valid JSON matching this schema:
 {
   "widthMeters": 10.5,
   "summary": "Tóm tắt ngắn tiếng Việt số phòng và kích thước tổng ước lượng từ bản vẽ.",
   "walls": [
-    { "x1": 0.12, "y1": 0.15, "x2": 0.88, "y2": 0.15, "thicknessM": 0.2 }
+    { "x1": 120, "y1": 150, "x2": 880, "y2": 150, "thicknessM": 0.2 }
   ],
   "openings": [
-    { "type": "door", "x": 0.45, "y": 0.15, "widthM": 0.9 },
-    { "type": "window", "x": 0.65, "y": 0.15, "widthM": 1.6 }
+    { "type": "door", "x": 450, "y": 150, "widthM": 0.9 },
+    { "type": "window", "x": 650, "y": 150, "widthM": 1.6 }
   ],
   "roomLabels": [
-    { "name": "Phòng khách", "x": 0.35, "y": 0.42 }
+    { "name": "Phòng khách", "x": 350, "y": 420 }
   ]
 }
 
-CRITICAL RULES:
-1. "widthMeters" = total real-world width of the ENTIRE image frame in meters (if dimension callouts exist like 9000mm or 8.5m, compute the full image width proportionally!).
-2. Trace wall CENTERLINES cleanly: connect corner endpoints tightly (reuse exact corner x/y values so walls meet at L-junctions and T-junctions without gaps!). Keep walls orthogonal (exact same x or exact same y) whenever straight in the drawing.
-3. Ignore dimension lines, grids, furniture outlines, and title borders — output ONLY structural walls, doors/windows, and room names.
-4. For every door swing or window symbol on a wall, place an entry in "openings" right on that wall's centerline.
-5. Preserve Vietnamese or English room names seen on the drawing (or infer clear names like "Phòng khách", "Phòng ngủ 1", "Bếp", "WC", "Ban công").`;
+CRITICAL DIGITIZATION RULES:
+1. "widthMeters" = total real-world width of the ENTIRE image frame in meters. If dimension callouts exist (e.g. 9000mm, 3600+4200mm, or 8.5m), compute the full image width accurately from the pixel span of those dimensions!
+2. Trace CONTINUOUS wall centerlines right THROUGH doors and windows (do NOT break walls at doors/windows — instead keep the wall continuous and add the door/window in "openings"!).
+3. Every room MUST be a watertight closed loop: reuse the EXACT same integer corner coordinates (x, y) at L-corners and T-junctions! Keep straight horizontal walls at the exact same y1 === y2 and straight vertical walls at the exact same x1 === x2.
+4. Distinguish thick exterior walls (thicknessM: 0.2 or 0.22) from interior partition walls (thicknessM: 0.11 or 0.15).
+5. Completely IGNORE furniture (beds, sofas, tables, toilets, sinks, kitchen cabinets), dimension lines, grid axis bubbles, compass roses, legends, and title borders.
+6. Preserve room names visible on the plan (or infer clear Vietnamese names: "Phòng khách", "Phòng ngủ 1", "Phòng bếp", "WC", "Ban công", "Hành lang").`;
 
 async function runGeminiVisionJsonRequest(
   cleanKey: string,

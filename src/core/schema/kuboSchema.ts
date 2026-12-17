@@ -126,10 +126,44 @@ export interface WallElement {
 
 export type OpeningType = 'door' | 'window' | 'arch';
 
+export type DoorVariant =
+  | 'single'
+  | 'double'
+  | 'sliding'
+  | 'folding'
+  | 'roller'
+  | 'glass_pivot'
+  | 'arch';
+
+export type WindowVariant =
+  | 'casement_2'
+  | 'sliding_2'
+  | 'fixed'
+  | 'awning'
+  | 'bay'
+  | 'louver';
+
+export type OpeningVariant = DoorVariant | WindowVariant;
+
+export type CeilingType =
+  | 'none'
+  | 'flat_gypsum'
+  | 'recessed_led'
+  | 'grid_600'
+  | 'wood_slat'
+  | 'exposed_truss'
+  | 'pitched_metal';
+
+export type CeilingViewMode = 'xray' | 'show_all' | 'rooms_only' | 'hidden';
+
 export interface OpeningElement {
   id: string;
   wallId: string;
   type: OpeningType;
+  /** Architectural style variant (e.g. single/double/sliding/roller for doors; casement_2/sliding_2/fixed/awning/bay/louver for windows) */
+  variant?: OpeningVariant;
+  /** Flip swing/protrusion side relative to wall normal */
+  swingFlip?: boolean;
   offsetFromStart: number; // distance from wall.start to center of opening (meters)
   width: number; // meters
   height: number; // meters
@@ -143,6 +177,12 @@ export interface RoomSpace {
   polygon: Point2D[];
   floorMaterialId: string;
   autoDetected?: boolean;
+  /** Optional room-specific ceiling type in 3D (supports enclosed low-ceiling rooms inside a tall warehouse!) */
+  ceilingType?: CeilingType;
+  /** Optional room-specific ceiling height from floor slab in meters (e.g. 2.8m inside a 6.5m warehouse) */
+  ceilingHeight?: number;
+  /** Optional custom ceiling color hex */
+  ceilingColor?: string;
 }
 
 export type PinCategory = 'mep_electric' | 'mep_plumbing' | 'defect' | 'note' | 'photo';
@@ -206,6 +246,7 @@ export type MaterialCategory =
   | 'wall_masonry'
   | 'wall_demolish'
   | 'floor_finish'
+  | 'ceiling'
   | 'door'
   | 'window'
   | 'skirting'
@@ -225,6 +266,10 @@ export interface FloorLevel {
   name: string;
   elevation: number;
   defaultCeilingHeight: number;
+  /** Optional overarching roof/ceiling style for the whole floor or warehouse shell */
+  ceilingType?: CeilingType;
+  /** Optional overarching roof/ceiling tint color */
+  ceilingColor?: string;
   walls: WallElement[];
   openings: OpeningElement[];
   rooms: RoomSpace[];
@@ -280,6 +325,7 @@ export interface BOQSummary {
   demolishWallArea: number;
   structureCount: number;
   structureVolume: number;
+  totalCeilingArea: number;
   lineItems: BOQLineItem[];
   grandTotal: number;
 }
@@ -348,6 +394,14 @@ export const DEFAULT_MATERIALS: MaterialItem[] = [
     color: '#78350F',
     unit: 'm',
     unitPrice: 75000,
+  },
+  {
+    id: 'mat-ceiling-gypsum',
+    name: 'Trần hoàn thiện (Thạch cao / Trần thả / Mái tôn)',
+    category: 'ceiling',
+    color: '#F1F5F9',
+    unit: 'm2',
+    unitPrice: 245000,
   },
 ];
 
