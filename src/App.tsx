@@ -115,6 +115,15 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (e.key === 'Escape' && modalState.walkMode3D) {
+        modalState.setWalkMode3D(false);
+        return;
+      }
+
+      if (modalState.walkMode3D) {
+        return;
+      }
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const state = useKuboStore.getState();
         if (state.selection) {
@@ -167,6 +176,7 @@ export const App: React.FC = () => {
         r: 'room',
         d: 'door',
         n: 'window',
+        c: 'ceiling',
         s: 'structure',
         m: 'measure',
         p: 'pin',

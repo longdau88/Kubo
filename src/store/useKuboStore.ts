@@ -63,7 +63,8 @@ export type EditorTool =
   | 'measure'
   | 'pin'
   | 'furniture'
-  | 'structure';
+  | 'structure'
+  | 'ceiling';
 export type ViewMode = 'split' | '2d' | '3d';
 export type RightPanelTab = 'boq' | 'inspector';
 export type BoqScope = 'active_floor' | 'all_floors';
@@ -371,7 +372,10 @@ interface KuboStoreState {
   defaultDrawWallHeight: number | null;
   activeDoorVariant: DoorVariant;
   activeWindowVariant: WindowVariant;
+  activeCeilingType: CeilingType;
+  activeCeilingHeight: number | null;
   ceilingViewMode: CeilingViewMode;
+  walkMode3D: boolean;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
   projectModalMode: 'new' | 'open' | null;
@@ -395,7 +399,13 @@ interface KuboStoreState {
   setDefaultDrawWallHeight: (heightM: number | null) => void;
   setActiveDoorVariant: (variant: DoorVariant) => void;
   setActiveWindowVariant: (variant: WindowVariant) => void;
+  setActiveCeilingType: (type: CeilingType) => void;
+  setActiveCeilingHeight: (heightM: number | null) => void;
   setCeilingViewMode: (mode: CeilingViewMode) => void;
+  setWalkMode3D: (active: boolean) => void;
+  applyCeilingToRoom: (roomId: string, ceilingType?: CeilingType, heightM?: number | null, syncWalls?: boolean) => void;
+  applyCeilingToAllRooms: (ceilingType?: CeilingType, heightM?: number | null) => void;
+  applyFloorRoofCeiling: (ceilingType: CeilingType, heightM?: number) => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
@@ -597,7 +607,10 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     defaultDrawWallHeight: null,
     activeDoorVariant: 'single',
     activeWindowVariant: 'casement_2',
+    activeCeilingType: 'flat_gypsum',
+    activeCeilingHeight: null,
     ceilingViewMode: 'xray',
+    walkMode3D: false,
     laserPanelOpen: false,
     scanModalOpen: false,
     projectModalMode: null,
@@ -632,7 +645,109 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       }),
     setActiveDoorVariant: (variant) => set({ activeDoorVariant: variant }),
     setActiveWindowVariant: (variant) => set({ activeWindowVariant: variant }),
+    setActiveCeilingType: (type) => set({ activeCeilingType: type }),
+    setActiveCeilingHeight: (heightM) =>
+      set({
+        activeCeilingHeight:
+          heightM === null ? null : roundToMm(Math.max(1.8, Math.min(15.0, heightM))),
+      }),
     setCeilingViewMode: (mode) => set({ ceilingViewMode: mode }),
+    setWalkMode3D: (active) => set({ walkMode3D: active }),
+
+    applyCeilingToRoom: (roomId, ceilingType, heightM, syncWalls = false) => {
+      const state = get();
+      const floor = getActiveFloor(state.project, state.activeFloorIndex);
+      const room = floor.rooms.find((r) => r.id === roomId);
+      if (!room) return;
+      const nextType = ceilingType ?? state.activeCeilingType;
+      const resolvedH =
+        heightM !== undefined
+          ? heightM ?? floor.defaultCeilingHeight
+          : state.activeCeilingHeight ?? floor.defaultCeilingHeight;
+      const safeH = roundToMm(Math.max(1.8, Math.min(15.0, resolvedH)));
+
+      if (syncWalls && nextType !== 'none') {
+        state.updateRoom(roomId, { ceilingType: nextType, ceilingHeight: safeH });
+        state.syncRoomWallsHeight(roomId, safeH);
+      } else {
+        state.updateRoom(roomId, { ceilingType: nextType, ceilingHeight: safeH });
+        triggerToast(
+          nextType === 'none'
+            ? `Đã gỡ trần của "${room.name}"`
+            : `Đã tạo trần cho "${room.name}" (cao ${safeH.toFixed(1)}m)`
+        );
+      }
+      set((s) => ({
+        selection: { type: 'room', id: roomId },
+        rightTab: 'inspector',
+        ceilingViewMode: s.ceilingViewMode === 'hidden' ? 'show_all' : s.ceilingViewMode,
+      }));
+    },
+
+    applyCeilingToAllRooms: (ceilingType, heightM) => {
+      const state = get();
+      const floor = getActiveFloor(state.project, state.activeFloorIndex);
+      if (floor.rooms.length === 0) {
+        triggerToast('Chưa có phòng kín nào — hãy vẽ phòng hoặc chọn "Tạo trần/mái tổng tầng"');
+        return;
+      }
+      const nextType = ceilingType ?? state.activeCeilingType;
+      const resolvedH =
+        heightM !== undefined
+          ? heightM ?? floor.defaultCeilingHeight
+          : state.activeCeilingHeight ?? floor.defaultCeilingHeight;
+      const safeH = roundToMm(Math.max(1.8, Math.min(15.0, resolvedH)));
+
+      const hist = pushHistory();
+      const next = updateFloorAt(state.project, state.activeFloorIndex, (fl) => ({
+        ...fl,
+        rooms: fl.rooms.map((r) => ({
+          ...r,
+          ceilingType: nextType,
+          ceilingHeight: safeH,
+        })),
+      }));
+      set((s) => ({
+        ...hist,
+        project: next,
+        isDirty: true,
+        ceilingViewMode: s.ceilingViewMode === 'hidden' ? 'show_all' : s.ceilingViewMode,
+      }));
+      triggerToast(
+        nextType === 'none'
+          ? `Đã gỡ trần tất cả ${floor.rooms.length} phòng`
+          : `Đã tạo trần cho tất cả ${floor.rooms.length} phòng (cao ${safeH.toFixed(1)}m)`
+      );
+    },
+
+    applyFloorRoofCeiling: (ceilingType, heightM) => {
+      const state = get();
+      const floor = getActiveFloor(state.project, state.activeFloorIndex);
+      if (floor.walls.length < 3 && ceilingType !== 'none') {
+        triggerToast('Cần ít nhất 3 đoạn tường để dựng trần / mái tổng tầng');
+        return;
+      }
+      const patch: Partial<Pick<FloorLevel, 'ceilingType' | 'defaultCeilingHeight'>> = {
+        ceilingType,
+      };
+      if (heightM !== undefined && Number.isFinite(heightM)) {
+        patch.defaultCeilingHeight = roundToMm(Math.max(1.8, Math.min(15.0, heightM)));
+      }
+      state.updateFloorMeta(state.activeFloorIndex, patch);
+      set((s) => ({
+        ceilingViewMode:
+          ceilingType === 'none'
+            ? s.ceilingViewMode
+            : s.ceilingViewMode === 'hidden' || s.ceilingViewMode === 'rooms_only'
+              ? 'xray'
+              : s.ceilingViewMode,
+      }));
+      triggerToast(
+        ceilingType === 'none'
+          ? `Đã tắt trần/mái tổng của ${floor.name}`
+          : `Đã tạo trần/mái tổng cho ${floor.name} ở cao độ ${(patch.defaultCeilingHeight ?? floor.defaultCeilingHeight).toFixed(1)}m`
+      );
+    },
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),

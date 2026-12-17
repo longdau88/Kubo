@@ -75,6 +75,8 @@ export const DesignBar: React.FC = () => {
     underlayPanelOpen,
     setUnderlayPanelOpen,
     setFloorplanImportModalOpen,
+    activeTool,
+    setActiveTool,
     undo,
     redo,
     pastCount,
@@ -98,6 +100,8 @@ export const DesignBar: React.FC = () => {
       underlayPanelOpen: s.underlayPanelOpen,
       setUnderlayPanelOpen: s.setUnderlayPanelOpen,
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
+      activeTool: s.activeTool,
+      setActiveTool: s.setActiveTool,
       undo: s.undo,
       redo: s.redo,
       pastCount: s.past.length,
@@ -382,6 +386,28 @@ export const DesignBar: React.FC = () => {
             )}
           </div>
         )}
+        {/* Quick Ceiling / Roof Tool Trigger */}
+        <button
+          type="button"
+          onClick={() => setActiveTool(activeTool === 'ceiling' ? 'select' : 'ceiling')}
+          title="Tạo & chỉnh Trần 3D / Mái kho cho từng phòng hoặc cả tầng (Phím C)"
+          className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            activeTool === 'ceiling' ||
+            (activeFloor.ceilingType && activeFloor.ceilingType !== 'none') ||
+            activeFloor.rooms.some((r) => r.ceilingType && r.ceilingType !== 'none')
+              ? 'border-amber-500/60 bg-amber-500/15 text-amber-500'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">
+            {activeFloor.ceilingType && activeFloor.ceilingType !== 'none'
+              ? `Trần: ${getCeilingPreset(activeFloor.ceilingType).shortName}`
+              : 'Trần / Mái'}
+          </span>
+          <span className="sm:hidden">Trần</span>
+        </button>
+
         {/* Blueprint Underlay Quick Trigger */}
         <button
           type="button"

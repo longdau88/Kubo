@@ -2,7 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, Check, Compass, Eye, Layers, Magnet, RotateCcw, RotateCw, X } from 'lucide-react';
+import {
+  Box,
+  Check,
+  Compass,
+  Eye,
+  Footprints,
+  Layers,
+  Magnet,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  X,
+} from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import {
   applyOrthoSnap,
@@ -11,6 +23,8 @@ import {
   distance2D,
   findNearestWallForOpening,
   formatDimension,
+  polygonArea,
+  polygonCentroid,
   roundToMm,
   snapPoint,
   wallAngle,
@@ -20,6 +34,7 @@ import {
 import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  CEILING_PRESETS,
   DOOR_PRESETS,
   WINDOW_PRESETS,
   getDoorPreset,
@@ -374,9 +389,9 @@ function buildFloor3DGroup(
       const isLowEnclosed = ceilH < floor.defaultCeilingHeight - 0.15;
       const isSelected = isActiveFloor && selection?.type === 'room' && selection.id === room.id;
 
-      // In X-Ray mode, keep low enclosed interior rooms solid while making full-height roofs translucent
+      // In X-Ray mode, keep low enclosed interior rooms solid while making full-height roofs semi-transparent
       const baseCeilOp =
-        ceilingViewMode === 'xray' ? (isLowEnclosed ? 1 : 0.28) : 1;
+        ceilingViewMode === 'xray' ? (isLowEnclosed ? 1 : 0.42) : 1;
       const finalCeilOp =
         opacityOverride !== undefined ? Math.min(baseCeilOp, opacityOverride) : baseCeilOp;
 
@@ -398,7 +413,7 @@ function buildFloor3DGroup(
       floor.ceilingType !== 'none' &&
       (ceilingViewMode === 'xray' || ceilingViewMode === 'show_all')
     ) {
-      const baseRoofOp = ceilingViewMode === 'xray' ? 0.24 : 1;
+      const baseRoofOp = ceilingViewMode === 'xray' ? 0.38 : 1;
       const finalRoofOp =
         opacityOverride !== undefined ? Math.min(baseRoofOp, opacityOverride) : baseRoofOp;
       const roofGroup = buildFloorRoof3DGroup(floor, { opacity: finalRoofOp });
@@ -483,8 +498,17 @@ export const Viewport3D: React.FC = () => {
     setActiveDoorVariant,
     activeWindowVariant,
     setActiveWindowVariant,
+    activeCeilingType,
+    setActiveCeilingType,
+    activeCeilingHeight,
+    setActiveCeilingHeight,
+    applyCeilingToRoom,
+    applyCeilingToAllRooms,
+    applyFloorRoofCeiling,
     ceilingViewMode,
     setCeilingViewMode,
+    walkMode3D,
+    setWalkMode3D,
     addWall,
     addRectangularRoom,
     updateWall,
@@ -533,8 +557,17 @@ export const Viewport3D: React.FC = () => {
       setActiveDoorVariant: s.setActiveDoorVariant,
       activeWindowVariant: s.activeWindowVariant,
       setActiveWindowVariant: s.setActiveWindowVariant,
+      activeCeilingType: s.activeCeilingType,
+      setActiveCeilingType: s.setActiveCeilingType,
+      activeCeilingHeight: s.activeCeilingHeight,
+      setActiveCeilingHeight: s.setActiveCeilingHeight,
+      applyCeilingToRoom: s.applyCeilingToRoom,
+      applyCeilingToAllRooms: s.applyCeilingToAllRooms,
+      applyFloorRoofCeiling: s.applyFloorRoofCeiling,
       ceilingViewMode: s.ceilingViewMode,
       setCeilingViewMode: s.setCeilingViewMode,
+      walkMode3D: s.walkMode3D,
+      setWalkMode3D: s.setWalkMode3D,
       addWall: s.addWall,
       addRectangularRoom: s.addRectangularRoom,
       updateWall: s.updateWall,
@@ -598,6 +631,23 @@ export const Viewport3D: React.FC = () => {
   const [floatingBadge, setFloatingBadge] = useState<FloatingBadgeState | null>(null);
   const [hoveringHandle, setHoveringHandle] = useState(false);
   const [isDraggingCamera, setIsDraggingCamera] = useState(false);
+  const [sectionCutEnabled, setSectionCutEnabled] = useState(false);
+  const [sectionCutHeight, setSectionCutHeight] = useState<number>(() =>
+    Math.max(1.8, roundToMm(floor.defaultCeilingHeight - 0.35))
+  );
+  const [walkEyeHeight, setWalkEyeHeight] = useState(1.65);
+
+  // Refs for GPU section clipping plane & 60fps interior walkthrough camera
+  const sectionPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 100));
+  const walkModeRef = useRef<boolean>(walkMode3D);
+  walkModeRef.current = walkMode3D;
+  const walkEulerRef = useRef<{ yaw: number; pitch: number }>({ yaw: 0, pitch: 0 });
+  const walkDragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
+    active: false,
+    lastX: 0,
+    lastY: 0,
+  });
+  const walkKeysRef = useRef<Set<string>>(new Set());
 
   // Refs synced with latest state for WebGL DOM listeners & 60fps animation loop
   const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
@@ -637,6 +687,7 @@ export const Viewport3D: React.FC = () => {
     defaultDrawWallHeight,
     activeDoorVariant,
     activeWindowVariant,
+    applyCeilingToRoom,
     drawStart,
     roomStart,
     measurePts,
@@ -676,6 +727,7 @@ export const Viewport3D: React.FC = () => {
     defaultDrawWallHeight,
     activeDoorVariant,
     activeWindowVariant,
+    applyCeilingToRoom,
     drawStart,
     roomStart,
     measurePts,
@@ -780,6 +832,7 @@ export const Viewport3D: React.FC = () => {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.localClippingEnabled = true;
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
@@ -800,14 +853,14 @@ export const Viewport3D: React.FC = () => {
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.screenSpacePanning = false;
-    controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 2.0;
-    controls.maxDistance = 75;
+    controls.maxPolarAngle = Math.PI * 0.68;
+    controls.minDistance = 0.35;
+    controls.maxDistance = 85;
     controls.target.set(0, 1.0, 0);
     controlsRef.current = controls;
 
-    // Architectural Studio Lighting
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.95);
+    // Architectural Studio Lighting (bright bounce light so undersides of ceilings & room interiors look crisp)
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, 1.08);
     scene.add(hemiLight);
 
     const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
@@ -1002,8 +1055,23 @@ export const Viewport3D: React.FC = () => {
     let downButton = -1;
     let pointerStartedOnCanvas = false;
 
-    // Capture-phase pointerdown so wall handles & selected furniture drag intercept BEFORE OrbitControls
+    // Capture-phase pointerdown so wall handles, selected furniture drag, and Interior Walk look intercept BEFORE OrbitControls
     const onPointerDownCapture = (e: PointerEvent) => {
+      if (walkModeRef.current) {
+        if (e.button === 0 || e.button === 2) {
+          e.stopPropagation();
+          e.preventDefault();
+          walkDragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+          setIsDraggingCamera(true);
+          try {
+            renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
       pointerStartedOnCanvas = true;
       downPos = { x: e.clientX, y: e.clientY };
       downButton = e.button;
@@ -1110,6 +1178,21 @@ export const Viewport3D: React.FC = () => {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (walkModeRef.current) {
+        if (walkDragRef.current.active) {
+          const dx = e.clientX - walkDragRef.current.lastX;
+          const dy = e.clientY - walkDragRef.current.lastY;
+          walkDragRef.current.lastX = e.clientX;
+          walkDragRef.current.lastY = e.clientY;
+          walkEulerRef.current.yaw -= dx * 0.0055;
+          walkEulerRef.current.pitch = Math.max(
+            -1.42,
+            Math.min(1.42, walkEulerRef.current.pitch - dy * 0.005)
+          );
+        }
+        return;
+      }
+
       const state = latestRef.current;
 
       // 1a. Active 3D structure drag
@@ -1279,6 +1362,13 @@ export const Viewport3D: React.FC = () => {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (walkDragRef.current.active) {
+        walkDragRef.current.active = false;
+        setIsDraggingCamera(false);
+        return;
+      }
+      if (walkModeRef.current) return;
+
       setIsDraggingCamera(false);
 
       if (draggingStructureRef.current) {
@@ -1331,6 +1421,24 @@ export const Viewport3D: React.FC = () => {
 
       if (button !== 0 || moved > 6) return;
       if (state.activeTool === 'pan') return;
+
+      // Ceiling tool: click directly on any room floor or ceiling in 3D to apply active ceiling style
+      if (state.activeTool === 'ceiling') {
+        if (!setRayFromClient(e.clientX, e.clientY)) return;
+        const hits = raycaster.intersectObjects(modelGroup.children, true);
+        for (const hit of hits) {
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj) {
+            if (obj.userData?.kuboType === 'room' && obj.userData?.kuboId) {
+              state.applyCeilingToRoom(obj.userData.kuboId);
+              return;
+            }
+            obj = obj.parent;
+          }
+        }
+        state.showToast('Chạm trực tiếp vào nền phòng 3D để gắn trần, hoặc bấm "+ Mái/Trần tổng tầng"');
+        return;
+      }
 
       // Select tool
       if (state.activeTool === 'select') {
@@ -1479,8 +1587,19 @@ export const Viewport3D: React.FC = () => {
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
+    const onWheelWalk = (e: WheelEvent) => {
+      if (!walkModeRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY < 0 ? 0.55 : -0.55;
+      const yaw = walkEulerRef.current.yaw;
+      camera.position.x += -Math.sin(yaw) * step;
+      camera.position.z += -Math.cos(yaw) * step;
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    renderer.domElement.addEventListener('wheel', onWheelWalk, { passive: false, capture: true });
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
@@ -1499,10 +1618,50 @@ export const Viewport3D: React.FC = () => {
     ro.observe(container);
 
     const projected = new THREE.Vector3();
+    let lastFrameMs = performance.now();
     let rafId = 0;
-    const animate = () => {
+    const animate = (nowMs: number) => {
       rafId = requestAnimationFrame(animate);
-      controls.update();
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
+
+      if (walkModeRef.current) {
+        const keys = walkKeysRef.current;
+        const speed = keys.has('shift') ? 6.5 : 3.2;
+        const yaw = walkEulerRef.current.yaw;
+        const fx = -Math.sin(yaw);
+        const fz = -Math.cos(yaw);
+        const rx = Math.cos(yaw);
+        const rz = -Math.sin(yaw);
+
+        let fwd = 0;
+        let strafe = 0;
+        let lift = 0;
+        if (keys.has('w') || keys.has('arrowup')) fwd += 1;
+        if (keys.has('s') || keys.has('arrowdown')) fwd -= 1;
+        if (keys.has('d') || keys.has('arrowright')) strafe += 1;
+        if (keys.has('a') || keys.has('arrowleft')) strafe -= 1;
+        if (keys.has('e') || keys.has('pageup')) lift += 1;
+        if (keys.has('q') || keys.has('pagedown')) lift -= 1;
+
+        if (fwd !== 0 || strafe !== 0) {
+          const norm = Math.hypot(fwd, strafe);
+          const nf = fwd / norm;
+          const ns = strafe / norm;
+          camera.position.x += (fx * nf + rx * ns) * speed * dt;
+          camera.position.z += (fz * nf + rz * ns) * speed * dt;
+        }
+        if (lift !== 0) {
+          const minEye = latestRef.current.floorElevation + 0.5;
+          const maxEye = latestRef.current.floorElevation + 16.0;
+          camera.position.y = Math.max(minEye, Math.min(maxEye, camera.position.y + lift * 2.2 * dt));
+        }
+
+        camera.rotation.order = 'YXZ';
+        camera.rotation.set(walkEulerRef.current.pitch, walkEulerRef.current.yaw, 0);
+      } else {
+        controls.update();
+      }
       renderer.render(scene, camera);
 
       const labelEl = floatingLabelElRef.current;
@@ -1523,13 +1682,14 @@ export const Viewport3D: React.FC = () => {
         }
       }
     };
-    animate();
+    animate(performance.now());
 
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      renderer.domElement.removeEventListener('wheel', onWheelWalk, { capture: true });
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -1563,10 +1723,19 @@ export const Viewport3D: React.FC = () => {
     };
   }, []);
 
-  // Configure OrbitControls mouse & touch bindings per active tool
+  // Configure OrbitControls mouse & touch bindings per active tool & Interior Walk Mode
   useEffect(() => {
     const controls = controlsRef.current;
-    if (!controls) return;
+    const camera = cameraRef.current;
+    if (!controls || !camera) return;
+
+    if (walkMode3D) {
+      controls.enabled = false;
+      return;
+    }
+
+    controls.enabled = true;
+    camera.rotation.order = 'XYZ';
     controls.screenSpacePanning = false;
     if (activeTool === 'pan') {
       controls.mouseButtons = {
@@ -1590,7 +1759,63 @@ export const Viewport3D: React.FC = () => {
       };
     }
     controls.update();
-  }, [activeTool]);
+  }, [activeTool, walkMode3D]);
+
+  // Keyboard listener for 60fps WASD / Arrow walkthrough inside 3D model
+  useEffect(() => {
+    if (!walkMode3D) {
+      walkKeysRef.current.clear();
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'q', 'e', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'pageup', 'pagedown'].includes(k)) {
+        e.preventDefault();
+        walkKeysRef.current.add(k);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      walkKeysRef.current.delete(e.key.toLowerCase());
+    };
+    const onBlur = () => walkKeysRef.current.clear();
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      walkKeysRef.current.clear();
+    };
+  }, [walkMode3D]);
+
+  // Apply GPU Horizontal Section Clipping Plane for slicing roofs/ceilings at any elevation
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (sectionCutEnabled) {
+      sectionPlaneRef.current.set(
+        new THREE.Vector3(0, -1, 0),
+        floorElevation + sectionCutHeight
+      );
+      renderer.clippingPlanes = [sectionPlaneRef.current];
+    } else {
+      renderer.clippingPlanes = [];
+    }
+  }, [sectionCutEnabled, sectionCutHeight, floorElevation]);
+
+  // Keep section cut height within valid range when floor ceiling height changes
+  useEffect(() => {
+    setSectionCutHeight((prev) => {
+      const maxH = Math.max(floor.defaultCeilingHeight + 3.0, 5.0);
+      if (prev > maxH) return roundToMm(Math.max(1.8, floor.defaultCeilingHeight - 0.35));
+      return prev;
+    });
+  }, [floor.defaultCeilingHeight]);
 
   // Shift grid, shadow plane, and camera elevation smoothly when active floor changes
   useEffect(() => {
@@ -1635,11 +1860,13 @@ export const Viewport3D: React.FC = () => {
     clearGroup(activeGroup);
     clearGroup(contextGroup);
 
-    // Active floor (interactive)
+    // Active floor (interactive). When walking inside, render solid realistic ceilings unless explicitly hidden.
+    const effectiveCeilingMode: CeilingViewMode =
+      walkMode3D && ceilingViewMode === 'xray' ? 'show_all' : ceilingViewMode;
     const customModels = project.customModels ?? [];
     const activeBuilt = buildFloor3DGroup(floor, project.materials, customModels, phaseFilter, selection, {
       isActiveFloor: true,
-      ceilingViewMode,
+      ceilingViewMode: effectiveCeilingMode,
     });
     activeGroup.add(activeBuilt);
 
@@ -1651,7 +1878,7 @@ export const Viewport3D: React.FC = () => {
         const built = buildFloor3DGroup(fl, project.materials, customModels, phaseFilter, null, {
           isActiveFloor: false,
           opacityOverride: isAbove ? 0.22 : 0.88,
-          ceilingViewMode,
+          ceilingViewMode: effectiveCeilingMode,
         });
         contextGroup.add(built);
       });
@@ -1667,6 +1894,7 @@ export const Viewport3D: React.FC = () => {
     phaseFilter,
     selection,
     ceilingViewMode,
+    walkMode3D,
     customModelVersion,
   ]);
 
@@ -2301,9 +2529,13 @@ export const Viewport3D: React.FC = () => {
 
   const setCameraPreset = useCallback(
     (preset: 'iso' | 'top' | 'front') => {
+      if (walkModeRef.current) {
+        setWalkMode3D(false);
+      }
       const cam = cameraRef.current;
       const ctrl = controlsRef.current;
       if (!cam || !ctrl) return;
+      cam.rotation.order = 'XYZ';
       const { cx, cz, radius } = computeSceneBounds();
       const targetY = floorElevation + 1.0;
       ctrl.target.set(cx, targetY, cz);
@@ -2316,7 +2548,60 @@ export const Viewport3D: React.FC = () => {
       }
       ctrl.update();
     },
-    [computeSceneBounds, floorElevation]
+    [computeSceneBounds, floorElevation, setWalkMode3D]
+  );
+
+  const teleportWalkToRoom = useCallback(
+    (roomId?: string) => {
+      const cam = cameraRef.current;
+      if (!cam) return;
+      let spawnX = 0;
+      let spawnZ = 0;
+      let safeEye = 1.65;
+
+      const targetRoom =
+        (roomId ? floor.rooms.find((r) => r.id === roomId) : undefined) ??
+        (selection?.type === 'room' ? floor.rooms.find((r) => r.id === selection.id) : undefined) ??
+        (floor.rooms.length > 0
+          ? [...floor.rooms].sort((a, b) => polygonArea(b.polygon) - polygonArea(a.polygon))[0]
+          : undefined);
+
+      if (targetRoom && targetRoom.polygon.length >= 3) {
+        const c = polygonCentroid(targetRoom.polygon);
+        spawnX = c.x;
+        spawnZ = c.y;
+        const roomH = targetRoom.ceilingHeight ?? floor.defaultCeilingHeight;
+        safeEye = Math.min(1.65, Math.max(1.1, roomH - 0.65));
+      } else {
+        const bounds = computeSceneBounds();
+        spawnX = bounds.cx;
+        spawnZ = bounds.cz;
+      }
+
+      cam.position.set(spawnX, floorElevation + safeEye, spawnZ);
+      walkEulerRef.current = { yaw: 0, pitch: 0.06 };
+      setWalkEyeHeight(roundToMm(safeEye));
+      setWalkMode3D(true);
+    },
+    [floor.rooms, floor.defaultCeilingHeight, selection, computeSceneBounds, floorElevation, setWalkMode3D]
+  );
+
+  const stepWalkCamera = useCallback(
+    (fwd: number, strafe: number, lift = 0) => {
+      const cam = cameraRef.current;
+      if (!cam) return;
+      const yaw = walkEulerRef.current.yaw;
+      cam.position.x += (-Math.sin(yaw) * fwd + Math.cos(yaw) * strafe);
+      cam.position.z += (-Math.cos(yaw) * fwd - Math.sin(yaw) * strafe);
+      if (lift !== 0) {
+        const minEye = floorElevation + 0.5;
+        const maxEye = floorElevation + 16.0;
+        const nextY = Math.max(minEye, Math.min(maxEye, cam.position.y + lift));
+        cam.position.y = nextY;
+        setWalkEyeHeight(roundToMm(nextY - floorElevation));
+      }
+    },
+    [floorElevation]
   );
 
   useEffect(() => {
@@ -2324,8 +2609,9 @@ export const Viewport3D: React.FC = () => {
     setCameraPreset('iso');
   }, [cameraFitNonce, setCameraPreset]);
 
-  const statusText =
-    activeTool === 'wall'
+  const statusText = walkMode3D
+    ? 'Đi bộ bên trong 3D • Kéo chuột để nhìn 360° (kể cả ngước lên xem trần) • WASD / Cuộn chuột di chuyển'
+    : activeTool === 'wall'
       ? drawStart
         ? 'Chạm điểm tiếp theo trên sàn 3D để nối tường (Esc / chuột phải để dừng)'
         : 'Chạm vào lưới 3D để vẽ tường • Kéo để xoay góc nhìn'
@@ -2345,12 +2631,17 @@ export const Viewport3D: React.FC = () => {
                   ? 'Chạm sàn 3D để đặt Nội thất hoặc kéo-thả từ Thư viện • Space xoay 90°'
                   : activeTool === 'structure'
                     ? 'Chạm sàn 3D để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
-                    : activeTool === 'pan'
+                    : activeTool === 'ceiling'
+                      ? 'Chạm vào nền phòng 3D để tạo trần, hoặc bấm "+ Mái/Trần tổng tầng"'
+                      : activeTool === 'pan'
                       ? 'Kéo chuột trái để di chuyển mặt bằng 3D • Chuột phải để xoay'
                       : 'Chạm đối tượng 3D để chọn & kéo chỉnh • Kéo nền để xoay';
 
-  const canvasCursor =
-    activeTool === 'pan'
+  const canvasCursor = walkMode3D
+    ? isDraggingCamera
+      ? 'cursor-grabbing'
+      : 'cursor-grab'
+    : activeTool === 'pan'
       ? isDraggingCamera
         ? 'cursor-grabbing'
         : 'cursor-grab'
@@ -2363,7 +2654,9 @@ export const Viewport3D: React.FC = () => {
             activeTool === 'furniture' ||
             activeTool === 'structure'
           ? 'cursor-crosshair'
-          : activeTool === 'door' || activeTool === 'window'
+          : activeTool === 'ceiling'
+            ? 'cursor-pointer'
+            : activeTool === 'door' || activeTool === 'window'
             ? openingPreview?.canFit
               ? 'cursor-pointer'
               : 'cursor-crosshair'
@@ -2476,6 +2769,75 @@ export const Viewport3D: React.FC = () => {
           </div>
         )}
 
+        {/* Inline Quick Picker & 1-Click Ceiling Creator in 3D */}
+        {activeTool === 'ceiling' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-surface-panel/96 backdrop-blur-md border border-amber-500/45 rounded-xl p-1.5 shadow-md max-w-full">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
+              {CEILING_PRESETS.map((cp) => (
+                <button
+                  key={cp.id}
+                  type="button"
+                  onClick={() => setActiveCeilingType(cp.id)}
+                  title={cp.description}
+                  className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    activeCeilingType === cp.id
+                      ? 'bg-amber-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {cp.id === 'none' ? 'Gỡ trần' : cp.shortName}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              <span className="text-[10px] text-ink-muted font-semibold">Cao:</span>
+              <button
+                type="button"
+                onClick={() => setActiveCeilingHeight(null)}
+                className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                  activeCeilingHeight === null
+                    ? 'bg-brand-600 text-white'
+                    : 'text-ink-secondary hover:bg-surface-elevated'
+                }`}
+              >
+                Tầng ({floor.defaultCeilingHeight.toFixed(1)}m)
+              </button>
+              {[2.8, 3.2, 6.5].map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => setActiveCeilingHeight(h)}
+                  className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                    activeCeilingHeight !== null && Math.abs(activeCeilingHeight - h) < 0.05
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-ink-secondary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {h.toFixed(1)}m
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              <button
+                type="button"
+                onClick={() => applyFloorRoofCeiling(activeCeilingType)}
+                className="h-6 px-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold whitespace-nowrap cursor-pointer"
+              >
+                + Mái/Trần tổng tầng
+              </button>
+              {floor.rooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyCeilingToAllRooms()}
+                  className="h-6 px-2 rounded-md bg-brand-600 hover:bg-brand-700 text-white text-[10.5px] font-bold whitespace-nowrap cursor-pointer"
+                >
+                  Gắn cả {floor.rooms.length} phòng
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Inline Quick Picker for 3D Structural Elements */}
         {activeTool === 'structure' && (
           <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
@@ -2578,6 +2940,136 @@ export const Viewport3D: React.FC = () => {
         )}
       </div>
 
+      {/* Floating Interior Walk Mode HUD & Room Teleport Bar */}
+      {walkMode3D && (
+        <div className="absolute bottom-16 md:bottom-18 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-slate-950/90 backdrop-blur-md border border-emerald-500/50 text-white shadow-kubo-float">
+          <div className="flex items-center gap-1 pr-1.5 border-r border-white/15">
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(0.85, 0, 0)}
+              title="Đi tới (W / ↑)"
+              className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(-0.85, 0, 0)}
+              title="Đi lùi (S / ↓)"
+              className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(0, -0.85, 0)}
+              title="Sang trái (A / ←)"
+              className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(0, 0.85, 0)}
+              title="Sang phải (D / →)"
+              className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
+            >
+              →
+            </button>
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(0, 0, 0.45)}
+              title="Nâng tầm mắt lên cao (E)"
+              className="h-7 px-1.5 rounded-lg bg-white/10 hover:bg-sky-600 text-[10px] font-mono font-semibold cursor-pointer"
+            >
+              +Cao
+            </button>
+            <button
+              type="button"
+              onClick={() => stepWalkCamera(0, 0, -0.45)}
+              title="Hạ tầm mắt xuống (Q)"
+              className="h-7 px-1.5 rounded-lg bg-white/10 hover:bg-sky-600 text-[10px] font-mono font-semibold cursor-pointer"
+            >
+              -Thấp
+            </button>
+            <span className="text-[10px] font-mono text-emerald-300 px-1 hidden sm:inline">
+              Z:{walkEyeHeight.toFixed(1)}m
+            </span>
+          </div>
+
+          {floor.rooms.length > 0 && (
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-[340px]">
+              <span className="text-[10px] text-slate-400 shrink-0">Vào phòng:</span>
+              {floor.rooms.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => teleportWalkToRoom(r.id)}
+                  className="h-6 px-2 rounded-md bg-white/10 hover:bg-brand-600 text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  {r.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCameraPreset('iso')}
+            className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+          >
+            Thoát (Esc)
+          </button>
+        </div>
+      )}
+
+      {/* Floating 3D Horizontal Section Cutaway Slider */}
+      {sectionCutEnabled && !walkMode3D && (
+        <div className="absolute bottom-16 md:bottom-18 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-2xl bg-surface-panel/96 backdrop-blur-md border border-sky-500/50 shadow-kubo-float">
+          <span className="text-[11px] font-bold text-sky-500 flex items-center gap-1 shrink-0">
+            <Scissors className="w-3.5 h-3.5" />
+            Mặt cắt ngang:
+          </span>
+          <input
+            type="range"
+            min={0.4}
+            max={Math.max(floor.defaultCeilingHeight + 2.5, 5.0)}
+            step={0.05}
+            value={sectionCutHeight}
+            onChange={(e) => setSectionCutHeight(parseFloat(e.target.value))}
+            className="w-32 sm:w-44 accent-sky-500 cursor-pointer"
+          />
+          <span className="text-xs font-mono font-bold text-ink-primary w-12 text-right">
+            {sectionCutHeight.toFixed(2)}m
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setSectionCutHeight(2.2)}
+              className="h-6 px-1.5 rounded-md bg-surface-elevated hover:bg-sky-600 hover:text-white border border-surface-border text-[10px] font-mono font-semibold cursor-pointer"
+            >
+              2.2m
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSectionCutHeight(roundToMm(Math.max(1.2, floor.defaultCeilingHeight - 0.3)))
+              }
+              className="h-6 px-1.5 rounded-md bg-surface-elevated hover:bg-sky-600 hover:text-white border border-surface-border text-[10px] font-mono font-semibold cursor-pointer"
+            >
+              Dưới mái
+            </button>
+            <button
+              type="button"
+              onClick={() => setSectionCutEnabled(false)}
+              className="h-6 px-2 rounded-md bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-[10px] font-semibold cursor-pointer"
+            >
+              Tắt
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Unified Bottom 3D HUD Bar (uses CSS container queries so narrow Split panes never clip) */}
       <div className="absolute bottom-3 md:bottom-4 inset-x-3 z-10 flex items-center justify-between gap-2 pointer-events-none">
         {/* Left: Drafting Snap Controls */}
@@ -2668,6 +3160,48 @@ export const Viewport3D: React.FC = () => {
                     ? 'Trần: Phòng'
                     : 'Trần: Ẩn'}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (walkMode3D) {
+                setCameraPreset('iso');
+              } else {
+                setSectionCutEnabled(false);
+                teleportWalkToRoom();
+              }
+            }}
+            title="Đi bộ bên trong mô hình 3D (nhìn 360° kể cả ngước lên xem trần, di chuyển bằng WASD / kéo chuột)"
+            className={`h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all active:scale-95 ${
+              walkMode3D
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-ink-primary hover:bg-surface-elevated'
+            }`}
+          >
+            <Footprints className="w-3.5 h-3.5 text-emerald-500 shrink-0" style={walkMode3D ? { color: '#FFFFFF' } : undefined} />
+            <span>{walkMode3D ? 'Đang đi bộ' : 'Đi bộ'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (walkMode3D) setWalkMode3D(false);
+              setSectionCutEnabled((prev) => {
+                const next = !prev;
+                if (next) {
+                  setSectionCutHeight(roundToMm(Math.max(1.8, floor.defaultCeilingHeight - 0.35)));
+                }
+                return next;
+              });
+            }}
+            title="Mặt cắt ngang 3D theo cao độ — cắt bỏ mái/trần ở mọi độ cao để nhìn toàn bộ bên trong"
+            className={`h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all active:scale-95 ${
+              sectionCutEnabled
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-ink-primary hover:bg-surface-elevated'
+            }`}
+          >
+            <Scissors className="w-3.5 h-3.5 text-sky-500 shrink-0" style={sectionCutEnabled ? { color: '#FFFFFF' } : undefined} />
+            <span className="hidden @min-[560px]:inline">Mặt cắt</span>
           </button>
           <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
           <button

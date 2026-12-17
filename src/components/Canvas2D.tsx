@@ -33,6 +33,7 @@ import {
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  CEILING_PRESETS,
   DOOR_PRESETS,
   WINDOW_PRESETS,
   getCeilingPreset,
@@ -90,6 +91,13 @@ export const Canvas2D: React.FC = () => {
     setActiveDoorVariant,
     activeWindowVariant,
     setActiveWindowVariant,
+    activeCeilingType,
+    setActiveCeilingType,
+    activeCeilingHeight,
+    setActiveCeilingHeight,
+    applyCeilingToRoom,
+    applyCeilingToAllRooms,
+    applyFloorRoofCeiling,
     sunlightMode,
     addWall,
     addRectangularRoom,
@@ -147,6 +155,13 @@ export const Canvas2D: React.FC = () => {
       setActiveDoorVariant: s.setActiveDoorVariant,
       activeWindowVariant: s.activeWindowVariant,
       setActiveWindowVariant: s.setActiveWindowVariant,
+      activeCeilingType: s.activeCeilingType,
+      setActiveCeilingType: s.setActiveCeilingType,
+      activeCeilingHeight: s.activeCeilingHeight,
+      setActiveCeilingHeight: s.setActiveCeilingHeight,
+      applyCeilingToRoom: s.applyCeilingToRoom,
+      applyCeilingToAllRooms: s.applyCeilingToAllRooms,
+      applyFloorRoofCeiling: s.applyFloorRoofCeiling,
       sunlightMode: s.sunlightMode,
       addWall: s.addWall,
       addRectangularRoom: s.addRectangularRoom,
@@ -1436,7 +1451,9 @@ export const Canvas2D: React.FC = () => {
                             ? 'Chạm sàn để đặt Nội thất • Nhấn Space để xoay 90°'
                             : activeTool === 'structure'
                               ? 'Chạm mặt bằng để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
-                              : 'Chạm đối tượng để chỉnh • Kéo nội thất/kết cấu/đầu tường'}
+                              : activeTool === 'ceiling'
+                                ? 'Chạm vào phòng để gắn trần, hoặc bấm tạo Trần/Mái tổng tầng'
+                                : 'Chạm đối tượng để chỉnh • Kéo nội thất/kết cấu/đầu tường'}
           </span>
         </div>
 
@@ -1513,6 +1530,75 @@ export const Canvas2D: React.FC = () => {
                 {h.toFixed(1)}m
               </button>
             ))}
+          </div>
+        )}
+
+        {/* Inline Quick Picker & 1-Click Ceiling Creator */}
+        {activeTool === 'ceiling' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-surface-panel/96 backdrop-blur-md border border-amber-500/45 rounded-xl p-1.5 shadow-md max-w-full">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
+              {CEILING_PRESETS.map((cp) => (
+                <button
+                  key={cp.id}
+                  type="button"
+                  onClick={() => setActiveCeilingType(cp.id)}
+                  title={cp.description}
+                  className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    activeCeilingType === cp.id
+                      ? 'bg-amber-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {cp.id === 'none' ? 'Gỡ trần' : cp.shortName}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              <span className="text-[10px] text-ink-muted font-semibold">Cao:</span>
+              <button
+                type="button"
+                onClick={() => setActiveCeilingHeight(null)}
+                className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                  activeCeilingHeight === null
+                    ? 'bg-brand-600 text-white'
+                    : 'text-ink-secondary hover:bg-surface-elevated'
+                }`}
+              >
+                Tầng ({floor.defaultCeilingHeight.toFixed(1)}m)
+              </button>
+              {[2.8, 3.2, 6.5].map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => setActiveCeilingHeight(h)}
+                  className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                    activeCeilingHeight !== null && Math.abs(activeCeilingHeight - h) < 0.05
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-ink-secondary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {h.toFixed(1)}m
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              <button
+                type="button"
+                onClick={() => applyFloorRoofCeiling(activeCeilingType)}
+                className="h-6 px-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold whitespace-nowrap cursor-pointer"
+              >
+                + Mái/Trần tổng tầng
+              </button>
+              {floor.rooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyCeilingToAllRooms()}
+                  className="h-6 px-2 rounded-md bg-brand-600 hover:bg-brand-700 text-white text-[10.5px] font-bold whitespace-nowrap cursor-pointer"
+                >
+                  Gắn cả {floor.rooms.length} phòng
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1755,12 +1841,17 @@ export const Canvas2D: React.FC = () => {
               <g
                 key={room.id}
                 onClick={(e) => {
+                  if (activeTool === 'ceiling') {
+                    e.stopPropagation();
+                    applyCeilingToRoom(room.id);
+                    return;
+                  }
                   if (activeTool !== 'select') return;
                   e.stopPropagation();
                   setSelection({ type: 'room', id: room.id });
                   if (window.innerWidth < 1024) setMobileSheetOpen(true);
                 }}
-                className={activeTool === 'select' ? 'cursor-pointer' : ''}
+                className={activeTool === 'select' || activeTool === 'ceiling' ? 'cursor-pointer' : ''}
               >
                 <polygon
                   points={pts}
