@@ -1,0 +1,573 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { useShallow } from 'zustand/react/shallow';
+import { Maximize2, Compass } from 'lucide-react';
+import { useKuboStore } from '../store/useKuboStore';
+import {
+  buildInfraDevice3DMesh,
+  getCableRouteSpec,
+} from '../core/site/siteInfraCatalog';
+import { polygonCentroid } from '../core/geometry/geometryEngine';
+import {
+  getCachedMediaDataUrl,
+  loadMediaDataUrl,
+  subscribeMediaUpdated,
+} from '../core/models/mediaStorage';
+import {
+  getCachedCustomModel,
+  ensureCustomModelLoaded,
+  subscribeCustomModelLoaded,
+} from '../core/models/customModelLoader';
+import type { SiteMasterplan } from '../core/schema/kuboSchema';
+
+function makeBuildingLabelSprite(code: string, subtitle: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect(12, 12, 232, 72, 18);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 34px Inter, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(code, 128, 38);
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillText(subtitle, 128, 66);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(12, 4.5, 1);
+  return sprite;
+}
+
+export const SiteViewport3D: React.FC = () => {
+  const {
+    project,
+    phaseFilter,
+    selection,
+    setSelection,
+    sunlightMode,
+    cameraFitNonce,
+    openZoneBuildingDetail,
+  } = useKuboStore(
+    useShallow((s) => ({
+      project: s.project,
+      phaseFilter: s.phaseFilter,
+      selection: s.selection,
+      setSelection: s.setSelection,
+      sunlightMode: s.sunlightMode,
+      cameraFitNonce: s.cameraFitNonce,
+      openZoneBuildingDetail: s.openZoneBuildingDetail,
+    }))
+  );
+
+  const site: SiteMasterplan = useMemo(
+    () =>
+      project.site ?? {
+        enabled: true,
+        title: project.name,
+        zones: [],
+        devices: [],
+        routes: [],
+        pins: [],
+      },
+    [project.site, project.name]
+  );
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rigRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    controls: OrbitControls;
+    worldGroup: THREE.Group;
+  } | null>(null);
+  const [mediaNonce, setMediaNonce] = useState(0);
+  const [modelNonce, setModelNonce] = useState(0);
+
+  useEffect(() => subscribeMediaUpdated(() => setMediaNonce((n) => n + 1)), []);
+  useEffect(() => subscribeCustomModelLoaded(() => setModelNonce((n) => n + 1)), []);
+
+  // Single persistent WebGL context for 3D Campus Masterplan
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const w = Math.max(200, container.clientWidth);
+    const h = Math.max(200, container.clientHeight);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(sunlightMode ? 0xe2e8f0 : 0x0b1220);
+
+    const camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 4500);
+    camera.position.set(110, 125, 130);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.minDistance = 8;
+    controls.maxDistance = 1600;
+
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.15);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    sun.position.set(120, 220, 140);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -220;
+    sun.shadow.camera.right = 220;
+    sun.shadow.camera.top = 220;
+    sun.shadow.camera.bottom = -220;
+    sun.shadow.camera.far = 800;
+    scene.add(sun);
+
+    const grid = new THREE.GridHelper(600, 60, 0x3b82f6, 0x334155);
+    grid.position.y = -0.02;
+    scene.add(grid);
+
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    rigRef.current = { scene, camera, renderer, controls, worldGroup };
+
+    const ro = new ResizeObserver(() => {
+      const rw = Math.max(200, container.clientWidth);
+      const rh = Math.max(200, container.clientHeight);
+      camera.aspect = rw / rh;
+      camera.updateProjectionMatrix();
+      renderer.setSize(rw, rh);
+    });
+    ro.observe(container);
+
+    // Click to select, double-click a building in 3D to drill inside!
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+
+    const findSiteHit = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(worldGroup.children, true);
+      for (const h of hits) {
+        let cur: THREE.Object3D | null = h.object;
+        while (cur) {
+          if (cur.userData?.kuboSiteType && cur.userData?.kuboSiteId) {
+            return {
+              type: cur.userData.kuboSiteType as 'site_zone' | 'site_device' | 'site_cable' | 'site_path',
+              id: cur.userData.kuboSiteId as string,
+            };
+          }
+          cur = cur.parent;
+        }
+      }
+      return null;
+    };
+
+    const onDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.button !== 0 || Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const hit = findSiteHit(e.clientX, e.clientY);
+      setSelection(hit);
+    };
+    const onDblClick = (e: MouseEvent) => {
+      const hit = findSiteHit(e.clientX, e.clientY);
+      if (hit?.type === 'site_zone') {
+        openZoneBuildingDetail(hit.id);
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onDown);
+    renderer.domElement.addEventListener('pointerup', onUp);
+    renderer.domElement.addEventListener('dblclick', onDblClick);
+
+    let rafId = 0;
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointerup', onUp);
+      renderer.domElement.removeEventListener('dblclick', onDblClick);
+      controls.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+      rigRef.current = null;
+      container.innerHTML = '';
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (rigRef.current) {
+      rigRef.current.scene.background = new THREE.Color(sunlightMode ? 0xe2e8f0 : 0x0b1220);
+    }
+  }, [sunlightMode]);
+
+  // Rebuild 3D Site Masterplan meshes cleanly when site data changes
+  useEffect(() => {
+    const rig = rigRef.current;
+    if (!rig) return;
+    const { worldGroup } = rig;
+    while (worldGroup.children.length > 0) {
+      worldGroup.remove(worldGroup.children[0]);
+    }
+
+    const matchPhase = (p: string) => (phaseFilter === 'all' ? true : p === phaseFilter);
+
+    // 1. Site Underlay Image on 3D Ground Plane
+    if (site.underlay && site.underlay.visible && site.underlay.showIn3D) {
+      const src = site.underlay.dataUrl || getCachedMediaDataUrl(site.underlay.id);
+      if (src) {
+        const loader = new THREE.TextureLoader();
+        const tex = loader.load(src);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const plane = new THREE.Mesh(
+          new THREE.PlaneGeometry(site.underlay.widthMeters, site.underlay.heightMeters),
+          new THREE.MeshBasicMaterial({
+            map: tex,
+            transparent: true,
+            opacity: Math.min(0.95, site.underlay.opacity + 0.15),
+          })
+        );
+        plane.rotation.x = -Math.PI / 2;
+        plane.rotation.z = -site.underlay.rotation;
+        plane.position.set(site.underlay.offsetX, 0.02, site.underlay.offsetY);
+        worldGroup.add(plane);
+      } else {
+        void loadMediaDataUrl(site.underlay.id);
+      }
+    }
+
+    // 2. Site AutoCAD DXF Vector Lines on 3D Ground
+    if (site.dxfLines && site.dxfLines.length > 0) {
+      const positions = new Float32Array(site.dxfLines.length * 6);
+      for (let i = 0; i < site.dxfLines.length; i++) {
+        const s = site.dxfLines[i];
+        const o = i * 6;
+        positions[o] = s.x1;
+        positions[o + 1] = 0.06;
+        positions[o + 2] = s.y1;
+        positions[o + 3] = s.x2;
+        positions[o + 4] = 0.06;
+        positions[o + 5] = s.y2;
+      }
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const lineSegs = new THREE.LineSegments(
+        lineGeo,
+        new THREE.LineBasicMaterial({
+          color: sunlightMode ? 0x475569 : 0x94a3b8,
+          transparent: true,
+          opacity: 0.65,
+        })
+      );
+      worldGroup.add(lineSegs);
+    }
+
+    // 2b. Manual Site Roads & Perimeter Boundary Fences in 3D
+    for (const sp of site.paths ?? []) {
+      if (!matchPhase(sp.phase) || sp.points.length < 2) continue;
+      const isSelected = selection?.type === 'site_path' && selection.id === sp.id;
+      const pathGroup = new THREE.Group();
+      pathGroup.userData = { kuboSiteType: 'site_path', kuboSiteId: sp.id };
+      const segCount = sp.closed ? sp.points.length : sp.points.length - 1;
+
+      if (sp.type === 'road') {
+        const roadMat = new THREE.MeshStandardMaterial({
+          color: isSelected ? 0x3b82f6 : 0x334155,
+          roughness: 0.9,
+          metalness: 0.05,
+        });
+        const stripeMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+        const roadH = Math.max(0.05, sp.height);
+
+        for (let i = 0; i < segCount; i++) {
+          const a = sp.points[i];
+          const b = sp.points[(i + 1) % sp.points.length];
+          const dx = b.x - a.x;
+          const dz = b.y - a.y;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.2) continue;
+          const ang = Math.atan2(dz, dx);
+
+          const segMesh = new THREE.Mesh(new THREE.BoxGeometry(len, roadH, sp.width), roadMat);
+          segMesh.position.set((a.x + b.x) / 2, roadH / 2 + 0.01, (a.y + b.y) / 2);
+          segMesh.rotation.y = -ang;
+          segMesh.receiveShadow = true;
+          pathGroup.add(segMesh);
+
+          // Dashed yellow centerline markings
+          const dashCount = Math.floor(len / 5);
+          for (let d = 0; d < dashCount; d++) {
+            const t = (d + 0.5) / Math.max(1, dashCount);
+            const dash = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.015, 0.18), stripeMat);
+            dash.position.set(a.x + dx * t, roadH + 0.02, a.y + dz * t);
+            dash.rotation.y = -ang;
+            pathGroup.add(dash);
+          }
+        }
+        // Smooth round corner joints
+        for (const p of sp.points) {
+          const joint = new THREE.Mesh(
+            new THREE.CylinderGeometry(sp.width / 2, sp.width / 2, roadH, 16),
+            roadMat
+          );
+          joint.position.set(p.x, roadH / 2 + 0.01, p.y);
+          joint.receiveShadow = true;
+          pathGroup.add(joint);
+        }
+      } else {
+        // Perimeter Fence / Concrete Wall + Pillars
+        const wallMat = new THREE.MeshStandardMaterial({
+          color: isSelected ? 0x3b82f6 : 0x94a3b8,
+          roughness: 0.78,
+          metalness: 0.1,
+        });
+        const pillarMat = new THREE.MeshStandardMaterial({
+          color: isSelected ? 0x60a5fa : 0x64748b,
+          roughness: 0.7,
+        });
+        const h = Math.max(0.6, sp.height);
+        const thick = Math.max(0.25, sp.width);
+
+        for (let i = 0; i < segCount; i++) {
+          const a = sp.points[i];
+          const b = sp.points[(i + 1) % sp.points.length];
+          const dx = b.x - a.x;
+          const dz = b.y - a.y;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.2) continue;
+          const ang = Math.atan2(dz, dx);
+
+          const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(len, h, thick), wallMat);
+          wallMesh.position.set((a.x + b.x) / 2, h / 2, (a.y + b.y) / 2);
+          wallMesh.rotation.y = -ang;
+          wallMesh.castShadow = true;
+          wallMesh.receiveShadow = true;
+          pathGroup.add(wallMesh);
+
+          const pillarCount = Math.max(1, Math.floor(len / 12));
+          for (let k = 0; k <= pillarCount; k++) {
+            const t = k / pillarCount;
+            const pillar = new THREE.Mesh(
+              new THREE.BoxGeometry(thick * 2.1, h + 0.3, thick * 2.1),
+              pillarMat
+            );
+            pillar.position.set(a.x + dx * t, (h + 0.3) / 2, a.y + dz * t);
+            pillar.castShadow = true;
+            pathGroup.add(pillar);
+          }
+        }
+      }
+
+      worldGroup.add(pathGroup);
+    }
+
+    // 3. Extruded 3D Building / Warehouse Massings
+    for (const zone of site.zones) {
+      if (!matchPhase(zone.phase) || zone.polygon.length < 3) continue;
+      const isSelected = selection?.type === 'site_zone' && selection.id === zone.id;
+      const shape = new THREE.Shape();
+      // Shape XY maps to XZ with -Y -> +Z when rotated -PI/2 around X
+      shape.moveTo(zone.polygon[0].x, -zone.polygon[0].y);
+      for (let i = 1; i < zone.polygon.length; i++) {
+        shape.lineTo(zone.polygon[i].x, -zone.polygon[i].y);
+      }
+      shape.closePath();
+
+      const h = Math.max(0.3, zone.heightMeters);
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+      geo.rotateX(-Math.PI / 2);
+
+      const zoneGroup = new THREE.Group();
+      zoneGroup.userData = { kuboSiteType: 'site_zone', kuboSiteId: zone.id };
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: isSelected ? 0x2563eb : new THREE.Color(zone.color),
+        roughness: 0.65,
+        metalness: 0.15,
+        transparent: true,
+        opacity: isSelected ? 0.92 : 0.78,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      zoneGroup.add(mesh);
+
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo, 20),
+        new THREE.LineBasicMaterial({ color: isSelected ? 0x93c5fd : 0xe2e8f0 })
+      );
+      zoneGroup.add(edges);
+
+      const cent = polygonCentroid(zone.polygon);
+      const label = makeBuildingLabelSprite(zone.code, `${zone.plannedAreaM2.toFixed(0)} m²`);
+      label.position.set(cent.x, h + 3.2, cent.y);
+      zoneGroup.add(label);
+
+      worldGroup.add(zoneGroup);
+    }
+
+    // 4. 3D Glowing Cable / Conduit Routes
+    for (const route of site.routes) {
+      if (!matchPhase(route.phase) || route.points.length < 2) continue;
+      const spec = getCableRouteSpec(route.type);
+      const isSelected = selection?.type === 'site_cable' && selection.id === route.id;
+      const routeGroup = new THREE.Group();
+      routeGroup.userData = { kuboSiteType: 'site_cable', kuboSiteId: route.id };
+
+      const radius = isSelected ? 0.55 : route.type === 'fiber_optic' ? 0.42 : 0.28;
+      const mat = new THREE.MeshStandardMaterial({
+        color: isSelected ? 0x60a5fa : new THREE.Color(spec.color),
+        emissive: isSelected ? 0x2563eb : new THREE.Color(spec.color),
+        emissiveIntensity: isSelected ? 0.65 : 0.28,
+        roughness: 0.35,
+      });
+
+      for (let i = 1; i < route.points.length; i++) {
+        const a = new THREE.Vector3(route.points[i - 1].x, 0.35, route.points[i - 1].y);
+        const b = new THREE.Vector3(route.points[i].x, 0.35, route.points[i].y);
+        const segLen = a.distanceTo(b);
+        if (segLen < 0.05) continue;
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, segLen, 10), mat);
+        cyl.position.copy(a).add(b).multiplyScalar(0.5);
+        cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+        routeGroup.add(cyl);
+      }
+
+      worldGroup.add(routeGroup);
+    }
+
+    // 5. 3D ELV Devices (supports linked Custom .GLB models like imported AXIS cameras!)
+    for (const dev of site.devices) {
+      if (!matchPhase(dev.phase)) continue;
+      const isSelected = selection?.type === 'site_device' && selection.id === dev.id;
+
+      if (dev.customModelId) {
+        const cached = getCachedCustomModel(dev.customModelId);
+        if (cached) {
+          const holder = new THREE.Group();
+          const clone = cached.prototype.clone(true);
+          // Scale custom model nicely so it is visible on campus scale (at least 1.6m visual icon)
+          const maxAxis = Math.max(
+            0.1,
+            cached.naturalSize.width,
+            cached.naturalSize.depth,
+            cached.naturalSize.height
+          );
+          const visScale = maxAxis < 1.2 ? 1.8 / maxAxis : 1;
+          clone.scale.setScalar(visScale);
+          clone.position.y = Math.max(0.2, dev.elevationOffset);
+          holder.add(clone);
+          holder.position.set(dev.position.x, 0, dev.position.y);
+          holder.rotation.y = Math.PI / 2 - dev.rotation;
+          holder.userData = { kuboSiteType: 'site_device', kuboSiteId: dev.id };
+          worldGroup.add(holder);
+          continue;
+        } else {
+          const asset = (project.customModels ?? []).find((m) => m.id === dev.customModelId);
+          if (asset) void ensureCustomModelLoaded(asset);
+        }
+      }
+
+      const mesh = buildInfraDevice3DMesh(dev, { isSelected });
+      worldGroup.add(mesh);
+    }
+  }, [site, project.customModels, phaseFilter, selection, sunlightMode, mediaNonce, modelNonce]);
+
+  const fitCamera3D = () => {
+    const rig = rigRef.current;
+    if (!rig) return;
+    const box = new THREE.Box3().setFromObject(rig.worldGroup);
+    if (box.isEmpty()) {
+      rig.controls.target.set(0, 0, 0);
+      rig.camera.position.set(95, 110, 115);
+      rig.controls.update();
+      return;
+    }
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    const span = Math.max(40, Math.hypot(size.x, size.z) * 0.72);
+    rig.controls.target.set(center.x, 0, center.z);
+    rig.camera.position.set(center.x + span * 0.75, span * 0.85, center.z + span * 0.85);
+    rig.controls.update();
+  };
+
+  useEffect(() => {
+    fitCamera3D();
+  }, [cameraFitNonce]);
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-slate-950 select-none">
+      <div ref={containerRef} className="w-full h-full" />
+
+      <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-surface-panel/90 border border-surface-border backdrop-blur-md text-[11px] font-semibold text-ink-primary flex items-center gap-1.5 pointer-events-none">
+        <span className="w-2 h-2 rounded-full bg-brand-500" />
+        <span>3D Tổng mặt bằng khu vực</span>
+        <span className="text-ink-muted hidden sm:inline">• Nhấp đúp nhà kho để mở bên trong</span>
+      </div>
+
+      <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            const rig = rigRef.current;
+            if (!rig) return;
+            const target = rig.controls.target.clone();
+            const dist = Math.max(80, rig.camera.position.distanceTo(target));
+            rig.camera.position.set(target.x, dist, target.z + 0.1);
+            rig.controls.update();
+          }}
+          className="h-8 px-2.5 rounded-lg bg-surface-panel/90 border border-surface-border text-[11px] font-semibold text-ink-primary hover:border-brand-500 flex items-center gap-1 cursor-pointer backdrop-blur-md"
+        >
+          <Compass className="w-3.5 h-3.5 text-brand-400" />
+          <span>Nhìn từ trên</span>
+        </button>
+        <button
+          type="button"
+          onClick={fitCamera3D}
+          className="h-8 px-2.5 rounded-lg bg-surface-panel/90 border border-surface-border text-[11px] font-semibold text-ink-primary hover:border-brand-500 flex items-center gap-1 cursor-pointer backdrop-blur-md"
+        >
+          <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Toàn khu</span>
+        </button>
+      </div>
+    </div>
+  );
+};

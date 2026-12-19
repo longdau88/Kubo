@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import {
   DEFAULT_MATERIALS,
+  createEmptyBuildingFloors,
   createEmptyProject,
+  createEmptySiteMasterplan,
   createSampleApartmentProject,
+  createSampleCompoundProject,
   type BlueprintUnderlay,
+  type CableRouteElement,
+  type CableRouteType,
   type CaptureSource,
   type CeilingType,
   type CeilingViewMode,
@@ -13,6 +18,8 @@ import {
   type FloorLevel,
   type FurnitureElement,
   type FurniturePresetId,
+  type InfraDeviceElement,
+  type InfraDeviceType,
   type KuboProject,
   type OpeningElement,
   type OpeningType,
@@ -23,7 +30,13 @@ import {
   type Point2D,
   type Point3D,
   type RoomSpace,
+  type SiteBuildingGroup,
+  type SiteDxfSegment,
+  type SiteMasterplan,
+  type SitePathElement,
+  type SitePathType,
   type SitePin,
+  type SiteZoneBuilding,
   type StructureElement,
   type StructureShape,
   type StructureType,
@@ -34,11 +47,19 @@ import {
 import {
   detectClosedRooms,
   distance2D,
+  polygonArea,
   polygonCentroid,
   roundToMm,
   wallAngle,
   wallLength,
 } from '../core/geometry/geometryEngine';
+import {
+  SITE_BUILDING_GROUPS,
+  findContainingZoneId,
+  getCableRouteSpec,
+  getInfraDeviceSpec,
+  polygonBoundingSize,
+} from '../core/site/siteInfraCatalog';
 import { getDoorPreset, getWindowPreset } from '../core/architecture/architecturalCatalog';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
@@ -64,9 +85,15 @@ export type EditorTool =
   | 'pin'
   | 'furniture'
   | 'structure'
-  | 'ceiling';
+  | 'ceiling'
+  | 'site_zone'
+  | 'site_device'
+  | 'site_cable'
+  | 'site_road'
+  | 'site_fence';
+export type WorkspaceScope = 'building' | 'site';
 export type ViewMode = 'split' | '2d' | '3d';
-export type RightPanelTab = 'boq' | 'inspector';
+export type RightPanelTab = 'boq' | 'inspector' | 'zones';
 export type BoqScope = 'active_floor' | 'all_floors';
 
 export type SelectionTarget =
@@ -76,6 +103,10 @@ export type SelectionTarget =
   | { type: 'pin'; id: string }
   | { type: 'furniture'; id: string }
   | { type: 'structure'; id: string }
+  | { type: 'site_zone'; id: string }
+  | { type: 'site_device'; id: string }
+  | { type: 'site_cable'; id: string }
+  | { type: 'site_path'; id: string }
   | null;
 
 export interface SavedProjectEntry {
@@ -224,10 +255,45 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
       underlay: f.underlay ?? null,
     };
   });
+  let normalizedSite = project.site;
+  if (normalizedSite) {
+    if (normalizedSite.underlay) {
+      if (normalizedSite.underlay.dataUrl) {
+        void saveMediaDataUrl(normalizedSite.underlay.id, normalizedSite.underlay.dataUrl);
+      } else {
+        void loadMediaDataUrl(normalizedSite.underlay.id);
+      }
+    }
+    const sitePins = Array.isArray(normalizedSite.pins) ? normalizedSite.pins : [];
+    for (const pin of sitePins) {
+      for (const ph of pin.photos ?? []) {
+        if (ph.dataUrl) void saveMediaDataUrl(ph.id, ph.dataUrl);
+        else void loadMediaDataUrl(ph.id);
+      }
+    }
+    normalizedSite = {
+      ...normalizedSite,
+      zones: Array.isArray(normalizedSite.zones)
+        ? normalizedSite.zones.map((z) => ({
+            ...z,
+            floors:
+              Array.isArray(z.floors) && z.floors.length > 0
+                ? recalculateElevations(z.floors)
+                : createEmptyBuildingFloors(z.code, z.name, z.floorCount, z.heightMeters),
+          }))
+        : [],
+      devices: Array.isArray(normalizedSite.devices) ? normalizedSite.devices : [],
+      routes: Array.isArray(normalizedSite.routes) ? normalizedSite.routes : [],
+      dxfLines: Array.isArray(normalizedSite.dxfLines) ? normalizedSite.dxfLines : [],
+      pins: sitePins,
+      underlay: normalizedSite.underlay ?? null,
+    };
+  }
   return {
     ...project,
     customModels,
     floors: recalculateElevations(floors),
+    site: normalizedSite,
   };
 }
 
@@ -357,6 +423,20 @@ interface KuboStoreState {
   structurePlaceRotation: number;
   underlayPanelOpen: boolean;
   underlayCalibrating: boolean;
+
+  // Compound / Campus Site Masterplan & ELV Infrastructure Mode
+  workspaceScope: WorkspaceScope;
+  activeZoneId: string | null;
+  activeSiteDeviceType: InfraDeviceType;
+  activeSiteCableType: CableRouteType;
+  activeSiteZoneGroup: SiteBuildingGroup;
+  activeSiteZoneDrawMode: 'rect' | 'polygon';
+  siteDeviceRotation: number;
+  siteInfraPanelOpen: boolean;
+  siteUnderlayModalOpen: boolean;
+  siteUnderlayCalibrating: boolean;
+  siteShowFov: boolean;
+  siteShowLegend: boolean;
 
   savedProjects: SavedProjectEntry[];
   isDirty: boolean;
@@ -520,6 +600,81 @@ interface KuboStoreState {
 
   updateMaterialPrice: (materialId: string, unitPrice: number) => void;
 
+  // Site Masterplan (Tổng mặt bằng khu vực ↔ Chi tiết từng Nhà kho/Hạng mục)
+  enterSiteMasterplan: () => void;
+  openZoneBuildingDetail: (zoneId: string) => void;
+  loadSampleCompoundProject: () => void;
+  updateSiteMeta: (patch: Partial<Pick<SiteMasterplan, 'title' | 'scaleLabel'>>) => void;
+  setActiveSiteDeviceType: (type: InfraDeviceType, activateTool?: boolean) => void;
+  setActiveSiteCableType: (type: CableRouteType, activateTool?: boolean) => void;
+  setActiveSiteZoneGroup: (group: SiteBuildingGroup) => void;
+  setActiveSiteZoneDrawMode: (mode: 'rect' | 'polygon') => void;
+  rotateSiteDevicePlacement: () => void;
+  setSiteInfraPanelOpen: (open: boolean) => void;
+  setSiteUnderlayModalOpen: (open: boolean) => void;
+  setSiteUnderlayCalibrating: (active: boolean) => void;
+  toggleSiteShowFov: () => void;
+  toggleSiteShowLegend: () => void;
+
+  setSiteUnderlay: (underlay: BlueprintUnderlay | null) => void;
+  updateSiteUnderlay: (patch: Partial<BlueprintUnderlay>, options?: { skipHistory?: boolean }) => void;
+  calibrateSiteUnderlayScale: (measuredDistMeters: number, realDistMeters: number) => void;
+  removeSiteUnderlay: () => void;
+  setSiteDxfBackground: (segments: SiteDxfSegment[], fileName: string) => void;
+  clearSiteDxfBackground: () => void;
+  applyReconstructedSitePlan: (payload: {
+    zones: SiteZoneBuilding[];
+    routes?: CableRouteElement[];
+    devices?: InfraDeviceElement[];
+    dxfLines?: SiteDxfSegment[];
+    dxfFileName?: string;
+    mode?: 'replace' | 'merge';
+    underlayMode?: 'keep_dim' | 'hide' | 'unchanged';
+  }) => void;
+
+  addSiteZoneRect: (a: Point2D, b: Point2D, opts?: { code?: string; name?: string; group?: SiteBuildingGroup }) => SiteZoneBuilding | null;
+  addSiteZonePolygon: (polygon: Point2D[], opts?: { code?: string; name?: string; group?: SiteBuildingGroup }) => SiteZoneBuilding | null;
+  addSiteZoneByDimensions: (opts: {
+    code?: string;
+    name?: string;
+    group?: SiteBuildingGroup;
+    width: number;
+    depth: number;
+    height?: number;
+    floorCount?: number;
+    x?: number;
+    y?: number;
+  }) => SiteZoneBuilding | null;
+  duplicateSiteZone: (id: string) => SiteZoneBuilding | null;
+  rotateSiteZone: (id: string, deltaRad?: number) => void;
+  resizeSiteZone: (id: string, width: number, depth: number) => void;
+  updateSiteZone: (id: string, patch: Partial<SiteZoneBuilding>, options?: { skipHistory?: boolean }) => void;
+  moveSiteZone: (id: string, dx: number, dy: number, options?: { skipHistory?: boolean }) => void;
+  deleteSiteZone: (id: string) => void;
+
+  addSitePath: (
+    type: SitePathType,
+    points: Point2D[],
+    opts?: { width?: number; height?: number; closed?: boolean; name?: string }
+  ) => SitePathElement | null;
+  updateSitePath: (id: string, patch: Partial<SitePathElement>, options?: { skipHistory?: boolean }) => void;
+  deleteSitePath: (id: string) => void;
+  createBlankManualSite: (opts?: { width?: number; depth?: number }) => void;
+
+  addSiteDevice: (type: InfraDeviceType, position: Point2D, rotation?: number) => InfraDeviceElement;
+  updateSiteDevice: (id: string, patch: Partial<InfraDeviceElement>, options?: { skipHistory?: boolean }) => void;
+  rotateSiteDevice: (id: string, deltaRad?: number) => void;
+  deleteSiteDevice: (id: string) => void;
+
+  addSiteCableRoute: (type: CableRouteType, points: Point2D[]) => CableRouteElement | null;
+  updateSiteCableRoute: (id: string, patch: Partial<CableRouteElement>, options?: { skipHistory?: boolean }) => void;
+  moveSiteCableVertex: (id: string, vertexIndex: number, pos: Point2D, options?: { skipHistory?: boolean }) => void;
+  deleteSiteCableRoute: (id: string) => void;
+
+  addSitePin: (position: Point3D, category?: PinCategory) => SitePin;
+  updateSitePin: (id: string, patch: Partial<SitePin>) => void;
+  deleteSitePin: (id: string) => void;
+
   undo: () => void;
   redo: () => void;
   loadSampleProject: () => void;
@@ -592,6 +747,19 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     structurePlaceRotation: 0,
     underlayPanelOpen: false,
     underlayCalibrating: false,
+
+    workspaceScope: 'building',
+    activeZoneId: null,
+    activeSiteDeviceType: 'bullet_camera',
+    activeSiteCableType: 'fiber_optic',
+    activeSiteZoneGroup: 'warehouse',
+    activeSiteZoneDrawMode: 'rect',
+    siteDeviceRotation: 0,
+    siteInfraPanelOpen: false,
+    siteUnderlayModalOpen: false,
+    siteUnderlayCalibrating: false,
+    siteShowFov: true,
+    siteShowLegend: true,
 
     savedProjects: initialSaved,
     isDirty: false,
@@ -1270,9 +1438,24 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     saveCurrentProject: (customName) => {
       const now = new Date().toISOString();
       const curr = get().project;
+      const syncedZoneId = get().activeZoneId;
+      const syncedCurr: KuboProject =
+        syncedZoneId && curr.site
+          ? {
+              ...curr,
+              site: {
+                ...curr.site,
+                zones: curr.site.zones.map((z) =>
+                  z.id === syncedZoneId
+                    ? { ...z, floors: cloneProject(curr).floors, floorCount: curr.floors.length }
+                    : z
+                ),
+              },
+            }
+          : curr;
       const updatedProject: KuboProject = {
-        ...curr,
-        name: customName?.trim() ? customName.trim() : curr.name,
+        ...syncedCurr,
+        name: customName?.trim() ? customName.trim() : syncedCurr.name,
         updatedAt: now,
       };
       const totalWalls = updatedProject.floors.reduce((acc, f) => acc + f.walls.length, 0);
@@ -1305,6 +1488,26 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
         };
       });
+      if (projectForStorage.site) {
+        if (projectForStorage.site.underlay?.dataUrl) {
+          void saveMediaDataUrl(
+            projectForStorage.site.underlay.id,
+            projectForStorage.site.underlay.dataUrl
+          );
+          const { dataUrl: _sOmit, ...siteUnderlayRest } = projectForStorage.site.underlay;
+          projectForStorage.site.underlay = siteUnderlayRest;
+        }
+        projectForStorage.site.pins = (projectForStorage.site.pins ?? []).map((pin) => {
+          if (!pin.photos || pin.photos.length === 0) return pin;
+          return {
+            ...pin,
+            photos: pin.photos.map((ph) => {
+              if (ph.dataUrl) void saveMediaDataUrl(ph.id, ph.dataUrl);
+              return { ...ph, dataUrl: '' };
+            }),
+          };
+        });
+      }
 
       const entry: SavedProjectEntry = {
         id: updatedProject.id,
@@ -1347,6 +1550,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const loaded = normalizeLoadedProject(cloneProject(found.project));
       set({
         project: loaded,
+        workspaceScope: loaded.site?.enabled ? 'site' : 'building',
+        activeZoneId: null,
         activeFloorIndex: 0,
         phaseFilter: 'all',
         isDirty: false,
@@ -1354,7 +1559,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         past: [],
         future: [],
         selection: null,
-        activeTool: loaded.floors[0]?.walls.length ? 'select' : 'wall',
+        activeTool: loaded.site?.enabled
+          ? 'select'
+          : loaded.floors[0]?.walls.length
+            ? 'select'
+            : 'wall',
         projectModalMode: null,
         cameraFitNonce: get().cameraFitNonce + 1,
       });
@@ -1417,13 +1626,13 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const isLowEnclosedRoom = h < floor.defaultCeilingHeight - 0.2;
       const rectCenter: Point2D = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
       const { phase } = resolvePhaseForNewElement();
-      const ts = Date.now();
+      const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
       const rectWalls: WallElement[] = [
-        { id: `w-r-${ts}-1`, start: { x: minX, y: minY }, end: { x: maxX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-2`, start: { x: maxX, y: minY }, end: { x: maxX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-3`, start: { x: maxX, y: maxY }, end: { x: minX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
-        { id: `w-r-${ts}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${uid}-1`, start: { x: minX, y: minY }, end: { x: maxX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${uid}-2`, start: { x: maxX, y: minY }, end: { x: maxX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${uid}-3`, start: { x: maxX, y: maxY }, end: { x: minX, y: maxY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
+        { id: `w-r-${uid}-4`, start: { x: minX, y: maxY }, end: { x: minX, y: minY }, thickness, height: h, phase, materialId: 'mat-paint-white', captureSource: 'manual' },
       ];
 
       let matchedRoomId: string | null = null;
@@ -2062,6 +2271,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const sample = normalizeLoadedProject(createSampleApartmentProject());
       set({
         project: sample,
+        workspaceScope: 'building',
+        activeZoneId: null,
         activeFloorIndex: 0,
         phaseFilter: 'all',
         isDirty: true,
@@ -2076,6 +2287,1056 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       triggerToast('Đã mở dự án mẫu Căn hộ 2PN');
     },
 
+    loadSampleCompoundProject: () => {
+      resetHistoryCoalesce();
+      const sample = normalizeLoadedProject(createSampleCompoundProject());
+      set({
+        project: sample,
+        workspaceScope: 'site',
+        activeZoneId: null,
+        activeFloorIndex: 0,
+        phaseFilter: 'all',
+        isDirty: true,
+        lastSavedAt: null,
+        past: [],
+        future: [],
+        selection: null,
+        activeTool: 'select',
+        rightTab: 'zones',
+        siteInfraPanelOpen: false,
+        projectModalMode: null,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast('Đã mở dự án mẫu Tổng mặt bằng Phân khu Kho Thông minh');
+    },
+
+    enterSiteMasterplan: () => {
+      const { project, activeZoneId } = get();
+      const ensureSite = project.site ?? createEmptySiteMasterplan(project.name);
+      let nextZones = ensureSite.zones;
+      if (activeZoneId) {
+        nextZones = ensureSite.zones.map((z) =>
+          z.id === activeZoneId
+            ? {
+                ...z,
+                floors: cloneProject(project).floors,
+                floorCount: project.floors.length,
+              }
+            : z
+        );
+      }
+      const nextProject: KuboProject = {
+        ...project,
+        site: {
+          ...ensureSite,
+          enabled: true,
+          zones: nextZones,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      set({
+        project: nextProject,
+        workspaceScope: 'site',
+        activeZoneId: null,
+        selection: null,
+        activeTool: 'select',
+        furniturePanelOpen: false,
+        underlayPanelOpen: false,
+        rightTab: nextZones.length > 0 ? 'zones' : 'boq',
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+    },
+
+    openZoneBuildingDetail: (zoneId) => {
+      const { project, activeZoneId } = get();
+      const site = project.site;
+      if (!site) return;
+      const target = site.zones.find((z) => z.id === zoneId);
+      if (!target) return;
+
+      let updatedZones = site.zones;
+      if (activeZoneId && activeZoneId !== zoneId) {
+        updatedZones = updatedZones.map((z) =>
+          z.id === activeZoneId
+            ? { ...z, floors: cloneProject(project).floors, floorCount: project.floors.length }
+            : z
+        );
+      }
+
+      const bb = polygonBoundingSize(target.polygon);
+      const targetFloors =
+        target.floors && target.floors.length > 0
+          ? recalculateElevations(cloneProject({ ...project, floors: target.floors }).floors)
+          : createEmptyBuildingFloors(
+              target.code,
+              target.name,
+              target.floorCount,
+              target.group === 'warehouse' ? target.heightMeters : 3.2,
+              bb.width >= 2 && bb.depth >= 2 ? { width: bb.width, depth: bb.depth } : undefined,
+              target.group === 'warehouse'
+            );
+
+      const nextProject: KuboProject = {
+        ...project,
+        floors: targetFloors,
+        site: {
+          ...site,
+          zones: updatedZones.map((z) => (z.id === zoneId ? { ...z, floors: targetFloors } : z)),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+
+      set({
+        project: nextProject,
+        workspaceScope: 'building',
+        activeZoneId: zoneId,
+        activeFloorIndex: 0,
+        selection: null,
+        activeTool: 'select',
+        siteInfraPanelOpen: false,
+        siteUnderlayModalOpen: false,
+        siteUnderlayCalibrating: false,
+        rightTab: 'boq',
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast(`Đang mở chi tiết 2D/3D hạng mục ${target.code} — ${target.name}`);
+    },
+
+    updateSiteMeta: (patch) => {
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      set({
+        project: {
+          ...project,
+          site: { ...site, ...patch },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    setActiveSiteDeviceType: (type, activateTool = true) =>
+      set((s) => ({
+        activeSiteDeviceType: type,
+        activeTool: activateTool ? 'site_device' : s.activeTool,
+        siteInfraPanelOpen: true,
+      })),
+
+    setActiveSiteCableType: (type, activateTool = true) =>
+      set((s) => ({
+        activeSiteCableType: type,
+        activeTool: activateTool ? 'site_cable' : s.activeTool,
+        siteInfraPanelOpen: true,
+      })),
+
+    setActiveSiteZoneGroup: (group) => set({ activeSiteZoneGroup: group }),
+    setActiveSiteZoneDrawMode: (mode) => set({ activeSiteZoneDrawMode: mode, activeTool: 'site_zone' }),
+
+    rotateSiteDevicePlacement: () =>
+      set((s) => ({
+        siteDeviceRotation: (s.siteDeviceRotation + Math.PI / 4) % (Math.PI * 2),
+      })),
+
+    setSiteInfraPanelOpen: (open) => set({ siteInfraPanelOpen: open }),
+    setSiteUnderlayModalOpen: (open) => set({ siteUnderlayModalOpen: open }),
+    setSiteUnderlayCalibrating: (active) =>
+      set((s) => ({
+        siteUnderlayCalibrating: active,
+        activeTool: active ? 'select' : s.activeTool,
+      })),
+    toggleSiteShowFov: () => set((s) => ({ siteShowFov: !s.siteShowFov })),
+    toggleSiteShowLegend: () => set((s) => ({ siteShowLegend: !s.siteShowLegend })),
+
+    setSiteUnderlay: (underlay) => {
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      if (underlay?.dataUrl) {
+        void saveMediaDataUrl(underlay.id, underlay.dataUrl);
+      }
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, underlay },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        siteUnderlayCalibrating: false,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      if (underlay) {
+        triggerToast(`Đã nạp ảnh Tổng mặt bằng "${underlay.name}"`);
+      }
+    },
+
+    updateSiteUnderlay: (patch, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site?.underlay) return;
+      const hist = options?.skipHistory ? {} : pushHistory('site-underlay');
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            underlay: { ...site.underlay, ...patch },
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    calibrateSiteUnderlayScale: (measuredDistMeters, realDistMeters) => {
+      const { project } = get();
+      const ul = project.site?.underlay;
+      if (!ul || measuredDistMeters < 0.05 || realDistMeters < 0.5) return;
+      const ratio = realDistMeters / measuredDistMeters;
+      const nextW = roundToMm(Math.max(5, Math.min(3000, ul.widthMeters * ratio)));
+      const nextH = roundToMm(nextW / Math.max(0.1, ul.aspectRatio));
+      const hist = pushHistory();
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...project.site!,
+            underlay: { ...ul, widthMeters: nextW, heightMeters: nextH },
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        siteUnderlayCalibrating: false,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast(
+        `Đã hiệu chuẩn tỷ lệ Tổng mặt bằng: ${nextW.toFixed(1)}m × ${nextH.toFixed(1)}m`
+      );
+    },
+
+    removeSiteUnderlay: () => {
+      const { project } = get();
+      const site = project.site;
+      if (!site?.underlay) return;
+      const hist = pushHistory();
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, underlay: null },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        siteUnderlayCalibrating: false,
+      });
+      triggerToast('Đã gỡ ảnh nền Tổng mặt bằng');
+    },
+
+    setSiteDxfBackground: (segments, fileName) => {
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            enabled: true,
+            dxfLines: segments,
+            dxfFileName: fileName,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast(`Đã nạp nền AutoCAD DXF "${fileName}" (${segments.length} nét vector)`);
+    },
+
+    clearSiteDxfBackground: () => {
+      const { project } = get();
+      if (!project.site) return;
+      const hist = pushHistory();
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...project.site, dxfLines: [], dxfFileName: undefined },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast('Đã gỡ lớp nền AutoCAD DXF');
+    },
+
+    applyReconstructedSitePlan: (payload) => {
+      const {
+        zones,
+        routes = [],
+        devices = [],
+        dxfLines,
+        dxfFileName,
+        mode = 'replace',
+        underlayMode = 'keep_dim',
+      } = payload;
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const hist = pushHistory();
+
+      const nextZones = mode === 'merge' ? [...site.zones, ...zones] : zones;
+      const nextRoutes = mode === 'merge' ? [...site.routes, ...routes] : routes;
+      const nextDevices = mode === 'merge' ? [...site.devices, ...devices] : devices;
+      const nextDxfLines =
+        dxfLines !== undefined
+          ? mode === 'merge'
+            ? [...(site.dxfLines ?? []), ...dxfLines]
+            : dxfLines
+          : site.dxfLines;
+
+      let nextUnderlay = site.underlay ?? null;
+      if (nextUnderlay) {
+        if (underlayMode === 'hide') {
+          nextUnderlay = { ...nextUnderlay, visible: false, showIn3D: false };
+        } else if (underlayMode === 'keep_dim') {
+          nextUnderlay = { ...nextUnderlay, visible: true, opacity: 0.25, showIn3D: false };
+        }
+      }
+
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            enabled: true,
+            zones: nextZones,
+            routes: nextRoutes,
+            devices: nextDevices,
+            dxfLines: nextDxfLines,
+            dxfFileName: dxfFileName ?? site.dxfFileName,
+            underlay: nextUnderlay,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: zones[0] ? { type: 'site_zone', id: zones[0].id } : null,
+        activeTool: 'select',
+        siteUnderlayModalOpen: false,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+
+      const parts: string[] = [];
+      if (zones.length > 0) parts.push(`${zones.length} nhà/kho 3D`);
+      if (routes.length > 0) parts.push(`${routes.length} tuyến cáp`);
+      if (devices.length > 0) parts.push(`${devices.length} thiết bị`);
+      if (dxfLines && dxfLines.length > 0) parts.push(`${dxfLines.length} nét phác vector`);
+      triggerToast(
+        parts.length > 0
+          ? `Đã phác dựng Tổng mặt bằng: ${parts.join(', ')}`
+          : 'Đã cập nhật Tổng mặt bằng'
+      );
+    },
+
+    addSiteZoneRect: (a, b, opts) => {
+      const w = Math.abs(b.x - a.x);
+      const d = Math.abs(b.y - a.y);
+      if (w < 1.5 || d < 1.5) return null;
+      const minX = roundToMm(Math.min(a.x, b.x));
+      const maxX = roundToMm(Math.max(a.x, b.x));
+      const minY = roundToMm(Math.min(a.y, b.y));
+      const maxY = roundToMm(Math.max(a.y, b.y));
+      return get().addSiteZonePolygon(
+        [
+          { x: minX, y: minY },
+          { x: maxX, y: minY },
+          { x: maxX, y: maxY },
+          { x: minX, y: maxY },
+        ],
+        opts
+      );
+    },
+
+    addSiteZonePolygon: (polygon, opts) => {
+      if (polygon.length < 3) return null;
+      const area = polygonArea(polygon);
+      if (area < 2) return null;
+      const hist = pushHistory();
+      const { project, activeSiteZoneGroup } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const group = opts?.group ?? activeSiteZoneGroup;
+      const groupMeta =
+        SITE_BUILDING_GROUPS.find((g) => g.id === group) ?? SITE_BUILDING_GROUPS[0];
+      const nextNum = site.zones.length + 1;
+      const defaultPrefix = group === 'warehouse' ? 'K' : group === 'residential' ? 'S' : 'HM';
+      const code = opts?.code?.trim() || `${defaultPrefix}${nextNum}`;
+      const name =
+        opts?.name?.trim() ||
+        (group === 'warehouse'
+          ? `Nhà kho ${code}`
+          : group === 'residential'
+            ? `Nhà điều hành ${code}`
+            : `Hạng mục ${code}`);
+      const bb = polygonBoundingSize(polygon);
+      const { phase } = resolvePhaseForNewElement();
+
+      const newZone: SiteZoneBuilding = {
+        id: `zone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        code,
+        name,
+        group,
+        floorCount: 1,
+        plannedAreaM2: Math.round(area * 10) / 10,
+        heightMeters: groupMeta.defaultHeight,
+        polygon: polygon.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) })),
+        color: groupMeta.defaultColor,
+        phase,
+        note: '',
+        floors: createEmptyBuildingFloors(
+          code,
+          name,
+          1,
+          groupMeta.defaultHeight >= 2.2 ? groupMeta.defaultHeight : 3.2,
+          { width: bb.width, depth: bb.depth },
+          group === 'warehouse'
+        ),
+      };
+
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, zones: [...site.zones, newZone] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'site_zone', id: newZone.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã tạo hạng mục ${newZone.code} (${newZone.plannedAreaM2} m²)`);
+      return newZone;
+    },
+
+    addSiteZoneByDimensions: (opts) => {
+      const w = Math.max(2, Math.min(400, opts.width || 24));
+      const d = Math.max(2, Math.min(400, opts.depth || 14));
+      const { project, activeSiteZoneGroup } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const existingCount = site.zones.length;
+      const col = existingCount % 3;
+      const row = Math.floor(existingCount / 3);
+      const cx = typeof opts.x === 'number' ? opts.x : (col - 1) * (w + 8);
+      const cy = typeof opts.y === 'number' ? opts.y : row * (d + 8) - 10;
+
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+      const poly: Point2D[] = [
+        { x: roundToMm(cx - hw), y: roundToMm(cy - hd) },
+        { x: roundToMm(cx + hw), y: roundToMm(cy - hd) },
+        { x: roundToMm(cx + hw), y: roundToMm(cy + hd) },
+        { x: roundToMm(cx - hw), y: roundToMm(cy + hd) },
+      ];
+      const group = opts.group ?? activeSiteZoneGroup;
+      const created = get().addSiteZonePolygon(poly, {
+        code: opts.code,
+        name: opts.name,
+        group,
+      });
+      if (!created) return null;
+      const fl = Math.max(1, Math.min(20, Math.round(opts.floorCount ?? 1)));
+      const h = typeof opts.height === 'number' && opts.height >= 1.5 ? opts.height : created.heightMeters;
+      if (fl !== created.floorCount || h !== created.heightMeters) {
+        const fp = polygonArea(created.polygon);
+        get().updateSiteZone(
+          created.id,
+          {
+            floorCount: fl,
+            heightMeters: h,
+            plannedAreaM2: Math.round(fp * fl * 10) / 10,
+          },
+          { skipHistory: true }
+        );
+      }
+      return get().project.site?.zones.find((z) => z.id === created.id) ?? created;
+    },
+
+    duplicateSiteZone: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return null;
+      const orig = site.zones.find((z) => z.id === id);
+      if (!orig) return null;
+      const bb = polygonBoundingSize(orig.polygon);
+      const shiftX = Math.max(4, Math.min(18, bb.width + 4));
+      const shiftedPoly = orig.polygon.map((p) => ({
+        x: roundToMm(p.x + shiftX),
+        y: roundToMm(p.y),
+      }));
+      const prefix = orig.code.replace(/\d+$/, '') || (orig.group === 'warehouse' ? 'K' : 'HM');
+      const usedCodes = new Set(site.zones.map((z) => z.code.toUpperCase()));
+      let n = site.zones.length + 1;
+      while (usedCodes.has(`${prefix}${n}`.toUpperCase())) n++;
+      const newCode = `${prefix}${n}`;
+      const newName = orig.name.includes(orig.code)
+        ? orig.name.replace(orig.code, newCode)
+        : `${orig.name} (${newCode})`;
+
+      const hist = pushHistory();
+      const copyZone: SiteZoneBuilding = {
+        ...orig,
+        id: `zone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        code: newCode,
+        name: newName,
+        polygon: shiftedPoly,
+        floors: createEmptyBuildingFloors(
+          newCode,
+          newName,
+          orig.floorCount,
+          orig.heightMeters >= 2.2 ? orig.heightMeters : 3.2,
+          { width: bb.width, depth: bb.depth },
+          orig.group === 'warehouse'
+        ),
+      };
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, zones: [...site.zones, copyZone] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'site_zone', id: copyZone.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã nhân bản ${orig.code} → ${newCode}`);
+      return copyZone;
+    },
+
+    rotateSiteZone: (id, deltaRad = Math.PI / 12) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const zone = site.zones.find((z) => z.id === id);
+      if (!zone || zone.polygon.length < 3) return;
+      const ctr = polygonCentroid(zone.polygon);
+      const cos = Math.cos(deltaRad);
+      const sin = Math.sin(deltaRad);
+      const rotated = zone.polygon.map((p) => {
+        const dx = p.x - ctr.x;
+        const dy = p.y - ctr.y;
+        return {
+          x: roundToMm(ctr.x + dx * cos - dy * sin),
+          y: roundToMm(ctr.y + dx * sin + dy * cos),
+        };
+      });
+      get().updateSiteZone(id, { polygon: rotated });
+    },
+
+    resizeSiteZone: (id, width, depth) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const zone = site.zones.find((z) => z.id === id);
+      if (!zone || zone.polygon.length < 3) return;
+      const w = Math.max(2, Math.min(400, width));
+      const d = Math.max(2, Math.min(400, depth));
+      const ctr = polygonCentroid(zone.polygon);
+      const angle = Math.atan2(
+        zone.polygon[1].y - zone.polygon[0].y,
+        zone.polygon[1].x - zone.polygon[0].x
+      );
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+      const localCorners: Point2D[] = [
+        { x: -hw, y: -hd },
+        { x: hw, y: -hd },
+        { x: hw, y: hd },
+        { x: -hw, y: hd },
+      ];
+      const nextPoly = localCorners.map((p) => ({
+        x: roundToMm(ctr.x + p.x * cos - p.y * sin),
+        y: roundToMm(ctr.y + p.x * sin + p.y * cos),
+      }));
+      const area = Math.round(polygonArea(nextPoly) * zone.floorCount * 10) / 10;
+      get().updateSiteZone(id, { polygon: nextPoly, plannedAreaM2: area });
+    },
+
+    addSitePath: (type, points, opts) => {
+      if (points.length < 2) return null;
+      const cleaned = points.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) }));
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const existingPaths = site.paths ?? [];
+      const sameCount = existingPaths.filter((p) => p.type === type).length + 1;
+      const { phase } = resolvePhaseForNewElement();
+      const isRoad = type === 'road';
+      const newPath: SitePathElement = {
+        id: `site-path-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        name:
+          opts?.name?.trim() ||
+          (isRoad ? `Đường nội bộ ${sameCount}` : `Tường rào / Ranh giới ${sameCount}`),
+        points: cleaned,
+        width: opts?.width ?? (isRoad ? 6.0 : 0.35),
+        height: opts?.height ?? (isRoad ? 0.06 : 2.5),
+        closed: opts?.closed ?? (!isRoad && cleaned.length >= 3),
+        color: isRoad ? '#475569' : '#94A3B8',
+        phase,
+      };
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, paths: [...existingPaths, newPath] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'site_path', id: newPath.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã tạo ${newPath.name}`);
+      return newPath;
+    },
+
+    updateSitePath: (id, patch, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site?.paths) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-path-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            paths: site.paths.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteSitePath: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site?.paths) return;
+      const hist = pushHistory();
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            paths: site.paths!.filter((p) => p.id !== id),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: s.selection?.type === 'site_path' && s.selection.id === id ? null : s.selection,
+      }));
+    },
+
+    createBlankManualSite: (opts) => {
+      const w = Math.max(40, Math.min(1000, opts?.width ?? 120));
+      const d = Math.max(30, Math.min(1000, opts?.depth ?? 80));
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const ts = Date.now();
+      const fence: SitePathElement = {
+        id: `site-path-fence-${ts}`,
+        type: 'fence',
+        name: `Ranh giới khu (${w}m × ${d}m)`,
+        points: [
+          { x: -hw, y: -hd },
+          { x: hw, y: -hd },
+          { x: hw, y: hd },
+          { x: -hw, y: hd },
+        ],
+        width: 0.35,
+        height: 2.5,
+        closed: true,
+        color: '#94A3B8',
+        phase: 'existing',
+      };
+      const mainRoad: SitePathElement = {
+        id: `site-path-road-${ts}`,
+        type: 'road',
+        name: 'Đường trục chính nội bộ',
+        points: [
+          { x: 0, y: hd },
+          { x: 0, y: -hd + 10 },
+        ],
+        width: 7.0,
+        height: 0.06,
+        closed: false,
+        color: '#475569',
+        phase: 'existing',
+      };
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            enabled: true,
+            paths: [...(site.paths ?? []), fence, mainRoad],
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        activeTool: 'site_zone',
+        cameraFitNonce: s.cameraFitNonce + 1,
+      }));
+      triggerToast(`Đã dựng sẵn ranh giới ${w}m × ${d}m & đường trục — kéo vẽ hoặc thêm nhà/kho ngay!`);
+    },
+
+    updateSiteZone: (id, patch, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-zone-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            zones: site.zones.map((z) => (z.id === id ? { ...z, ...patch } : z)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    moveSiteZone: (id, dx, dy, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-zone-move-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            zones: site.zones.map((z) =>
+              z.id === id
+                ? {
+                    ...z,
+                    polygon: z.polygon.map((p) => ({
+                      x: roundToMm(p.x + dx),
+                      y: roundToMm(p.y + dy),
+                    })),
+                  }
+                : z
+            ),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteSiteZone: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = pushHistory();
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            zones: site.zones.filter((z) => z.id !== id),
+            devices: site.devices.map((d) => (d.zoneId === id ? { ...d, zoneId: undefined } : d)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: s.selection?.type === 'site_zone' && s.selection.id === id ? null : s.selection,
+      }));
+      triggerToast('Đã xóa hạng mục công trình khỏi tổng mặt bằng');
+    },
+
+    addSiteDevice: (type, position, rotation) => {
+      const hist = pushHistory();
+      const { project, siteDeviceRotation } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const spec = getInfraDeviceSpec(type);
+      const sameCount = site.devices.filter((d) => d.type === type).length + 1;
+      const code = `${spec.codePrefix}-${String(sameCount).padStart(2, '0')}`;
+      const pos = { x: roundToMm(position.x), y: roundToMm(position.y) };
+      const zoneId = findContainingZoneId(pos, site.zones);
+      const { phase } = resolvePhaseForNewElement();
+
+      const dev: InfraDeviceElement = {
+        id: `dev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        code,
+        name: spec.name,
+        position: pos,
+        elevationOffset: spec.defaultElevation,
+        rotation: rotation ?? siteDeviceRotation,
+        fovDeg: spec.hasFov ? spec.defaultFovDeg : undefined,
+        fovRange: spec.hasFov ? spec.defaultFovRange : undefined,
+        zoneId,
+        unitPrice: spec.defaultPriceVnd,
+        phase,
+      };
+
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, devices: [...site.devices, dev] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'site_device', id: dev.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã đặt ${spec.shortName} (${code})`);
+      return dev;
+    },
+
+    updateSiteDevice: (id, patch, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-dev-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            devices: site.devices.map((d) => {
+              if (d.id !== id) return d;
+              const nextPos = patch.position ?? d.position;
+              const autoZone =
+                patch.position && patch.zoneId === undefined
+                  ? findContainingZoneId(nextPos, site.zones)
+                  : patch.zoneId ?? d.zoneId;
+              return { ...d, ...patch, zoneId: autoZone };
+            }),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    rotateSiteDevice: (id, deltaRad = Math.PI / 4) => {
+      const dev = get().project.site?.devices.find((d) => d.id === id);
+      if (!dev) return;
+      get().updateSiteDevice(id, {
+        rotation: (dev.rotation + deltaRad + Math.PI * 2) % (Math.PI * 2),
+      });
+    },
+
+    deleteSiteDevice: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = pushHistory();
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, devices: site.devices.filter((d) => d.id !== id) },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: s.selection?.type === 'site_device' && s.selection.id === id ? null : s.selection,
+      }));
+      triggerToast('Đã xóa thiết bị hạ tầng');
+    },
+
+    addSiteCableRoute: (type, points) => {
+      if (points.length < 2) return null;
+      const cleaned = points.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) }));
+      let len = 0;
+      for (let i = 1; i < cleaned.length; i++) len += distance2D(cleaned[i - 1], cleaned[i]);
+      if (len < 0.3) return null;
+
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const spec = getCableRouteSpec(type);
+      const sameCount = site.routes.filter((r) => r.type === type).length + 1;
+      const code = `${spec.codePrefix}-${String(sameCount).padStart(2, '0')}`;
+      const { phase } = resolvePhaseForNewElement();
+
+      const route: CableRouteElement = {
+        id: `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        code,
+        name: `${spec.shortName} ${code}`,
+        points: cleaned,
+        cableCount: 1,
+        slackPercent: spec.defaultSlackPercent,
+        unitPricePerMeter: spec.defaultPricePerMeter,
+        phase,
+      };
+
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, routes: [...site.routes, route] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'site_cable', id: route.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã vẽ tuyến ${spec.shortName} (${len.toFixed(1)} m)`);
+      return route;
+    },
+
+    updateSiteCableRoute: (id, patch, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-cable-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            routes: site.routes.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    moveSiteCableVertex: (id, vertexIndex, pos, options) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = options?.skipHistory ? {} : pushHistory(`site-cable-v-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            routes: site.routes.map((r) => {
+              if (r.id !== id || vertexIndex < 0 || vertexIndex >= r.points.length) return r;
+              const pts = r.points.map((p, idx) =>
+                idx === vertexIndex ? { x: roundToMm(pos.x), y: roundToMm(pos.y) } : p
+              );
+              return { ...r, points: pts };
+            }),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteSiteCableRoute: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = pushHistory();
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, routes: site.routes.filter((r) => r.id !== id) },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: s.selection?.type === 'site_cable' && s.selection.id === id ? null : s.selection,
+      }));
+      triggerToast('Đã xóa tuyến cáp hạ tầng');
+    },
+
+    addSitePin: (position, category = 'note') => {
+      const hist = pushHistory();
+      const { project } = get();
+      const site = project.site ?? createEmptySiteMasterplan(project.name);
+      const pin: SitePin = {
+        id: `spin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        position: {
+          x: roundToMm(position.x),
+          y: roundToMm(position.y),
+          z: roundToMm(position.z),
+        },
+        category,
+        severity: 'info',
+        title: `Ghim khu vực #${site.pins.length + 1}`,
+        description: '',
+        photos: [],
+        createdAt: new Date().toISOString(),
+      };
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, enabled: true, pins: [...site.pins, pin] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: { type: 'pin', id: pin.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã đặt ${pin.title}`);
+      return pin;
+    },
+
+    updateSitePin: (id, patch) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = pushHistory(`site-pin-${id}`);
+      set({
+        ...hist,
+        project: {
+          ...project,
+          site: {
+            ...site,
+            pins: site.pins.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteSitePin: (id) => {
+      const { project } = get();
+      const site = project.site;
+      if (!site) return;
+      const hist = pushHistory();
+      set((s) => ({
+        ...hist,
+        project: {
+          ...project,
+          site: { ...site, pins: site.pins.filter((p) => p.id !== id) },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+        selection: s.selection?.type === 'pin' && s.selection.id === id ? null : s.selection,
+      }));
+      triggerToast('Đã xóa ghim khu vực');
+    },
+
     createBlankProject: (meta) => {
       resetHistoryCoalesce();
       const blank = createEmptyProject();
@@ -2087,6 +3348,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       }
       set({
         project: blank,
+        workspaceScope: 'building',
+        activeZoneId: null,
         activeFloorIndex: 0,
         phaseFilter: 'all',
         isDirty: false,
@@ -2111,6 +3374,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         const normalized = normalizeLoadedProject(sanitizeImportedProject(parsed));
         set({
           project: normalized,
+          workspaceScope: normalized.site?.enabled ? 'site' : 'building',
+          activeZoneId: null,
           activeFloorIndex: 0,
           phaseFilter: 'all',
           isDirty: false,
@@ -2118,7 +3383,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           past: [],
           future: [],
           selection: null,
-          activeTool: normalized.floors[0]?.walls.length ? 'select' : 'wall',
+          activeTool: normalized.site?.enabled
+            ? 'select'
+            : normalized.floors[0]?.walls.length
+              ? 'select'
+              : 'wall',
           projectModalMode: null,
           cameraFitNonce: get().cameraFitNonce + 1,
         });

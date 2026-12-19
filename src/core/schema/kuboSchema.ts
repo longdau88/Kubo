@@ -279,6 +279,133 @@ export interface FloorLevel {
   underlay?: BlueprintUnderlay | null;
 }
 
+export type SiteBuildingGroup =
+  | 'warehouse'
+  | 'residential'
+  | 'technical'
+  | 'utility'
+  | 'outdoor';
+
+export interface SiteZoneBuilding {
+  id: string;
+  /** Short building code e.g. K12, K15, S3 */
+  code: string;
+  /** Display name e.g. Kho K15, Nhà chỉ huy */
+  name: string;
+  group: SiteBuildingGroup;
+  floorCount: number;
+  /** Planned total floor area (m²); defaults to footprint area × floorCount */
+  plannedAreaM2: number;
+  /** Exterior massing height on 3D site masterplan (meters) */
+  heightMeters: number;
+  /** Footprint polygon on the site masterplan (meters) */
+  polygon: Point2D[];
+  color: string;
+  phase: WallPhase;
+  note?: string;
+  /** Dedicated interior multi-floor 2D/3D model when drilling into this building/warehouse */
+  floors: FloorLevel[];
+}
+
+export type InfraDeviceType =
+  | 'network_rack'
+  | 'env_cabinet'
+  | 'central_cabinet'
+  | 'dome_camera'
+  | 'bullet_camera'
+  | 'temp_humidity_sensor'
+  | 'gas_sensor'
+  | 'rfid_reader'
+  | 'rfid_antenna'
+  | 'manhole';
+
+export interface InfraDeviceElement {
+  id: string;
+  type: InfraDeviceType;
+  code: string;
+  name: string;
+  position: Point2D;
+  /** Mounting elevation above ground (m) — e.g. 0m manhole/rack, 4.5m outdoor bullet camera */
+  elevationOffset: number;
+  /** Heading rotation in radians (shows camera FOV direction on 2D & 3D) */
+  rotation: number;
+  /** Optional camera field-of-view horizontal angle (degrees) */
+  fovDeg?: number;
+  /** Optional camera detection/view range (meters) */
+  fovRange?: number;
+  /** Optional parent building/warehouse zone id */
+  zoneId?: string;
+  /** Optional link to an imported custom 3D model (.GLB/.OBJ/etc.) in project.customModels */
+  customModelId?: string;
+  unitPrice: number;
+  phase: WallPhase;
+  note?: string;
+}
+
+export type CableRouteType =
+  | 'fiber_optic'
+  | 'control_cable'
+  | 'cat6_utp'
+  | 'power_cable'
+  | 'conduit_hdpe';
+
+export interface CableRouteElement {
+  id: string;
+  type: CableRouteType;
+  code: string;
+  name: string;
+  /** Ordered polyline vertices on the site masterplan (meters) */
+  points: Point2D[];
+  /** Number of parallel cables running along this route */
+  cableCount: number;
+  /** Extra slack/service-loop allowance percentage (e.g. 10 = +10%) */
+  slackPercent: number;
+  unitPricePerMeter: number;
+  phase: WallPhase;
+  note?: string;
+}
+
+export type SitePathType = 'road' | 'fence';
+
+export interface SitePathElement {
+  id: string;
+  type: SitePathType;
+  name: string;
+  points: Point2D[];
+  /** Road width (e.g. 6m) or Fence thickness (e.g. 0.35m) */
+  width: number;
+  /** Fence wall height (e.g. 2.5m) or Road height (0.05m) */
+  height: number;
+  /** Whether the path closes back to the first vertex (common for site perimeter fences) */
+  closed?: boolean;
+  color: string;
+  phase: WallPhase;
+  note?: string;
+}
+
+export interface SiteDxfSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  layer: string;
+}
+
+export interface SiteMasterplan {
+  enabled: boolean;
+  title: string;
+  scaleLabel?: string;
+  underlay?: BlueprintUnderlay | null;
+  dxfLines?: SiteDxfSegment[];
+  dxfFileName?: string;
+  zones: SiteZoneBuilding[];
+  devices: InfraDeviceElement[];
+  routes: CableRouteElement[];
+  /** Manual internal roads & site perimeter boundary fences */
+  paths?: SitePathElement[];
+  pins: SitePin[];
+}
+
 export interface KuboProject {
   schemaVersion: '1.0.0';
   id: string;
@@ -291,6 +418,8 @@ export interface KuboProject {
   materials: MaterialItem[];
   /** Custom 3D models imported into this project's library */
   customModels?: CustomModelAsset[];
+  /** Optional compound / campus-scale site masterplan with multi-building drill-down & ELV infrastructure */
+  site?: SiteMasterplan;
   createdAt: string;
   updatedAt: string;
 }
@@ -682,6 +811,505 @@ export function createSampleApartmentProject(): KuboProject {
         ],
       },
     ],
+  };
+}
+
+export function createEmptySiteMasterplan(title = 'Tổng mặt bằng khu vực & Hạ tầng truyền dẫn'): SiteMasterplan {
+  return {
+    enabled: true,
+    title,
+    scaleLabel: '1:1 MÉT',
+    underlay: null,
+    dxfLines: [],
+    zones: [],
+    devices: [],
+    routes: [],
+    pins: [],
+  };
+}
+
+export function createEmptyBuildingFloors(
+  buildingCode: string,
+  buildingName: string,
+  floorCount = 1,
+  ceilingHeight = 5.5,
+  footprint?: { width: number; depth: number },
+  isWarehouse = true
+): FloorLevel[] {
+  const safeFloors = Math.max(1, Math.min(20, Math.round(floorCount)));
+  const levels: FloorLevel[] = [];
+  for (let i = 0; i < safeFloors; i++) {
+    const walls: WallElement[] = [];
+    const rooms: RoomSpace[] = [];
+    if (footprint && footprint.width >= 2 && footprint.depth >= 2) {
+      const hw = Math.round((footprint.width / 2) * 100) / 100;
+      const hd = Math.round((footprint.depth / 2) * 100) / 100;
+      const p1 = { x: -hw, y: -hd };
+      const p2 = { x: hw, y: -hd };
+      const p3 = { x: hw, y: hd };
+      const p4 = { x: -hw, y: hd };
+      const thick = isWarehouse ? 0.22 : 0.15;
+      const pairs: Array<[Point2D, Point2D]> = [
+        [p1, p2],
+        [p2, p3],
+        [p3, p4],
+        [p4, p1],
+      ];
+      pairs.forEach(([start, end], wIdx) => {
+        walls.push({
+          id: `w-${buildingCode}-${i + 1}-${wIdx + 1}`,
+          start,
+          end,
+          thickness: thick,
+          height: ceilingHeight,
+          phase: 'existing',
+          materialId: 'mat-paint-white',
+          captureSource: 'manual',
+        });
+      });
+      rooms.push({
+        id: `room-${buildingCode}-${i + 1}-main`,
+        name: safeFloors === 1 ? buildingName : `${buildingName} - Tầng ${i + 1}`,
+        polygon: [p1, p2, p3, p4],
+        floorMaterialId: isWarehouse ? 'mat-floor-tile' : 'mat-floor-wood',
+        autoDetected: true,
+      });
+    }
+
+    levels.push({
+      id: `floor-${buildingCode}-${i + 1}`,
+      name: `Tầng ${i + 1} (Cos +${(i * ceilingHeight).toFixed(2)})`,
+      elevation: Math.round(i * ceilingHeight * 1000) / 1000,
+      defaultCeilingHeight: ceilingHeight,
+      ceilingType: isWarehouse && i === safeFloors - 1 ? 'pitched_metal' : 'none',
+      walls,
+      openings: [],
+      rooms,
+      pins: [],
+      furniture: [],
+      structures: [],
+      underlay: null,
+    });
+  }
+  return levels;
+}
+
+export function createSampleCompoundSiteMasterplan(): SiteMasterplan {
+  const makeRect = (cx: number, cy: number, w: number, h: number): Point2D[] => [
+    { x: cx - w / 2, y: cy - h / 2 },
+    { x: cx + w / 2, y: cy - h / 2 },
+    { x: cx + w / 2, y: cy + h / 2 },
+    { x: cx - w / 2, y: cy + h / 2 },
+  ];
+
+  const zoneSpecs: Array<{
+    id: string;
+    code: string;
+    name: string;
+    group: SiteBuildingGroup;
+    cx: number;
+    cy: number;
+    w: number;
+    d: number;
+    floors: number;
+    h: number;
+    color: string;
+    note: string;
+  }> = [
+    {
+      id: 'zone-s3',
+      code: 'S3',
+      name: 'Nhà chỉ huy & Trung tâm điều hành',
+      group: 'residential',
+      cx: -6,
+      cy: -76,
+      w: 24,
+      d: 18,
+      floors: 2,
+      h: 7.2,
+      color: '#3B82F6',
+      note: 'Tủ trung tâm hệ thống kho thông minh',
+    },
+    {
+      id: 'zone-k12',
+      code: 'K12',
+      name: 'Kho K12',
+      group: 'warehouse',
+      cx: -6,
+      cy: -44,
+      w: 40,
+      d: 20,
+      floors: 1,
+      h: 6.5,
+      color: '#64748B',
+      note: 'Khí tài vận chuyển',
+    },
+    {
+      id: 'zone-k13',
+      code: 'K13',
+      name: 'Kho K13',
+      group: 'warehouse',
+      cx: -6,
+      cy: -14,
+      w: 44,
+      d: 20,
+      floors: 1,
+      h: 6.5,
+      color: '#64748B',
+      note: 'Khí tài vận chuyển',
+    },
+    {
+      id: 'zone-k14',
+      code: 'K14',
+      name: 'Kho K14',
+      group: 'warehouse',
+      cx: -6,
+      cy: 16,
+      w: 46,
+      d: 20,
+      floors: 1,
+      h: 6.5,
+      color: '#64748B',
+      note: 'Khí tài vận chuyển',
+    },
+    {
+      id: 'zone-k15',
+      code: 'K15',
+      name: 'Kho K15',
+      group: 'warehouse',
+      cx: -4,
+      cy: 48,
+      w: 52,
+      d: 26,
+      floors: 1,
+      h: 7.0,
+      color: '#0EA5E9',
+      note: 'Khí tài trinh sát',
+    },
+    {
+      id: 'zone-k24',
+      code: 'K24',
+      name: 'Kho K24',
+      group: 'warehouse',
+      cx: -64,
+      cy: 48,
+      w: 46,
+      d: 24,
+      floors: 1,
+      h: 7.0,
+      color: '#0EA5E9',
+      note: 'Khí tài trinh sát',
+    },
+    {
+      id: 'zone-k25',
+      code: 'K25',
+      name: 'Kho K25',
+      group: 'warehouse',
+      cx: -64,
+      cy: 12,
+      w: 46,
+      d: 22,
+      floors: 1,
+      h: 6.5,
+      color: '#8B5CF6',
+      note: 'Khí tài đề phòng',
+    },
+    {
+      id: 'zone-k9',
+      code: 'K9',
+      name: 'Kho K9',
+      group: 'warehouse',
+      cx: 48,
+      cy: -44,
+      w: 36,
+      d: 20,
+      floors: 1,
+      h: 6.5,
+      color: '#64748B',
+      note: 'Khí tài vận chuyển',
+    },
+  ];
+
+  const zones: SiteZoneBuilding[] = zoneSpecs.map((z) => ({
+    id: z.id,
+    code: z.code,
+    name: z.name,
+    group: z.group,
+    floorCount: z.floors,
+    plannedAreaM2: Math.round(z.w * z.d * z.floors),
+    heightMeters: z.h,
+    polygon: makeRect(z.cx, z.cy, z.w, z.d),
+    color: z.color,
+    phase: 'existing',
+    note: z.note,
+    floors: createEmptyBuildingFloors(
+      z.code,
+      z.name,
+      z.floors,
+      z.group === 'warehouse' ? z.h : 3.2,
+      { width: z.w, depth: z.d },
+      z.group === 'warehouse'
+    ),
+  }));
+
+  const devices: InfraDeviceElement[] = [
+    {
+      id: 'dev-central-s3',
+      type: 'central_cabinet',
+      code: 'TT-S3',
+      name: 'Tủ trung tâm hệ thống kho thông minh',
+      position: { x: -6, y: -74 },
+      elevationOffset: 0,
+      rotation: 0,
+      zoneId: 'zone-s3',
+      unitPrice: 48000000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-mh-1',
+      type: 'manhole',
+      code: 'HG-01',
+      name: 'Hố ga kéo cáp 01 (Ngã 3 K12)',
+      position: { x: -34, y: -56 },
+      elevationOffset: 0,
+      rotation: 0,
+      unitPrice: 6500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-mh-2',
+      type: 'manhole',
+      code: 'HG-02',
+      name: 'Hố ga kéo cáp 02 (Giữa K13-K25)',
+      position: { x: -34, y: -14 },
+      elevationOffset: 0,
+      rotation: 0,
+      unitPrice: 6500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-mh-3',
+      type: 'manhole',
+      code: 'HG-03',
+      name: 'Hố ga kéo cáp 03 (Giữa K14-K25)',
+      position: { x: -34, y: 16 },
+      elevationOffset: 0,
+      rotation: 0,
+      unitPrice: 6500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-mh-4',
+      type: 'manhole',
+      code: 'HG-04',
+      name: 'Hố ga kéo cáp 04 (Giữa K15-K24)',
+      position: { x: -34, y: 48 },
+      elevationOffset: 0,
+      rotation: 0,
+      unitPrice: 6500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-rack-k12',
+      type: 'network_rack',
+      code: 'RACK-K12',
+      name: 'Tủ Rack mạng Kho K12',
+      position: { x: -24, y: -44 },
+      elevationOffset: 0,
+      rotation: 0,
+      zoneId: 'zone-k12',
+      unitPrice: 12500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-rack-k15',
+      type: 'network_rack',
+      code: 'RACK-K15',
+      name: 'Tủ Rack mạng Kho K15',
+      position: { x: -27, y: 48 },
+      elevationOffset: 0,
+      rotation: 0,
+      zoneId: 'zone-k15',
+      unitPrice: 12500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-rack-k24',
+      type: 'network_rack',
+      code: 'RACK-K24',
+      name: 'Tủ Rack mạng Kho K24',
+      position: { x: -43, y: 48 },
+      elevationOffset: 0,
+      rotation: 0,
+      zoneId: 'zone-k24',
+      unitPrice: 12500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-cam-1',
+      type: 'bullet_camera',
+      code: 'CAM-01',
+      name: 'Camera ngoài trời góc K12',
+      position: { x: -26, y: -34 },
+      elevationOffset: 4.5,
+      rotation: Math.PI * 0.75,
+      fovDeg: 70,
+      fovRange: 26,
+      zoneId: 'zone-k12',
+      unitPrice: 14500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-cam-2',
+      type: 'bullet_camera',
+      code: 'CAM-02',
+      name: 'Camera ngoài trời góc K15',
+      position: { x: 22, y: 35 },
+      elevationOffset: 4.5,
+      rotation: -Math.PI * 0.25,
+      fovDeg: 70,
+      fovRange: 28,
+      zoneId: 'zone-k15',
+      unitPrice: 14500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-cam-3',
+      type: 'bullet_camera',
+      code: 'CAM-03',
+      name: 'Camera ngoài trời góc K24',
+      position: { x: -87, y: 60 },
+      elevationOffset: 4.5,
+      rotation: Math.PI * 0.25,
+      fovDeg: 70,
+      fovRange: 28,
+      zoneId: 'zone-k24',
+      unitPrice: 14500000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-sensor-k15',
+      type: 'temp_humidity_sensor',
+      code: 'CB-ND-K15',
+      name: 'Cảm biến nhiệt độ, độ ẩm K15',
+      position: { x: -4, y: 48 },
+      elevationOffset: 2.8,
+      rotation: 0,
+      zoneId: 'zone-k15',
+      unitPrice: 3800000,
+      phase: 'new',
+    },
+    {
+      id: 'dev-rfid-k15',
+      type: 'rfid_reader',
+      code: 'RFID-K15',
+      name: 'Đầu đọc RFID cửa kho K15',
+      position: { x: -30, y: 42 },
+      elevationOffset: 2.4,
+      rotation: 0,
+      zoneId: 'zone-k15',
+      unitPrice: 18500000,
+      phase: 'new',
+    },
+  ];
+
+  const routes: CableRouteElement[] = [
+    {
+      id: 'route-fo-trunk',
+      type: 'fiber_optic',
+      code: 'FO-TRUNK',
+      name: 'Tuyến cáp quang trục chính S3 → K12 → K15',
+      points: [
+        { x: -6, y: -74 },
+        { x: -6, y: -56 },
+        { x: -34, y: -56 },
+        { x: -34, y: -14 },
+        { x: -34, y: 16 },
+        { x: -34, y: 48 },
+      ],
+      cableCount: 1,
+      slackPercent: 10,
+      unitPricePerMeter: 45000,
+      phase: 'new',
+      note: 'Cáp quang Singlemode 12FO luồn ống HDPE',
+    },
+    {
+      id: 'route-fo-k9',
+      type: 'fiber_optic',
+      code: 'FO-K9',
+      name: 'Nhánh cáp quang S3 → Kho K9',
+      points: [
+        { x: -6, y: -56 },
+        { x: 48, y: -56 },
+        { x: 48, y: -44 },
+      ],
+      cableCount: 1,
+      slackPercent: 10,
+      unitPricePerMeter: 45000,
+      phase: 'new',
+    },
+    {
+      id: 'route-fo-k15-k24',
+      type: 'fiber_optic',
+      code: 'FO-K15-K24',
+      name: 'Nhánh cáp quang Hố ga 04 → K15 & K24',
+      points: [
+        { x: -43, y: 48 },
+        { x: -34, y: 48 },
+        { x: -27, y: 48 },
+      ],
+      cableCount: 1,
+      slackPercent: 10,
+      unitPricePerMeter: 45000,
+      phase: 'new',
+    },
+    {
+      id: 'route-cat6-k15',
+      type: 'cat6_utp',
+      code: 'CAT6-K15',
+      name: 'Tuyến cáp mạng CAT6 nhánh Kho K15',
+      points: [
+        { x: -27, y: 48 },
+        { x: -4, y: 48 },
+        { x: 22, y: 35 },
+      ],
+      cableCount: 2,
+      slackPercent: 8,
+      unitPricePerMeter: 18000,
+      phase: 'new',
+    },
+  ];
+
+  return {
+    enabled: true,
+    title: 'MẶT BẰNG TRUYỀN DẪN DỮ LIỆU — PHÂN KHU KHO MẪU',
+    scaleLabel: '1:1 MÉT',
+    underlay: null,
+    dxfLines: [],
+    zones,
+    devices,
+    routes,
+    pins: [],
+  };
+}
+
+export function createSampleCompoundProject(): KuboProject {
+  const now = new Date().toISOString();
+  const site = createSampleCompoundSiteMasterplan();
+  const firstZone = site.zones[0];
+  return {
+    schemaVersion: '1.0.0',
+    id: `proj-kubo-site-${Date.now()}`,
+    name: 'Phân khu Kho Thông minh — Tổng mặt bằng & ELV',
+    address: 'Phân khu K61 — Khảo sát hạ tầng truyền dẫn',
+    clientName: 'Ban Quản lý Dự án',
+    displayUnit: 'm',
+    currency: 'VND',
+    createdAt: now,
+    updatedAt: now,
+    materials: DEFAULT_MATERIALS.map((m) => ({ ...m })),
+    floors: firstZone.floors.map((f) => ({ ...f })),
+    site,
   };
 }
 

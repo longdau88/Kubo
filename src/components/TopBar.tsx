@@ -257,7 +257,7 @@ export const TopBar: React.FC = () => {
                 >
                   <MapIcon className="w-4 h-4 text-emerald-500" />
                   <div>
-                    <div>Import Mặt bằng (Ảnh / AutoCAD .DXF)</div>
+                    <div>Import Mặt bằng (Ảnh / AutoCAD .DWG / .DXF)</div>
                     <div className="text-[10px] text-ink-muted">Tách tường & nhận diện phòng từ ảnh hoặc file CAD</div>
                   </div>
                 </button>
@@ -272,7 +272,7 @@ export const TopBar: React.FC = () => {
                 >
                   <Upload className="w-4 h-4 text-violet-500" />
                   <div>
-                    <div>Import Ảnh 3D / AutoCAD (.DXF) / .GLB</div>
+                    <div>Import Ảnh 3D / AutoCAD (.DWG / .DXF) / .GLB</div>
                     <div className="text-[10px] text-ink-muted">Dựng 3D từ ảnh datasheet, bản vẽ CAD hoặc file 3D</div>
                   </div>
                 </button>

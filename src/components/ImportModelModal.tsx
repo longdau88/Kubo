@@ -51,6 +51,7 @@ import {
   type DxfItemOrientation,
   type ParsedDxfDocument,
 } from '../core/models/dxfImporter';
+import { isDwgBinaryBuffer, parseDwgBuffer } from '../core/models/dwgImporter';
 import { saveModelBinary } from '../core/models/customModelStorage';
 import {
   detectDrawingViewRegions,
@@ -614,16 +615,10 @@ export const ImportModelModal: React.FC = () => {
 
   const handleFile = async (file: File) => {
     setError(null);
-    if (file.name.trim().toLowerCase().endsWith('.dwg')) {
-      setError(
-        'File .DWG là định dạng đóng độc quyền của Autodesk AutoCAD. Trong AutoCAD, hãy chọn Save As → AutoCAD DXF (.dxf) rồi kéo thả file .DXF vào đây để dựng 3D ngay lập tức.'
-      );
-      return;
-    }
     const detected = detectModelFormat(file.name);
     if (!detected) {
       setError(
-        'Định dạng không hỗ trợ. Vui lòng chọn ảnh bản vẽ (.PNG, .JPG, .WEBP), AutoCAD .DXF, Vector .SVG hoặc Mô hình 3D (.GLB, .GLTF, .OBJ, .STL, .FBX).'
+        'Định dạng không hỗ trợ. Vui lòng chọn ảnh bản vẽ (.PNG, .JPG, .WEBP), AutoCAD (.DWG, .DXF), Vector .SVG hoặc Mô hình 3D (.GLB, .GLTF, .OBJ, .STL, .FBX).'
       );
       return;
     }
@@ -692,8 +687,9 @@ export const ImportModelModal: React.FC = () => {
         setOriginalImageBackup(null);
         setGeminiResult(null);
         setAiGeneratedBadge(null);
-        const text = new TextDecoder().decode(arrayBuf);
-        const doc = parseDxfText(text);
+        const doc = isDwgBinaryBuffer(arrayBuf)
+          ? await parseDwgBuffer(arrayBuf)
+          : parseDxfText(new TextDecoder().decode(arrayBuf));
         setDxfDoc(doc);
         const likelyPlan = isLikelyFloorplanDxf(doc);
         setDxfMode(likelyPlan ? 'floorplan' : 'asset');
@@ -710,8 +706,8 @@ export const ImportModelModal: React.FC = () => {
         setDxfMode('asset');
         setSelectedDxfLayers([]);
       }
-    } catch {
-      setError('Không thể đọc tệp từ máy.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể đọc tệp từ máy.');
     }
   };
   handleFileRef.current = handleFile;
@@ -1316,10 +1312,10 @@ export const ImportModelModal: React.FC = () => {
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-ink-primary truncate">
-                Import Ảnh bản vẽ / AutoCAD (.DXF) / Mô hình 3D vào Dự án
+                Import Ảnh bản vẽ / AutoCAD (.DWG / .DXF) / Mô hình 3D vào Dự án
               </h2>
               <p className="text-[11px] text-ink-muted truncate">
-                Hỗ trợ Ảnh datasheet (.PNG/.JPG), AutoCAD .DXF, Vector .SVG và 3D (.GLB, .GLTF, .OBJ, .STL, .FBX)
+                Hỗ trợ Ảnh datasheet (.PNG/.JPG), AutoCAD (.DWG, .DXF), Vector .SVG và 3D (.GLB, .GLTF, .OBJ, .STL, .FBX)
               </p>
             </div>
           </div>
@@ -1393,7 +1389,7 @@ export const ImportModelModal: React.FC = () => {
                   .PNG / .JPG (Ảnh bản vẽ)
                 </span>
                 <span className="px-2.5 py-0.5 rounded-md bg-brand-600/20 border border-brand-500/40 text-[10px] font-mono font-bold text-brand-400">
-                  .DXF (AutoCAD)
+                  .DWG / .DXF (AutoCAD)
                 </span>
                 {['.GLB', '.GLTF', '.OBJ', '.STL', '.FBX', '.SVG'].map((ext) => (
                   <span

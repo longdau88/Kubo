@@ -16,6 +16,7 @@ import {
   parseDxfText,
   type DxfItemOrientation,
 } from './dxfImporter';
+import { isDwgBinaryBuffer, parseDwgBuffer } from './dwgImporter';
 import { buildThreeGroupFromImageBuffer } from './imageTo3DBuilder';
 import { dataUrlToArrayBuffer, loadModelBinary, saveModelBinary } from './customModelStorage';
 
@@ -49,7 +50,7 @@ export function detectModelFormat(fileName: string): CustomModelFormat | null {
   if (lower.endsWith('.obj')) return 'obj';
   if (lower.endsWith('.stl')) return 'stl';
   if (lower.endsWith('.fbx')) return 'fbx';
-  if (lower.endsWith('.dxf')) return 'dxf';
+  if (lower.endsWith('.dxf') || lower.endsWith('.dwg')) return 'dxf';
   if (lower.endsWith('.svg')) return 'svg';
   if (
     lower.endsWith('.png') ||
@@ -113,10 +114,11 @@ export async function parseCustomModelBuffer(
     });
   }
 
-  // AutoCAD DXF path (supports 3DFACE meshes, 2D plan extrusion, and upright front-elevation extrusion)
+  // AutoCAD DWG / DXF path (supports 3DFACE meshes, 2D plan extrusion, and upright front-elevation extrusion)
   if (format === 'dxf') {
-    const text = new TextDecoder().decode(buffer);
-    const parsedDxf = parseDxfText(text);
+    const parsedDxf = isDwgBinaryBuffer(buffer)
+      ? await parseDwgBuffer(buffer)
+      : parseDxfText(new TextDecoder().decode(buffer));
     return buildThreeGroupFromDxf(parsedDxf, {
       unitOverride,
       extrudeHeight,

@@ -46,9 +46,22 @@ export async function hydrateProjectForExport(project: KuboProject): Promise<Kub
     })
   );
 
+  let siteWithMedia = project.site;
+  if (siteWithMedia) {
+    const siteUnderlay =
+      siteWithMedia.underlay && !siteWithMedia.underlay.dataUrl
+        ? {
+            ...siteWithMedia.underlay,
+            dataUrl: (await loadMediaDataUrl(siteWithMedia.underlay.id)) ?? undefined,
+          }
+        : siteWithMedia.underlay;
+    siteWithMedia = { ...siteWithMedia, underlay: siteUnderlay };
+  }
+
   return {
     ...project,
     floors: floorsWithMedia,
+    ...(siteWithMedia ? { site: siteWithMedia } : {}),
     ...(customModels ? { customModels } : {}),
   };
 }

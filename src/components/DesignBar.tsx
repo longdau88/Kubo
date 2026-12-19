@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  ArrowLeft,
   Building2,
   Copy,
+  Cpu,
   Eye,
   Filter,
+  Globe2,
   ImagePlus,
   Layers,
   Map as MapIcon,
@@ -59,6 +62,13 @@ const DRAW_PHASE_OPTIONS: Array<{ id: WallPhase; label: string; badgeClass: stri
 export const DesignBar: React.FC = () => {
   const {
     project,
+    workspaceScope,
+    activeZoneId,
+    enterSiteMasterplan,
+    openZoneBuildingDetail,
+    setSiteUnderlayModalOpen,
+    siteInfraPanelOpen,
+    setSiteInfraPanelOpen,
     activeFloorIndex,
     setActiveFloorIndex,
     addFloor,
@@ -84,6 +94,13 @@ export const DesignBar: React.FC = () => {
   } = useKuboStore(
     useShallow((s) => ({
       project: s.project,
+      workspaceScope: s.workspaceScope,
+      activeZoneId: s.activeZoneId,
+      enterSiteMasterplan: s.enterSiteMasterplan,
+      openZoneBuildingDetail: s.openZoneBuildingDetail,
+      setSiteUnderlayModalOpen: s.setSiteUnderlayModalOpen,
+      siteInfraPanelOpen: s.siteInfraPanelOpen,
+      setSiteInfraPanelOpen: s.setSiteInfraPanelOpen,
       activeFloorIndex: s.activeFloorIndex,
       setActiveFloorIndex: s.setActiveFloorIndex,
       addFloor: s.addFloor,
@@ -111,27 +128,50 @@ export const DesignBar: React.FC = () => {
 
   const [floorMenuOpen, setFloorMenuOpen] = useState(false);
 
+  const isSiteMode = workspaceScope === 'site';
+  const siteZones = project.site?.zones ?? [];
+  const activeZone = activeZoneId ? siteZones.find((z) => z.id === activeZoneId) : null;
   const activeFloor = getActiveFloor(project, activeFloorIndex);
   const floorWalls = activeFloor.walls;
   const floorFurniture = activeFloor.furniture ?? [];
   const floorStructures = activeFloor.structures ?? [];
   const hasUnderlay = Boolean(activeFloor.underlay);
+  const hasSiteBg = Boolean(project.site?.underlay) || (project.site?.dxfLines?.length ?? 0) > 0;
 
-  const counts: Record<PhaseFilter, number> = {
-    all: floorWalls.length + floorFurniture.length + floorStructures.length,
-    existing:
-      floorWalls.filter((w) => w.phase === 'existing').length +
-      floorFurniture.filter((f) => f.phase === 'existing').length +
-      floorStructures.filter((s) => s.phase === 'existing').length,
-    demolish:
-      floorWalls.filter((w) => w.phase === 'demolish').length +
-      floorFurniture.filter((f) => f.phase === 'demolish').length +
-      floorStructures.filter((s) => s.phase === 'demolish').length,
-    new:
-      floorWalls.filter((w) => w.phase === 'new').length +
-      floorFurniture.filter((f) => f.phase === 'new').length +
-      floorStructures.filter((s) => s.phase === 'new').length,
-  };
+  const counts: Record<PhaseFilter, number> = isSiteMode
+    ? {
+        all:
+          siteZones.length +
+          (project.site?.devices.length ?? 0) +
+          (project.site?.routes.length ?? 0),
+        existing:
+          siteZones.filter((z) => z.phase === 'existing').length +
+          (project.site?.devices.filter((d) => d.phase === 'existing').length ?? 0) +
+          (project.site?.routes.filter((r) => r.phase === 'existing').length ?? 0),
+        demolish:
+          siteZones.filter((z) => z.phase === 'demolish').length +
+          (project.site?.devices.filter((d) => d.phase === 'demolish').length ?? 0) +
+          (project.site?.routes.filter((r) => r.phase === 'demolish').length ?? 0),
+        new:
+          siteZones.filter((z) => z.phase === 'new').length +
+          (project.site?.devices.filter((d) => d.phase === 'new').length ?? 0) +
+          (project.site?.routes.filter((r) => r.phase === 'new').length ?? 0),
+      }
+    : {
+        all: floorWalls.length + floorFurniture.length + floorStructures.length,
+        existing:
+          floorWalls.filter((w) => w.phase === 'existing').length +
+          floorFurniture.filter((f) => f.phase === 'existing').length +
+          floorStructures.filter((s) => s.phase === 'existing').length,
+        demolish:
+          floorWalls.filter((w) => w.phase === 'demolish').length +
+          floorFurniture.filter((f) => f.phase === 'demolish').length +
+          floorStructures.filter((s) => s.phase === 'demolish').length,
+        new:
+          floorWalls.filter((w) => w.phase === 'new').length +
+          floorFurniture.filter((f) => f.phase === 'new').length +
+          floorStructures.filter((s) => s.phase === 'new').length,
+      };
 
   return (
     <div className="h-11 sm:h-10 shrink-0 border-b border-surface-border bg-surface-panel/95 px-2 sm:px-3 lg:px-4 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar z-20 select-none">
@@ -161,10 +201,81 @@ export const DesignBar: React.FC = () => {
           </button>
         </div>
 
-        <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted mr-0.5">
-          <Building2 className="w-3.5 h-3.5 text-brand-500" />
-          Tầng
-        </span>
+        {/* SITE MASTERPLAN <-> BUILDING DETAIL SWITCHER */}
+        <button
+          type="button"
+          onClick={enterSiteMasterplan}
+          title="Chuyển sang Tổng mặt bằng toàn khu vực (Nhiều nhà kho, tuyến cáp quang/mạng, thiết bị ELV)"
+          className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+            isSiteMode
+              ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
+              : activeZone
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400 hover:bg-emerald-600 hover:text-white'
+                : 'bg-surface-elevated border-surface-border text-ink-secondary hover:text-ink-primary hover:border-emerald-500/50'
+          }`}
+        >
+          {activeZone ? <ArrowLeft className="w-3.5 h-3.5" /> : <Globe2 className="w-3.5 h-3.5" />}
+          <span>{activeZone ? 'Tổng mặt bằng' : 'Tổng mặt bằng khu'}</span>
+        </button>
+
+        {isSiteMode ? (
+          <>
+            {siteZones.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) openZoneBuildingDetail(e.target.value);
+                }}
+                aria-label="Mở nhanh chi tiết 2D/3D từng nhà kho"
+                className="h-7 px-2 rounded-lg border border-surface-border bg-surface-elevated text-[11px] font-semibold text-ink-primary cursor-pointer"
+              >
+                <option value="">Mở chi tiết hạng mục ({siteZones.length})...</option>
+                {siteZones.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    {z.code} — {z.name} ({z.plannedAreaM2} m²)
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSiteInfraPanelOpen(!siteInfraPanelOpen)}
+              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                siteInfraPanelOpen
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'border-violet-500/40 bg-violet-500/12 text-violet-300 hover:bg-violet-600 hover:text-white'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>Thư viện ELV & Cáp</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSiteUnderlayModalOpen(true)}
+              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                hasSiteBg
+                  ? 'border-brand-500/60 bg-brand-600/15 text-brand-400'
+                  : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{hasSiteBg ? 'Nền Ảnh/DXF ✓' : 'Nạp Ảnh / DXF Khu vực'}</span>
+            </button>
+          </>
+        ) : (
+          <>
+            {activeZone && (
+              <span className="px-2 py-0.5 rounded-md bg-brand-600/20 border border-brand-500/40 text-[11px] font-mono font-bold text-brand-400 whitespace-nowrap">
+                {activeZone.code} • {activeZone.name}
+              </span>
+            )}
+
+            <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted mr-0.5">
+              <Building2 className="w-3.5 h-3.5 text-brand-500" />
+              Tầng
+            </span>
 
         <div className="flex items-center gap-1 bg-surface-elevated p-0.5 rounded-lg border border-surface-border">
           {project.floors.map((fl, idx) => {
@@ -427,13 +538,15 @@ export const DesignBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setFloorplanImportModalOpen(true)}
-          title="Import bản vẽ mặt bằng (Ảnh hoặc AutoCAD .DXF) để tự động dựng thành mặt bằng 2D & 3D"
+          title="Import bản vẽ mặt bằng (Ảnh hoặc AutoCAD .DWG / .DXF) để tự động dựng thành mặt bằng 2D & 3D"
           className="h-7 px-2 rounded-lg border border-emerald-500/45 bg-emerald-600/12 hover:bg-emerald-600 hover:text-white text-emerald-400 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
         >
           <MapIcon className="w-3.5 h-3.5 shrink-0" />
           <span className="sm:hidden">Mặt bằng</span>
           <span className="hidden sm:inline">Import Mặt bằng</span>
         </button>
+          </>
+        )}
       </div>
 
       {/* RIGHT: Renovation Phase Filter (Hiện trạng / Đập phá / Xây mới) + Draw Phase */}

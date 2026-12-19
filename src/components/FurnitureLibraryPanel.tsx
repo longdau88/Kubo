@@ -188,7 +188,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
           className="w-full h-9 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-brand-600 hover:from-violet-700 hover:to-brand-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-all"
         >
           <Upload className="w-3.5 h-3.5 shrink-0" />
-          <span>Import Ảnh 3D / AutoCAD (.DXF) / .GLB</span>
+          <span>Import Ảnh 3D / AutoCAD (.DWG / .DXF) / .GLB</span>
         </button>
       </div>
 
@@ -274,7 +274,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
               <div className="rounded-xl border border-dashed border-surface-border p-4 text-center space-y-2">
                 <Box className="w-6 h-6 text-ink-muted mx-auto" />
                 <div className="text-[11px] text-ink-muted leading-relaxed">
-                  Chưa có mô hình 3D / AutoCAD nào được import vào dự án này. Nhấn <strong>Import AutoCAD (.DXF) / 3D</strong> ở trên để thêm file <code>.DXF / .GLB / .OBJ / .STL / .FBX / .SVG</code>.
+                  Chưa có mô hình 3D / AutoCAD nào được import vào dự án này. Nhấn <strong>Import AutoCAD (.DWG / .DXF) / 3D</strong> ở trên để thêm file <code>.DWG / .DXF / .GLB / .OBJ / .STL / .FBX / .SVG</code>.
                 </div>
               </div>
             ) : (

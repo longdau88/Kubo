@@ -37,6 +37,14 @@ import {
   selectDefaultItemLayers,
 } from '../models/dxfImporter';
 import {
+  cleanDwgText,
+  convertDwgDatabaseToParsedDxf,
+  isCadFileName,
+  isDwgBinaryBuffer,
+  isDwgFileName,
+} from '../models/dwgImporter';
+import type { DwgDatabase } from '@mlightcad/libredwg-web';
+import {
   buildFloorplanFromGeminiAnalysis,
   extractFloorplanFromImageRGBA,
 } from '../models/floorplanImageExtractor';
@@ -74,13 +82,27 @@ import {
   isAllowedFalQueueUrl,
   isAllowedGlbHost,
   normalizeGeminiAnalysis,
+  normalizeGeminiSitePlanAnalysis,
   rankGeminiVisionModels,
 } from '../ai/ai3dProxyHandler';
+import {
+  buildSiteEntitiesFromGeminiAnalysis,
+  extractSitePlanFromCadDoc,
+  extractSiteZonesFromDxf,
+  extractSiteZonesFromDxfDetailed,
+  vectorizeSitePlanFromRGBA,
+} from '../site/sitePlanVectorizer';
 import {
   buildAutoProviderChain,
   buildParametricGroupFromGeminiParts,
   isQuotaOrTokenExhaustedError,
 } from '../ai/ai3dClient';
+import {
+  calculateSiteBOQ,
+  exportSiteBOQToCSV,
+  extractSiteDxfBackground,
+  polylineLength,
+} from '../site/siteInfraCatalog';
 
 describe('Kubo BIM-lite Core Engines', () => {
   it('auto-detects all 3 closed rooms including T-junction partitions with exact floor areas', () => {
@@ -1342,5 +1364,504 @@ describe('Kubo BIM-lite Core Engines', () => {
     expect(stateAfter.project.floors[0].rooms.length).toBe(1);
     expect(stateAfter.project.floors[0].openings.length).toBe(1);
     expect(stateAfter.viewMode).not.toBe('2d'); // Automatically reveals 3D space!
+  });
+
+  it('manages compound Site Masterplan (multi-warehouse zones, ELV devices, cable BOQ, DXF underlay & drill-down to building interior)', () => {
+    const store = useKuboStore.getState();
+    store.createBlankProject({ name: 'Phân khu K61 Đoài Phương' });
+    store.enterSiteMasterplan();
+    expect(useKuboStore.getState().workspaceScope).toBe('site');
+
+    // 1. Draw a 40m x 20m warehouse K15 on the Site Masterplan
+    const k15 = useKuboStore.getState().addSiteZoneRect(
+      { x: 0, y: 0 },
+      { x: 40, y: 20 },
+      { code: 'K15', name: 'Kho K15', group: 'warehouse' }
+    );
+    expect(k15).not.toBeNull();
+    expect(k15!.plannedAreaM2).toBeCloseTo(800, 1);
+
+    // 2. Place ELV devices (manhole + outdoor bullet camera + network rack inside K15)
+    const mh = useKuboStore.getState().addSiteDevice('manhole', { x: -10, y: 10 });
+    const rack = useKuboStore.getState().addSiteDevice('network_rack', { x: 5, y: 10 });
+    const cam = useKuboStore.getState().addSiteDevice('bullet_camera', { x: 38, y: 18 });
+    expect(mh.code).toBe('HG-01');
+    expect(rack.zoneId).toBe(k15!.id);
+    expect(cam.zoneId).toBe(k15!.id);
+
+    // 3. Draw a multi-segment fiber optic trunk route (10m + 15m = 25m raw; +10% slack = 27.5m)
+    const route = useKuboStore.getState().addSiteCableRoute('fiber_optic', [
+      { x: -10, y: 0 },
+      { x: -10, y: 10 },
+      { x: 5, y: 10 },
+    ]);
+    expect(route).not.toBeNull();
+    expect(polylineLength(route!.points)).toBeCloseTo(25, 2);
+
+    // 4. Calculate Site BOQ & verify CSV schedule export
+    const site = useKuboStore.getState().project.site!;
+    const boq = calculateSiteBOQ(site, 'all');
+    expect(boq.zoneCount).toBe(1);
+    expect(boq.totalBuildingFloorAreaM2).toBeCloseTo(800, 1);
+    expect(boq.deviceCount).toBe(3);
+    expect(boq.totalRawCableMeters).toBeCloseTo(25, 2);
+    expect(boq.totalBillableCableMeters).toBeCloseTo(27.5, 2);
+    expect(boq.grandTotalVnd).toBeGreaterThan(0);
+
+    const csv = exportSiteBOQToCSV('Phân khu K61', site, boq);
+    expect(csv).toContain('BANG THONG KE CAC HANG MUC CONG TRINH');
+    expect(csv).toContain('K15');
+    expect(csv).toContain('27.5');
+
+    // 5. Large-scale compound DXF background extraction (200m x 120m compound in meters)
+    const compoundDxf = [
+      '0', 'SECTION', '2', 'HEADER',
+      '9', '$INSUNITS', '70', '6',
+      '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'LINE', '8', 'BOUNDARY', '10', '100', '20', '50', '11', '300', '21', '50',
+      '0', 'LINE', '8', 'BOUNDARY', '10', '300', '20', '50', '11', '300', '21', '170',
+      '0', 'ENDSEC',
+      '0', 'EOF',
+    ].join('\n');
+    const dxfBg = extractSiteDxfBackground(compoundDxf);
+    expect(dxfBg.detectedUnit).toBe('m');
+    expect(dxfBg.widthMeters).toBeCloseTo(200, 1);
+    expect(dxfBg.heightMeters).toBeCloseTo(120, 1);
+    expect(dxfBg.segments.length).toBe(2);
+
+    // 6. Drill down into K15 interior 2D/3D -> pre-populated with exact 40m x 20m outer walls!
+    useKuboStore.getState().openZoneBuildingDetail(k15!.id);
+    expect(useKuboStore.getState().workspaceScope).toBe('building');
+    expect(useKuboStore.getState().activeZoneId).toBe(k15!.id);
+    expect(useKuboStore.getState().project.floors[0].walls.length).toBe(4);
+
+    // Add a partition wall inside K15, then navigate back to Site Masterplan and verify it persisted!
+    useKuboStore.getState().addWall({ x: 0, y: -10 }, { x: 0, y: 10 });
+    expect(useKuboStore.getState().project.floors[0].walls.length).toBe(5);
+    useKuboStore.getState().enterSiteMasterplan();
+    expect(useKuboStore.getState().workspaceScope).toBe('site');
+    const persistedK15 = useKuboStore.getState().project.site!.zones.find((z) => z.id === k15!.id);
+    expect(persistedK15?.floors[0].walls.length).toBe(5);
+  });
+
+  it('auto-reconstructs Site Masterplan drawings (buildings, blue fiber routes, red device markers, vector sketch & DXF buildings) into 2D/3D project entities', () => {
+    // 1. Synthetic 240x180 site masterplan image (240m x 180m) with:
+    //    - 2 dark-outlined rectangular warehouse buildings on left map area
+    //    - 1 thick blue fiber-optic trunk line connecting them
+    //    - 2 saturated red outdoor camera markers
+    //    - 1 right-side legend table separated by a vertical border at x=190 (must be excluded!)
+    const w = 240;
+    const h = 180;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      rgba[i * 4] = 250;
+      rgba[i * 4 + 1] = 250;
+      rgba[i * 4 + 2] = 250;
+      rgba[i * 4 + 3] = 255;
+    }
+    const drawBox = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      r: number,
+      g: number,
+      b: number,
+      filled = false
+    ) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          if (!filled && x > x0 + 1 && x < x1 - 1 && y > y0 + 1 && y < y1 - 1) continue;
+          const idx = (y * w + x) * 4;
+          rgba[idx] = r;
+          rgba[idx + 1] = g;
+          rgba[idx + 2] = b;
+        }
+      }
+    };
+
+    // Building 1: 40m x 22m drawn in FAINT LIGHT-GRAY CAD lines (luma ~212 on 250 white sheet!)
+    drawBox(30, 30, 70, 52, 212, 212, 212, false);
+    // Building 2: 36m x 20m drawn in faint gray CAD lines
+    drawBox(105, 95, 141, 115, 212, 212, 212, false);
+    // Right-side FLOATING legend table WITHOUT a full-height vertical divider (stacked bold dark table rows at x=170..230!)
+    for (let row = 0; row < 6; row++) {
+      drawBox(170, 55 + row * 18, 230, 55 + (row + 1) * 18, 25, 25, 25, false);
+    }
+
+    // Blue fiber-optic trunk route (L-shaped)
+    drawBox(76, 40, 102, 42, 20, 60, 235, true);
+    drawBox(100, 40, 102, 105, 20, 60, 235, true);
+
+    // 2 red device dots
+    drawBox(24, 24, 28, 28, 235, 25, 25, true);
+    drawBox(145, 118, 149, 122, 235, 25, 25, true);
+
+    const vec = vectorizeSitePlanFromRGBA(rgba, w, h, {
+      widthMeters: 240,
+      heightMeters: 180,
+      excludeRightLegend: true,
+    });
+    expect(vec.stats.legendCutoffRatioX).toBeLessThan(0.9);
+    expect(vec.zones.length).toBe(2);
+    expect(vec.routes.length).toBeGreaterThanOrEqual(1);
+    expect(vec.devices.length).toBe(2);
+    expect(vec.dxfLines.length).toBeGreaterThan(4);
+
+    // 2. AutoCAD DXF closed building loop extraction
+    const dxfText = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'LINE', '8', 'BLDG', '10', '0', '20', '0', '11', '30', '21', '0',
+      '0', 'LINE', '8', 'BLDG', '10', '30', '20', '0', '11', '30', '21', '15',
+      '0', 'LINE', '8', 'BLDG', '10', '30', '20', '15', '11', '0', '21', '15',
+      '0', 'LINE', '8', 'BLDG', '10', '0', '20', '15', '11', '0', '21', '0',
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+    const dxfDoc = parseDxfText(dxfText);
+    const dxfZones = extractSiteZonesFromDxf(dxfDoc, { unitOverride: 'm' });
+    expect(dxfZones.length).toBe(1);
+    expect(dxfZones[0].plannedAreaM2).toBeCloseTo(450, 1);
+
+    // 3. Gemini Vision siteplan JSON normalization (0..1000 scale -> Kubo Site entities)
+    const aiNorm = normalizeGeminiSitePlanAnalysis({
+      summary: 'Khu kho gồm 1 nhà kho K15 và 1 tuyến cáp quang.',
+      buildings: [{ code: 'K15', name: 'Kho K15', group: 'warehouse', x: 100, y: 200, w: 200, h: 100 }],
+      routes: [{ type: 'fiber_optic', points: [{ x: 100, y: 250 }, { x: 600, y: 250 }] }],
+      devices: [{ type: 'bullet_camera', code: 'CAM-01', x: 300, y: 250 }],
+    });
+    const built = buildSiteEntitiesFromGeminiAnalysis(aiNorm, {
+      widthMeters: 200,
+      heightMeters: 150,
+      offsetX: 0,
+      offsetY: 0,
+      rotation: 0,
+    });
+    expect(built.zones.length).toBe(1);
+    expect(built.zones[0].code).toBe('K15');
+    expect(built.zones[0].plannedAreaM2).toBeCloseTo(600, 1);
+    expect(built.routes.length).toBe(1);
+    expect(built.devices.length).toBe(1);
+
+    // 4. Atomic applyReconstructedSitePlan commits all reconstructed elements into Zustand store
+    useKuboStore.getState().createBlankProject({ name: 'Test Tổng mặt bằng' });
+    useKuboStore.getState().enterSiteMasterplan();
+    useKuboStore.getState().applyReconstructedSitePlan({
+      zones: vec.zones,
+      routes: vec.routes,
+      devices: vec.devices,
+      dxfLines: vec.dxfLines,
+      dxfFileName: 'phac-hoa-test.png',
+      underlayMode: 'hide',
+    });
+    const siteAfter = useKuboStore.getState().project.site!;
+    expect(siteAfter.zones.length).toBe(2);
+    expect(siteAfter.routes.length).toBeGreaterThanOrEqual(1);
+    expect(siteAfter.devices.length).toBe(2);
+    expect(siteAfter.dxfLines!.length).toBeGreaterThan(4);
+  });
+
+  it('decodes native AutoCAD .DWG database entities (closed LWPOLYLINE 0x200, radian ARC, rotated INSERT blocks, Vietnamese Unicode text) into Kubo CAD pipeline', () => {
+    expect(isDwgFileName('tong-mat-bang.DWG')).toBe(true);
+    expect(isCadFileName('tong-mat-bang.dwg')).toBe(true);
+    expect(isCadFileName('plan.dxf')).toBe(true);
+    expect(detectModelFormat('camera_bracket.dwg')).toBe('dxf');
+
+    const dwgHeaderBytes = new TextEncoder().encode('AC1032\0\0\0\0').buffer;
+    const dxfHeaderBytes = new TextEncoder().encode('  0\nSECTION\n').buffer;
+    expect(isDwgBinaryBuffer(dwgHeaderBytes)).toBe(true);
+    expect(isDwgBinaryBuffer(dxfHeaderBytes)).toBe(false);
+
+    expect(cleanDwgText('{\\fArial;NH\\U+00C0 KHO K1\\PDI\\U+1EC6N T\\U+00CDCH 800m2}')).toBe(
+      'NHÀ KHO K1 DIỆN TÍCH 800m2'
+    );
+
+    const mockDb = {
+      header: { INSUNITS: 6 },
+      tables: {
+        BLOCK_RECORD: {
+          entries: [
+            {
+              name: 'CAM_BLOCK',
+              flags: 0,
+              basePoint: { x: 0, y: 0, z: 0 },
+              layout: '',
+              insertionUnits: 6,
+              explodability: 1,
+              scalability: 1,
+              entities: [
+                {
+                  type: 'LINE',
+                  layer: '0',
+                  startPoint: { x: 0, y: 0, z: 0 },
+                  endPoint: { x: 2, y: 0, z: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      entities: [
+        // Warehouse building as closed LWPOLYLINE using DWG native 0x200 closed flag (40m x 20m = 800m2)
+        {
+          type: 'LWPOLYLINE',
+          layer: 'KHO_NHA',
+          flag: 0x200,
+          numberOfVertices: 4,
+          elevation: 0,
+          thickness: 0,
+          extrusionDirection: { x: 0, y: 0, z: 1 },
+          vertices: [
+            { id: 0, x: 0, y: 0, bulge: 0 },
+            { id: 1, x: 40, y: 0, bulge: 0 },
+            { id: 2, x: 40, y: 20, bulge: 0 },
+            { id: 3, x: 0, y: 20, bulge: 0 },
+          ],
+        },
+        // 90-degree door swing arc stored in radians by LibreDWG
+        {
+          type: 'ARC',
+          layer: 'CUA',
+          center: { x: 10, y: 0, z: 0 },
+          radius: 1.0,
+          startAngle: 0,
+          endAngle: Math.PI / 2,
+          thickness: 0,
+          extrusionDirection: { x: 0, y: 0, z: 1 },
+        },
+        // MTEXT room label with Unicode escape
+        {
+          type: 'MTEXT',
+          layer: 'CHU_THICH',
+          insertionPoint: { x: 20, y: 10, z: 0 },
+          textHeight: 1.2,
+          text: 'NH\\U+00C0 KHO K1',
+        },
+        // INSERT block rotated by 90 degrees (PI/2 radians) at (50, 5)
+        {
+          type: 'INSERT',
+          layer: 'THIET_BI',
+          name: 'CAM_BLOCK',
+          insertionPoint: { x: 50, y: 5, z: 0 },
+          xScale: 1,
+          yScale: 1,
+          zScale: 1,
+          rotation: Math.PI / 2,
+          columnCount: 1,
+          rowCount: 1,
+          columnSpacing: 0,
+          rowSpacing: 0,
+          attribs: [
+            {
+              type: 'ATTRIB',
+              layer: 'THIET_BI',
+              tag: 'CODE',
+              text: {
+                text: 'CAM-01',
+                startPoint: { x: 50, y: 5 },
+                textHeight: 0.5,
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as DwgDatabase;
+
+    const doc = convertDwgDatabaseToParsedDxf(mockDb);
+    expect(doc.insUnits).toBe('m');
+    expect(doc.layers).toEqual(['CHU_THICH', 'CUA', 'KHO_NHA', 'THIET_BI']);
+    expect(doc.polygons.length).toBe(1);
+    expect(doc.polygons[0].closed).toBe(true);
+    expect(doc.arcs.length).toBe(1);
+    expect(doc.arcs[0].spanDeg).toBeCloseTo(90, 1);
+    expect(doc.texts.map((t) => t.text)).toContain('NHÀ KHO K1');
+    expect(doc.texts.map((t) => t.text)).toContain('CAM-01');
+
+    // Rotated INSERT block line (0,0)->(2,0) rotated +90 deg at (50,5) -> (50,5)->(50,7)
+    const camSeg = doc.segments.find((s) => s.layer === 'THIET_BI');
+    expect(camSeg).toBeDefined();
+    expect(camSeg!.start.x).toBeCloseTo(50, 3);
+    expect(camSeg!.start.y).toBeCloseTo(5, 3);
+    expect(camSeg!.end.x).toBeCloseTo(50, 3);
+    expect(camSeg!.end.y).toBeCloseTo(7, 3);
+
+    // Downstream Site Masterplan building massing extractor produces 1 building (800 m²) directly from DWG!
+    const zones = extractSiteZonesFromDxf(doc, { unitOverride: 'm' });
+    expect(zones.length).toBe(1);
+    expect(zones[0].plannedAreaM2).toBeCloseTo(800, 1);
+    expect(zones[0].code).toBe('K1');
+    expect(zones[0].group).toBe('warehouse');
+
+    // Real-world complex DWG site plan:
+    // - Bogus $INSUNITS=4 (mm) while actually drafted in meters (span ~220m)
+    // - Warehouse drawn with LOOSE LINES + central roof ridge line (T-junction vertices of degree 3!)
+    // - Guard house as closed LWPOLYLINE labeled "NHÀ BẢO VỆ"
+    // - Right-side stacked "BẢNG THỐNG KÊ" table cells (must be rejected!)
+    const complexDwgDb = {
+      header: { INSUNITS: 4 }, // Bogus mm header on meter-drafted site map!
+      tables: { BLOCK_RECORD: { entries: [] } },
+      entities: [
+        // Outer compound boundary (220m x 140m)
+        {
+          type: 'LWPOLYLINE',
+          layer: 'NHA_KHO',
+          flag: 0x200,
+          numberOfVertices: 4,
+          elevation: 0,
+          thickness: 0,
+          vertices: [
+            { id: 0, x: 0, y: 0, bulge: 0 },
+            { id: 1, x: 220, y: 0, bulge: 0 },
+            { id: 2, x: 220, y: 140, bulge: 0 },
+            { id: 3, x: 0, y: 140, bulge: 0 },
+          ],
+        },
+        // Building 1: Warehouse K15 drawn with loose LINEs + T-junction roof ridge line (40m x 20m)
+        { type: 'LINE', layer: 'NHA_KHO', startPoint: { x: 20, y: 80, z: 0 }, endPoint: { x: 60, y: 80, z: 0 } },
+        { type: 'LINE', layer: 'NHA_KHO', startPoint: { x: 60, y: 80, z: 0 }, endPoint: { x: 60, y: 100, z: 0 } },
+        { type: 'LINE', layer: 'NHA_KHO', startPoint: { x: 60, y: 100, z: 0 }, endPoint: { x: 20, y: 100, z: 0 } },
+        { type: 'LINE', layer: 'NHA_KHO', startPoint: { x: 20, y: 100, z: 0 }, endPoint: { x: 20, y: 80, z: 0 } },
+        // Canopy / wing line touching corner (makes vertex degree = 3!)
+        { type: 'LINE', layer: 'NHA_KHO', startPoint: { x: 60, y: 90, z: 0 }, endPoint: { x: 66, y: 90, z: 0 } },
+        { type: 'MTEXT', layer: 'CHU_THICH', insertionPoint: { x: 40, y: 90, z: 0 }, textHeight: 1.5, text: 'NHÀ KHO K15' },
+
+        // Building 2: Guard house (10m x 6m = 60m2) as closed LWPOLYLINE
+        {
+          type: 'LWPOLYLINE',
+          layer: 'NHA_KHO',
+          flag: 0x200,
+          numberOfVertices: 4,
+          elevation: 0,
+          thickness: 0,
+          vertices: [
+            { id: 0, x: 20, y: 20, bulge: 0 },
+            { id: 1, x: 30, y: 20, bulge: 0 },
+            { id: 2, x: 30, y: 26, bulge: 0 },
+            { id: 3, x: 20, y: 26, bulge: 0 },
+          ],
+        },
+        { type: 'TEXT', layer: 'CHU_THICH', startPoint: { x: 25, y: 23 }, textHeight: 1.0, text: 'NHÀ BẢO VỆ' },
+
+        // Blue fiber cable route (ACI colorIndex 5, chained 2-segment L-path)
+        { type: 'LINE', layer: 'CAP_QUANG', colorIndex: 5, startPoint: { x: 60, y: 90, z: 0 }, endPoint: { x: 110, y: 90, z: 0 } },
+        { type: 'LINE', layer: 'CAP_QUANG', colorIndex: 5, startPoint: { x: 110, y: 90, z: 0 }, endPoint: { x: 110, y: 30, z: 0 } },
+
+        // Two red camera symbols (ACI colorIndex 1 small circles)
+        { type: 'CIRCLE', layer: 'CAMERA', colorIndex: 1, center: { x: 62, y: 82, z: 0 }, radius: 1.0, thickness: 0, extrusionDirection: { x: 0, y: 0, z: 1 } },
+        { type: 'CIRCLE', layer: 'CAMERA', colorIndex: 1, center: { x: 32, y: 26, z: 0 }, radius: 1.0, thickness: 0, extrusionDirection: { x: 0, y: 0, z: 1 } },
+
+        // Right-side BẢNG THỐNG KÊ legend table (5 stacked rows at x=165..215 -> MUST be excluded!)
+        { type: 'MTEXT', layer: 'CHU_THICH', insertionPoint: { x: 185, y: 120, z: 0 }, textHeight: 1.5, text: 'BẢNG THỐNG KÊ' },
+        ...[0, 1, 2, 3, 4].map((row) => ({
+          type: 'LWPOLYLINE',
+          layer: 'NHA_KHO',
+          flag: 0x200,
+          numberOfVertices: 4,
+          elevation: 0,
+          thickness: 0,
+          vertices: [
+            { id: 0, x: 165, y: 20 + row * 12, bulge: 0 },
+            { id: 1, x: 215, y: 20 + row * 12, bulge: 0 },
+            { id: 2, x: 215, y: 32 + row * 12, bulge: 0 },
+            { id: 3, x: 165, y: 32 + row * 12, bulge: 0 },
+          ],
+        })),
+      ],
+    } as unknown as DwgDatabase;
+
+    const complexDoc = convertDwgDatabaseToParsedDxf(complexDwgDb);
+    const detailed = extractSiteZonesFromDxfDetailed(complexDoc, {
+      unitOverride: 'auto',
+      excludeRightLegend: true,
+    });
+    // Auto unit sanity check fixes bogus mm header -> m!
+    expect(detailed.detectedUnit).toBe('m');
+    expect(detailed.widthMeters).toBeCloseTo(220, 1);
+    // Rejects outer compound fence AND all 5 right-side schedule table cells -> keeps exactly the 2 real buildings!
+    expect(detailed.zones.length).toBe(2);
+    expect(detailed.zones.some((z) => z.code === 'K15' && z.group === 'warehouse')).toBe(true);
+    expect(detailed.zones.some((z) => z.group === 'utility' && /bảo vệ/i.test(z.name))).toBe(true);
+
+    // Full-parity CAD extractor produces buildings + chained blue cable route + clustered red camera devices + vector lines!
+    const fullCad = extractSitePlanFromCadDoc(complexDoc, {
+      unitOverride: 'auto',
+      excludeRightLegend: true,
+      extractBuildings: true,
+      extractBlueCables: true,
+      extractRedDevices: true,
+      extractVectorSketch: true,
+    });
+    expect(fullCad.zones.length).toBe(2);
+    expect(fullCad.routes.length).toBe(1);
+    expect(fullCad.routes[0].points.length).toBeGreaterThanOrEqual(3);
+    expect(fullCad.devices.length).toBe(2);
+    expect(fullCad.dxfLines.length).toBeGreaterThan(6);
+    expect(fullCad.previewOverlays.buildingPolys.length).toBe(2);
+    expect(fullCad.previewOverlays.routeLines.length).toBe(1);
+    expect(fullCad.previewOverlays.devicePoints.length).toBe(2);
+  });
+
+  it('supports full manual Site Masterplan construction (boundary fence, roads, exact WxDxH buildings, duplicate, rotate & resize)', () => {
+    useKuboStore.getState().createBlankProject({ name: 'Xây khu thủ công' });
+    useKuboStore.getState().enterSiteMasterplan();
+
+    // 1. One-click blank manual campus scaffold (perimeter fence + central road)
+    useKuboStore.getState().createBlankManualSite({ width: 120, depth: 80 });
+    let site = useKuboStore.getState().project.site!;
+    expect(site.paths?.length).toBe(2);
+    expect(site.paths?.some((p) => p.type === 'fence' && p.closed)).toBe(true);
+    expect(site.paths?.some((p) => p.type === 'road' && p.width === 7)).toBe(true);
+
+    // 2. Add exact W x D x H warehouse manually
+    const k1 = useKuboStore.getState().addSiteZoneByDimensions({
+      code: 'K1',
+      group: 'warehouse',
+      width: 30,
+      depth: 16,
+      height: 8.0,
+    });
+    expect(k1).not.toBeNull();
+    expect(k1!.code).toBe('K1');
+    expect(k1!.plannedAreaM2).toBeCloseTo(480, 1);
+    expect(k1!.heightMeters).toBe(8.0);
+
+    // 3. Duplicate warehouse -> auto-increments code K2 & shifts cleanly
+    const k2 = useKuboStore.getState().duplicateSiteZone(k1!.id);
+    expect(k2).not.toBeNull();
+    expect(k2!.code).toBe('K2');
+
+    // 4. Resize K2 to 40m x 20m (= 800 m²) and rotate 90°
+    useKuboStore.getState().resizeSiteZone(k2!.id, 40, 20);
+    useKuboStore.getState().rotateSiteZone(k2!.id, Math.PI / 2);
+    const updatedK2 = useKuboStore.getState().project.site!.zones.find((z) => z.id === k2!.id)!;
+    expect(updatedK2.plannedAreaM2).toBeCloseTo(800, 1);
+
+    // 5. Add a custom L-shaped polygon building + extra internal road, then update & delete road
+    const lPoly = useKuboStore.getState().addSiteZonePolygon([
+      { x: -40, y: -30 },
+      { x: -10, y: -30 },
+      { x: -10, y: -20 },
+      { x: -25, y: -20 },
+      { x: -25, y: -10 },
+      { x: -40, y: -10 },
+    ]);
+    expect(lPoly).not.toBeNull();
+    expect(lPoly!.plannedAreaM2).toBeCloseTo(450, 1);
+
+    const branchRoad = useKuboStore.getState().addSitePath(
+      'road',
+      [
+        { x: 0, y: 0 },
+        { x: 40, y: 0 },
+      ],
+      { width: 6, closed: false }
+    );
+    expect(branchRoad).not.toBeNull();
+    useKuboStore.getState().updateSitePath(branchRoad!.id, { width: 8 });
+    site = useKuboStore.getState().project.site!;
+    expect(site.paths?.find((p) => p.id === branchRoad!.id)?.width).toBe(8);
+    useKuboStore.getState().deleteSitePath(branchRoad!.id);
+    expect(useKuboStore.getState().project.site!.paths?.length).toBe(2);
   });
 });

@@ -94,6 +94,48 @@ export interface GeminiFloorplanAnalysis {
   roomLabels: GeminiFloorplanRoomLabel[];
 }
 
+export interface GeminiSitePlanBuildingSpec {
+  code: string;
+  name: string;
+  group: 'warehouse' | 'residential' | 'technical' | 'utility' | 'outdoor';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  heightMeters?: number;
+}
+
+export interface GeminiSitePlanRouteSpec {
+  type: 'fiber_optic' | 'control_cable' | 'cat6_utp' | 'power_cable' | 'conduit_hdpe';
+  name?: string;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface GeminiSitePlanDeviceSpec {
+  type:
+    | 'network_rack'
+    | 'env_cabinet'
+    | 'central_cabinet'
+    | 'dome_camera'
+    | 'bullet_camera'
+    | 'temp_humidity_sensor'
+    | 'gas_sensor'
+    | 'rfid_reader'
+    | 'rfid_antenna'
+    | 'manhole';
+  code?: string;
+  name?: string;
+  x: number;
+  y: number;
+}
+
+export interface GeminiSitePlanAnalysis {
+  summary: string;
+  buildings: GeminiSitePlanBuildingSpec[];
+  routes: GeminiSitePlanRouteSpec[];
+  devices: GeminiSitePlanDeviceSpec[];
+}
+
 export type Ai3dProxyRequest =
   | {
       action: 'gemini_analyze';
@@ -102,6 +144,11 @@ export type Ai3dProxyRequest =
     }
   | {
       action: 'gemini_floorplan';
+      apiKey: string;
+      imageDataUrl: string;
+    }
+  | {
+      action: 'gemini_siteplan';
       apiKey: string;
       imageDataUrl: string;
     }
@@ -881,6 +928,191 @@ export async function callGeminiFloorplanApi(
     'Không tìm thấy model Gemini khả dụng để đọc mặt bằng.'
   );
   return normalizeGeminiFloorplanAnalysis(parsedJson);
+}
+
+const VALID_SITE_GROUPS = new Set(['warehouse', 'residential', 'technical', 'utility', 'outdoor']);
+const VALID_ROUTE_TYPES = new Set([
+  'fiber_optic',
+  'control_cable',
+  'cat6_utp',
+  'power_cable',
+  'conduit_hdpe',
+]);
+const VALID_DEVICE_TYPES = new Set([
+  'network_rack',
+  'env_cabinet',
+  'central_cabinet',
+  'dome_camera',
+  'bullet_camera',
+  'temp_humidity_sensor',
+  'gas_sensor',
+  'rfid_reader',
+  'rfid_antenna',
+  'manhole',
+]);
+
+export function normalizeGeminiSitePlanAnalysis(raw: unknown): GeminiSitePlanAnalysis {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const summary =
+    typeof obj.summary === 'string' && obj.summary.trim()
+      ? obj.summary.trim()
+      : 'AI Gemini đã phác dựng Tổng mặt bằng khu vực.';
+
+  let maxCoord = 0;
+  const scanNum = (v: unknown) => {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > maxCoord) maxCoord = n;
+  };
+  if (Array.isArray(obj.buildings)) {
+    for (const b of obj.buildings) {
+      if (!b || typeof b !== 'object') continue;
+      const r = b as Record<string, unknown>;
+      scanNum(r.x);
+      scanNum(r.y);
+      scanNum(r.w);
+      scanNum(r.h);
+    }
+  }
+  if (Array.isArray(obj.devices)) {
+    for (const d of obj.devices) {
+      if (!d || typeof d !== 'object') continue;
+      const r = d as Record<string, unknown>;
+      scanNum(r.x);
+      scanNum(r.y);
+    }
+  }
+  const divisor = maxCoord > 1.5 ? 1000 : 1;
+  const c01 = (v: unknown): number | null => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, Math.min(1, n / divisor));
+  };
+
+  const buildings: GeminiSitePlanBuildingSpec[] = [];
+  if (Array.isArray(obj.buildings)) {
+    for (const item of obj.buildings.slice(0, 60)) {
+      if (!item || typeof item !== 'object') continue;
+      const b = item as Record<string, unknown>;
+      const x = c01(b.x);
+      const y = c01(b.y);
+      const w = c01(b.w);
+      const h = c01(b.h);
+      if (x === null || y === null || w === null || h === null || w < 0.01 || h < 0.01) continue;
+      const rawGroup = String(b.group ?? 'warehouse').toLowerCase();
+      const group = (VALID_SITE_GROUPS.has(rawGroup)
+        ? rawGroup
+        : 'warehouse') as GeminiSitePlanBuildingSpec['group'];
+      const heightVal = Number(b.heightMeters);
+      buildings.push({
+        code: typeof b.code === 'string' && b.code.trim() ? b.code.trim().slice(0, 16) : `K${buildings.length + 1}`,
+        name: typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 48) : `Nhà kho K${buildings.length + 1}`,
+        group,
+        x,
+        y,
+        w: Math.min(1 - x, w),
+        h: Math.min(1 - y, h),
+        heightMeters: Number.isFinite(heightVal) && heightVal >= 1.5 && heightVal <= 25 ? heightVal : undefined,
+      });
+    }
+  }
+
+  const routes: GeminiSitePlanRouteSpec[] = [];
+  if (Array.isArray(obj.routes)) {
+    for (const item of obj.routes.slice(0, 30)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (!Array.isArray(r.points)) continue;
+      const pts: Array<{ x: number; y: number }> = [];
+      for (const p of r.points.slice(0, 40)) {
+        if (!p || typeof p !== 'object') continue;
+        const po = p as Record<string, unknown>;
+        const x = c01(po.x);
+        const y = c01(po.y);
+        if (x !== null && y !== null) pts.push({ x, y });
+      }
+      if (pts.length < 2) continue;
+      const rawType = String(r.type ?? 'fiber_optic').toLowerCase();
+      const type = (VALID_ROUTE_TYPES.has(rawType)
+        ? rawType
+        : 'fiber_optic') as GeminiSitePlanRouteSpec['type'];
+      routes.push({
+        type,
+        name: typeof r.name === 'string' ? r.name.trim().slice(0, 48) : undefined,
+        points: pts,
+      });
+    }
+  }
+
+  const devices: GeminiSitePlanDeviceSpec[] = [];
+  if (Array.isArray(obj.devices)) {
+    for (const item of obj.devices.slice(0, 90)) {
+      if (!item || typeof item !== 'object') continue;
+      const d = item as Record<string, unknown>;
+      const x = c01(d.x);
+      const y = c01(d.y);
+      if (x === null || y === null) continue;
+      const rawType = String(d.type ?? 'bullet_camera').toLowerCase();
+      const type = (VALID_DEVICE_TYPES.has(rawType)
+        ? rawType
+        : 'bullet_camera') as GeminiSitePlanDeviceSpec['type'];
+      devices.push({
+        type,
+        code: typeof d.code === 'string' ? d.code.trim().slice(0, 16) : undefined,
+        name: typeof d.name === 'string' ? d.name.trim().slice(0, 48) : undefined,
+        x,
+        y,
+      });
+    }
+  }
+
+  return { summary, buildings, routes, devices };
+}
+
+const GEMINI_SITEPLAN_PROMPT = `You are an expert Vietnamese industrial campus & ELV site masterplan CAD digitizer.
+Analyze this site masterplan drawing image and extract ALL buildings/warehouses, cable trunk routes (e.g. blue fiber-optic cables), and ELV/CCTV/rack/manhole devices on the map area.
+IMPORTANT: Completely IGNORE the right-side or bottom legend/title table when placing buildings/devices (ONLY read the legend to understand symbol meanings and building names!).
+Use INTEGER IMAGE GRID COORDINATES [0..1000] where (0,0) is TOP-LEFT and (1000,1000) is BOTTOM-RIGHT of the ENTIRE image.
+
+Return ONLY valid JSON matching this schema:
+{
+  "summary": "Tóm tắt ngắn tiếng Việt số nhà kho, tuyến cáp và thiết bị nhận diện được.",
+  "buildings": [
+    { "code": "K1", "name": "Nhà kho K1", "group": "warehouse", "x": 180, "y": 240, "w": 95, "h": 42, "heightMeters": 6.5 }
+  ],
+  "routes": [
+    { "type": "fiber_optic", "name": "Tuyến cáp quang trục chính", "points": [{ "x": 300, "y": 150 }, { "x": 300, "y": 720 }] }
+  ],
+  "devices": [
+    { "type": "bullet_camera", "code": "CAM-01", "name": "Camera ngoài trời 01", "x": 280, "y": 210 }
+  ]
+}
+
+Allowed building groups: "warehouse", "residential", "technical", "utility", "outdoor".
+Allowed route types: "fiber_optic", "control_cable", "cat6_utp", "power_cable", "conduit_hdpe".
+Allowed device types: "network_rack", "env_cabinet", "central_cabinet", "dome_camera", "bullet_camera", "temp_humidity_sensor", "gas_sensor", "rfid_reader", "rfid_antenna", "manhole".
+Preserve exact visible Vietnamese building codes/names (K1, K2, Nhà chỉ huy, Trạm biến áp, etc.).`;
+
+export async function callGeminiSitePlanApi(
+  apiKey: string,
+  imageDataUrl: string
+): Promise<GeminiSitePlanAnalysis> {
+  const cleanKey = sanitizeApiKey(apiKey);
+  if (!cleanKey) {
+    throw new ProxyHttpError('Vui lòng nhập Gemini API Key.', 400);
+  }
+  const parsedImg = parseDataUrl(imageDataUrl);
+  if (!parsedImg) {
+    throw new ProxyHttpError('Dữ liệu ảnh không hợp lệ (cần Base64 PNG/JPG/WEBP).', 400);
+  }
+  const parsedJson = await runGeminiVisionJsonRequest(
+    cleanKey,
+    [
+      { text: GEMINI_SITEPLAN_PROMPT },
+      { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.base64 } },
+    ],
+    'Không tìm thấy model Gemini khả dụng để phân tích Tổng mặt bằng.'
+  );
+  return normalizeGeminiSitePlanAnalysis(parsedJson);
 }
 
 export async function callGeminiRefineCadApi(
@@ -1678,6 +1910,14 @@ export async function handleAi3dProxyRequest(req: Ai3dProxyRequest): Promise<Ai3
         return { status: 400, kind: 'json', body: { ok: false, error: 'Vui lòng nhập Gemini API Key.' } };
       }
       const result = await callGeminiFloorplanApi(req.apiKey, req.imageDataUrl);
+      return { status: 200, kind: 'json', body: { ok: true, result } };
+    }
+
+    if (req.action === 'gemini_siteplan') {
+      if (!req.apiKey?.trim()) {
+        return { status: 400, kind: 'json', body: { ok: false, error: 'Vui lòng nhập Gemini API Key.' } };
+      }
+      const result = await callGeminiSitePlanApi(req.apiKey, req.imageDataUrl);
       return { status: 200, kind: 'json', body: { ok: true, result } };
     }
 

@@ -7,15 +7,21 @@ import {
   ArrowRight,
   ArrowUp,
   Bluetooth,
+  Building2,
+  Cable,
   Columns3,
+  Cpu,
   DoorOpen,
+  Fence,
   Grid2x2,
   Hand,
+  ImagePlus,
   Layers,
   LayoutGrid,
   MapPin,
   MousePointer2,
   PenTool,
+  Route,
   Ruler,
   ScanLine,
   Square,
@@ -60,6 +66,33 @@ const TOOL_GROUPS: Array<{ name: string; items: ToolDef[] }> = [
   },
 ];
 
+const SITE_TOOL_GROUPS: Array<{ name: string; items: ToolDef[] }> = [
+  {
+    name: 'Điều hướng',
+    items: [
+      { id: 'select', label: 'Chọn & Chỉnh sửa trên Tổng mặt bằng', short: 'Chọn', shortcut: 'V', icon: <MousePointer2 className="w-4 h-4" /> },
+      { id: 'pan', label: 'Di chuyển Tổng mặt bằng', short: 'Kéo', shortcut: 'H', icon: <Hand className="w-4 h-4" /> },
+    ],
+  },
+  {
+    name: 'Phân khu & ELV',
+    items: [
+      { id: 'site_zone', label: 'Vẽ Hạng mục / Tòa nhà / Nhà kho (Chữ nhật hoặc Đa giác)', short: 'Nhà/Kho', shortcut: 'B', icon: <Building2 className="w-4 h-4" /> },
+      { id: 'site_road', label: 'Vẽ Đường nội bộ / Lối xe chạy', short: 'Đường', shortcut: 'R', icon: <Route className="w-4 h-4" /> },
+      { id: 'site_fence', label: 'Vẽ Tường rào / Ranh giới khu đất', short: 'Ranh giới', shortcut: 'F', icon: <Fence className="w-4 h-4" /> },
+      { id: 'site_device', label: 'Đặt Thiết bị ELV (Camera / Tủ Rack / Cảm biến / Hố ga)', short: 'Thiết bị', shortcut: 'E', icon: <Cpu className="w-4 h-4" /> },
+      { id: 'site_cable', label: 'Vẽ Tuyến cáp quang / CAT6 / Điều khiển tự tính mét', short: 'Tuyến cáp', shortcut: 'L', icon: <Cable className="w-4 h-4" /> },
+    ],
+  },
+  {
+    name: 'Khảo sát',
+    items: [
+      { id: 'measure', label: 'Thước đo khoảng cách 2 điểm (m)', short: 'Đo', shortcut: 'M', icon: <Ruler className="w-4 h-4" /> },
+      { id: 'pin', label: 'Ghim hiện trường khu vực', short: 'Ghim', shortcut: 'P', icon: <MapPin className="w-4 h-4" /> },
+    ],
+  },
+];
+
 const FLAT_MOBILE_TOOLS: ToolDef[] = TOOL_GROUPS.flatMap((g) => g.items);
 const PRIMARY_MOBILE_TOOL_IDS: EditorTool[] = ['select', 'wall', 'room', 'furniture'];
 const PRIMARY_MOBILE_TOOLS: ToolDef[] = PRIMARY_MOBILE_TOOL_IDS.map(
@@ -68,10 +101,14 @@ const PRIMARY_MOBILE_TOOLS: ToolDef[] = PRIMARY_MOBILE_TOOL_IDS.map(
 
 export const ToolPalette: React.FC = () => {
   const {
+    workspaceScope,
     activeTool,
     setActiveTool,
     furniturePanelOpen,
     setFurniturePanelOpen,
+    siteInfraPanelOpen,
+    setSiteInfraPanelOpen,
+    setSiteUnderlayModalOpen,
     laserPanelOpen,
     setLaserPanelOpen,
     setScanModalOpen,
@@ -80,10 +117,14 @@ export const ToolPalette: React.FC = () => {
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
+      workspaceScope: s.workspaceScope,
       activeTool: s.activeTool,
       setActiveTool: s.setActiveTool,
       furniturePanelOpen: s.furniturePanelOpen,
       setFurniturePanelOpen: s.setFurniturePanelOpen,
+      siteInfraPanelOpen: s.siteInfraPanelOpen,
+      setSiteInfraPanelOpen: s.setSiteInfraPanelOpen,
+      setSiteUnderlayModalOpen: s.setSiteUnderlayModalOpen,
       laserPanelOpen: s.laserPanelOpen,
       setLaserPanelOpen: s.setLaserPanelOpen,
       setScanModalOpen: s.setScanModalOpen,
@@ -93,11 +134,20 @@ export const ToolPalette: React.FC = () => {
     }))
   );
 
+  const isSiteMode = workspaceScope === 'site';
+  const activeToolGroups = isSiteMode ? SITE_TOOL_GROUPS : TOOL_GROUPS;
+
   const handleSelectTool = (toolId: EditorTool) => {
     if (toolId === 'furniture') {
       const nextOpen = activeTool === 'furniture' ? !furniturePanelOpen : true;
       setFurniturePanelOpen(nextOpen);
       setActiveTool('furniture');
+      return;
+    }
+    if (toolId === 'site_device' || toolId === 'site_cable') {
+      const nextOpen = activeTool === toolId ? !siteInfraPanelOpen : true;
+      setSiteInfraPanelOpen(nextOpen);
+      setActiveTool(toolId);
       return;
     }
     setActiveTool(toolId);
@@ -150,12 +200,17 @@ export const ToolPalette: React.FC = () => {
       {/* Desktop & Tablet Left Vertical CAD Tool Rail (compact height fits 768p laptops cleanly; bottom field tools always pinned) */}
       <aside className="hidden md:flex flex-col border-r border-surface-border bg-surface-panel z-20 select-none w-[70px] shrink-0 overflow-hidden">
         <div className="flex-1 min-h-0 overflow-y-auto py-1.5 px-1.5 flex flex-col items-center gap-0.5">
-          {TOOL_GROUPS.map((group, gIdx) => (
+          {activeToolGroups.map((group, gIdx) => (
             <React.Fragment key={group.name}>
               {gIdx > 0 && <div className="w-8 h-px bg-surface-border my-1 shrink-0" />}
               <div className="flex flex-col items-center gap-0.5 w-full">
                 {group.items.map((tool) => {
                   const active = activeTool === tool.id;
+                  const isLibOpen =
+                    (tool.id === 'furniture' && furniturePanelOpen) ||
+                    ((tool.id === 'site_device' || tool.id === 'site_cable') &&
+                      siteInfraPanelOpen &&
+                      active);
                   return (
                     <button
                       key={tool.id}
@@ -163,8 +218,8 @@ export const ToolPalette: React.FC = () => {
                       onClick={() => handleSelectTool(tool.id)}
                       title={`${tool.label} (${tool.shortcut})`}
                       className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
-                        active || (tool.id === 'furniture' && furniturePanelOpen)
-                          ? tool.id === 'furniture'
+                        active || isLibOpen
+                          ? tool.id === 'furniture' || tool.id === 'site_device'
                             ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-500/35'
                             : 'bg-brand-600 text-white shadow-sm ring-2 ring-brand-500/35'
                           : 'text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary'
@@ -180,31 +235,45 @@ export const ToolPalette: React.FC = () => {
           ))}
         </div>
 
-        {/* Pinned Bottom Group: Field Capture Devices (always visible even on short laptop screens) */}
+        {/* Pinned Bottom Group: Field Capture Devices or Site Underlay/DXF Trigger */}
         <div className="shrink-0 flex flex-col items-center gap-1 w-full py-1.5 px-1.5 border-t border-surface-border bg-surface-panel">
-          <button
-            type="button"
-            onClick={() => setScanModalOpen(true)}
-            title="Quét Camera 3D / Nhập file LiDAR RoomPlan (.json)"
-            className="w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
-          >
-            <ScanLine className="w-4 h-4" />
-            <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
-          </button>
+          {isSiteMode ? (
+            <button
+              type="button"
+              onClick={() => setSiteUnderlayModalOpen(true)}
+              title="Nạp nền Tổng mặt bằng khu vực (.PNG / .JPG / AutoCAD .DWG / .DXF)"
+              className="w-14 h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-400 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/30"
+            >
+              <ImagePlus className="w-4 h-4" />
+              <span className="text-[9.5px] font-semibold leading-none">Nền Khu</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(true)}
+                title="Quét Camera 3D / Nhập file LiDAR RoomPlan (.json)"
+                className="w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
+              >
+                <ScanLine className="w-4 h-4" />
+                <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setLaserPanelOpen(!laserPanelOpen)}
-            title="Nhập kích thước từng cạnh tường (Hỗ trợ số đo từ thước Laser)"
-            className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
-              laserPanelOpen
-                ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
-                : 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25'
-            }`}
-          >
-            <Bluetooth className="w-4 h-4" />
-            <span className="text-[10px] font-semibold leading-none">Nhập số</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setLaserPanelOpen(!laserPanelOpen)}
+                title="Nhập kích thước từng cạnh tường (Hỗ trợ số đo từ thước Laser)"
+                className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
+                  laserPanelOpen
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                    : 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25'
+                }`}
+              >
+                <Bluetooth className="w-4 h-4" />
+                <span className="text-[10px] font-semibold leading-none">Nhập số</span>
+              </button>
+            </>
+          )}
         </div>
       </aside>
 

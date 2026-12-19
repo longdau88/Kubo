@@ -5,10 +5,18 @@ import { TopBar } from './components/TopBar';
 import { DesignBar } from './components/DesignBar';
 import { ToolPalette } from './components/ToolPalette';
 import { FurnitureLibraryPanel } from './components/FurnitureLibraryPanel';
+import { SiteInfraLibraryPanel } from './components/SiteInfraLibraryPanel';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
+import { SiteCanvas2D } from './components/SiteCanvas2D';
+import { SiteViewport3D } from './components/SiteViewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
+import { SiteInspectorBOQPanel } from './components/SiteInspectorBOQPanel';
 import { useKuboStore } from './store/useKuboStore';
+
+const SiteUnderlayModal = lazy(() =>
+  import('./components/SiteUnderlayModal').then((m) => ({ default: m.SiteUnderlayModal }))
+);
 
 const CameraScanModal = lazy(() =>
   import('./components/CameraScanModal').then((m) => ({ default: m.CameraScanModal }))
@@ -28,6 +36,7 @@ const FloorplanImportModal = lazy(() =>
 
 export const App: React.FC = () => {
   const {
+    workspaceScope,
     viewMode,
     sunlightMode,
     toastMessage,
@@ -36,12 +45,14 @@ export const App: React.FC = () => {
     importModelModalOpen,
     floorplanImportModalOpen,
     underlayPanelOpen,
+    siteUnderlayModalOpen,
     undo,
     redo,
     saveCurrentProject,
     setActiveTool,
   } = useKuboStore(
     useShallow((s) => ({
+      workspaceScope: s.workspaceScope,
       viewMode: s.viewMode,
       sunlightMode: s.sunlightMode,
       toastMessage: s.toastMessage,
@@ -50,6 +61,7 @@ export const App: React.FC = () => {
       importModelModalOpen: s.importModelModalOpen,
       floorplanImportModalOpen: s.floorplanImportModalOpen,
       underlayPanelOpen: s.underlayPanelOpen,
+      siteUnderlayModalOpen: s.siteUnderlayModalOpen,
       undo: s.undo,
       redo: s.redo,
       saveCurrentProject: s.saveCurrentProject,
@@ -128,17 +140,42 @@ export const App: React.FC = () => {
         const state = useKuboStore.getState();
         if (state.selection) {
           e.preventDefault();
-          if (state.selection.type === 'wall') state.deleteWall(state.selection.id);
-          else if (state.selection.type === 'opening') state.deleteOpening(state.selection.id);
-          else if (state.selection.type === 'pin') state.deletePin(state.selection.id);
-          else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
-          else if (state.selection.type === 'structure') state.deleteStructure(state.selection.id);
+          if (state.workspaceScope === 'site') {
+            if (state.selection.type === 'site_zone') state.deleteSiteZone(state.selection.id);
+            else if (state.selection.type === 'site_device') state.deleteSiteDevice(state.selection.id);
+            else if (state.selection.type === 'site_cable') state.deleteSiteCableRoute(state.selection.id);
+            else if (state.selection.type === 'site_path') state.deleteSitePath(state.selection.id);
+            else if (state.selection.type === 'pin') state.deleteSitePin(state.selection.id);
+          } else {
+            if (state.selection.type === 'wall') state.deleteWall(state.selection.id);
+            else if (state.selection.type === 'opening') state.deleteOpening(state.selection.id);
+            else if (state.selection.type === 'pin') state.deletePin(state.selection.id);
+            else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
+            else if (state.selection.type === 'structure') state.deleteStructure(state.selection.id);
+          }
         }
         return;
       }
 
       if (e.key === ' ') {
         const state = useKuboStore.getState();
+        if (state.workspaceScope === 'site') {
+          if (state.activeTool === 'site_device') {
+            e.preventDefault();
+            state.rotateSiteDevicePlacement();
+            return;
+          }
+          if (state.selection?.type === 'site_device') {
+            e.preventDefault();
+            state.rotateSiteDevice(state.selection.id, Math.PI / 4);
+            return;
+          }
+          if (state.selection?.type === 'site_zone') {
+            e.preventDefault();
+            state.rotateSiteZone(state.selection.id, Math.PI / 12);
+            return;
+          }
+        }
         if (state.activeTool === 'furniture') {
           e.preventDefault();
           state.rotateFurniturePlacement();
@@ -166,6 +203,29 @@ export const App: React.FC = () => {
         const nextOpen = state.activeTool === 'furniture' ? !state.furniturePanelOpen : true;
         state.setFurniturePanelOpen(nextOpen);
         state.setActiveTool('furniture');
+        return;
+      }
+
+      const stateNow = useKuboStore.getState();
+      if (stateNow.workspaceScope === 'site') {
+        const siteKeyMap: Record<string, Parameters<typeof setActiveTool>[0]> = {
+          v: 'select',
+          h: 'pan',
+          b: 'site_zone',
+          r: 'site_road',
+          f: 'site_fence',
+          e: 'site_device',
+          l: 'site_cable',
+          m: 'measure',
+          p: 'pin',
+        };
+        const siteTool = siteKeyMap[e.key.toLowerCase()];
+        if (siteTool) {
+          if (siteTool === 'site_device' || siteTool === 'site_cable') {
+            stateNow.setSiteInfraPanelOpen(true);
+          }
+          setActiveTool(siteTool);
+        }
         return;
       }
 
@@ -201,7 +261,7 @@ export const App: React.FC = () => {
 
       <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         <ToolPalette />
-        <FurnitureLibraryPanel />
+        {workspaceScope === 'site' ? <SiteInfraLibraryPanel /> : <FurnitureLibraryPanel />}
 
         {/* Central Adaptive Workspace (keep 2D & 3D mounted across view switches to preserve camera & WebGL context) */}
         <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -213,15 +273,15 @@ export const App: React.FC = () => {
             }`}
           >
             <div className={`min-w-0 min-h-0 h-full ${viewMode === '3d' ? 'hidden' : ''}`}>
-              <Canvas2D />
+              {workspaceScope === 'site' ? <SiteCanvas2D /> : <Canvas2D />}
             </div>
             <div className={`min-w-0 min-h-0 h-full ${viewMode === '2d' ? 'hidden' : ''}`}>
-              <Viewport3D />
+              {workspaceScope === 'site' ? <SiteViewport3D /> : <Viewport3D />}
             </div>
           </div>
         </main>
 
-        <InspectorBOQPanel />
+        {workspaceScope === 'site' ? <SiteInspectorBOQPanel /> : <InspectorBOQPanel />}
       </div>
 
       <Suspense fallback={null}>
@@ -230,6 +290,7 @@ export const App: React.FC = () => {
         {importModelModalOpen && <ImportModelModal />}
         {floorplanImportModalOpen && <FloorplanImportModal />}
         {underlayPanelOpen && <BlueprintUnderlayPanel />}
+        {siteUnderlayModalOpen && <SiteUnderlayModal />}
       </Suspense>
 
       {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}

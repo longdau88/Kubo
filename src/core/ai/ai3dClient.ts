@@ -5,6 +5,7 @@ import {
   callGeminiDatasheetApi,
   callGeminiFloorplanApi,
   callGeminiRefineCadApi,
+  callGeminiSitePlanApi,
   type Ai3dProvider,
   type GeminiCadPartSpec,
   type GeminiDatasheetAnalysis,
@@ -12,6 +13,7 @@ import {
   type GeminiFloorplanOpeningSpec,
   type GeminiFloorplanRoomLabel,
   type GeminiFloorplanWallSpec,
+  type GeminiSitePlanAnalysis,
 } from './ai3dProxyHandler';
 import type { NormalizedCropRect } from '../schema/kuboSchema';
 
@@ -367,6 +369,56 @@ export async function analyzeFloorplanWithGemini(
     throw new DOMException('Aborted', 'AbortError');
   }
   return callGeminiFloorplanApi(key, imageDataUrl);
+}
+
+/**
+ * Analyze a campus / industrial Site Masterplan image with Gemini Vision via `/api/ai-3d`
+ * to extract named 3D buildings, cable routes, and ELV/CCTV devices.
+ */
+export async function analyzeSitePlanWithGemini(
+  imageDataUrl: string,
+  geminiApiKey: string,
+  signal?: AbortSignal
+): Promise<GeminiSitePlanAnalysis> {
+  const key = geminiApiKey.trim();
+  if (!key) {
+    throw new Error('Vui lòng nhập Gemini API Key trước khi phác dựng bằng AI.');
+  }
+
+  try {
+    const res = await fetch('/api/ai-3d', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        action: 'gemini_siteplan',
+        apiKey: key,
+        imageDataUrl,
+      }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        result?: GeminiSitePlanAnalysis;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.result) {
+        throw new Error(json.error || `Lỗi phân tích Tổng mặt bằng Gemini (HTTP ${res.status})`);
+      }
+      return json.result;
+    }
+  } catch (err) {
+    if (!isFetchNetworkError(err)) {
+      throw err;
+    }
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  return callGeminiSitePlanApi(key, imageDataUrl);
 }
 
 function orientGeometryAlongAxis(geo: THREE.BufferGeometry, axis: 'x' | 'y' | 'z'): void {

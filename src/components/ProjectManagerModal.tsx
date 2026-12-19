@@ -60,6 +60,7 @@ export const ProjectManagerModal: React.FC = () => {
     deleteSavedProject,
     importProjectJson,
     loadSampleProject,
+    loadSampleCompoundProject,
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
@@ -75,6 +76,7 @@ export const ProjectManagerModal: React.FC = () => {
       deleteSavedProject: s.deleteSavedProject,
       importProjectJson: s.importProjectJson,
       loadSampleProject: s.loadSampleProject,
+      loadSampleCompoundProject: s.loadSampleCompoundProject,
       showToast: s.showToast,
     }))
   );
@@ -385,26 +387,51 @@ export const ProjectManagerModal: React.FC = () => {
                 )}
               </div>
 
-              {/* Optional Demo Template */}
-              <div className="pt-3 border-t border-surface-border flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
-                    <Home className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-ink-primary">Muốn xem thử mẫu có sẵn?</div>
-                    <div className="text-[11px] text-ink-muted truncate">
-                      Nạp căn hộ mẫu 2PN (54 m², đầy đủ cửa & ghim hiện trường)
+              {/* Optional Demo Templates */}
+              <div className="pt-3 border-t border-surface-border space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-brand-500/12 text-brand-500 flex items-center justify-center shrink-0">
+                      <Layers className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-ink-primary">
+                        Mẫu Tổng mặt bằng Phân khu Kho (K61)
+                      </div>
+                      <div className="text-[11px] text-ink-muted truncate">
+                        8 nhà kho/chỉ huy, tuyến cáp quang, hố ga, camera & cảm biến ELV
+                      </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={loadSampleCompoundProject}
+                    className="h-8 px-3 rounded-lg border border-brand-500/40 bg-brand-500/10 hover:bg-brand-600 hover:text-white text-brand-400 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                  >
+                    Mở Phân khu
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={loadSampleProject}
-                  className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-600 hover:text-white text-emerald-500 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
-                >
-                  Mở mẫu 2PN
-                </button>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Home className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-ink-primary">Mẫu Căn hộ 2PN nội thất</div>
+                      <div className="text-[11px] text-ink-muted truncate">
+                        Căn hộ 54 m², đầy đủ tường, cửa, nội thất 3D & ghim hiện trường
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={loadSampleProject}
+                    className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-600 hover:text-white text-emerald-500 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                  >
+                    Mở mẫu 2PN
+                  </button>
+                </div>
               </div>
             </div>
           )}

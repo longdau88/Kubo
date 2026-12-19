@@ -29,6 +29,7 @@ export interface DxfSegment {
   start: DxfVec3;
   end: DxfVec3;
   layer: string;
+  colorIndex?: number;
   fromClosedPoly?: boolean;
   isArc?: boolean;
 }
@@ -46,6 +47,7 @@ export interface DxfPolygon {
   points: DxfVec3[];
   closed: boolean;
   layer: string;
+  colorIndex?: number;
 }
 
 export interface DxfFace3D {
@@ -70,6 +72,7 @@ interface LwPolyVertex {
 interface RawDxfEntity {
   type: string;
   layer: string;
+  colorIndex?: number;
   start?: DxfVec3;
   end?: DxfVec3;
   lwVerts?: LwPolyVertex[];
@@ -283,10 +286,15 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
     if (type === 'LINE') {
       const s: DxfVec3 = { x: 0, y: 0, z: 0 };
       const e: DxfVec3 = { x: 0, y: 0, z: 0 };
+      let colorIndex: number | undefined;
       while (i < pairs.length && pairs[i].code !== 0) {
         const { code, value } = pairs[i];
         const num = parseFloat(value);
         if (code === 8) layer = value || '0';
+        else if (code === 62) {
+          const ci = Math.abs(parseInt(value, 10));
+          if (ci >= 1 && ci <= 255) colorIndex = ci;
+        }
         else if (code === 10) s.x = num || 0;
         else if (code === 20) s.y = num || 0;
         else if (code === 30) s.z = num || 0;
@@ -295,18 +303,23 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
         else if (code === 31) e.z = num || 0;
         i++;
       }
-      return { entity: { type, layer, start: s, end: e }, nextIdx: i };
+      return { entity: { type, layer, colorIndex, start: s, end: e }, nextIdx: i };
     }
 
     if (type === 'LWPOLYLINE') {
       const lwVerts: LwPolyVertex[] = [];
       let closed = false;
       let elev = 0;
+      let colorIndex: number | undefined;
       let current: LwPolyVertex | null = null;
       while (i < pairs.length && pairs[i].code !== 0) {
         const { code, value } = pairs[i];
         const num = parseFloat(value);
         if (code === 8) layer = value || '0';
+        else if (code === 62) {
+          const ci = Math.abs(parseInt(value, 10));
+          if (ci >= 1 && ci <= 255) colorIndex = ci;
+        }
         else if (code === 70) closed = (parseInt(value, 10) & 1) === 1;
         else if (code === 38) elev = num || 0;
         else if (code === 10) {
@@ -323,7 +336,7 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
       if (elev !== 0) {
         lwVerts.forEach((v) => (v.z = elev));
       }
-      return { entity: { type, layer, lwVerts, closed }, nextIdx: i };
+      return { entity: { type, layer, colorIndex, lwVerts, closed }, nextIdx: i };
     }
 
     if (type === 'POLYLINE') {
@@ -643,7 +656,7 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
       const b = mapPt(ent.end);
       if (Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) > 1e-5) {
         layerSet.add(layer);
-        segments.push({ start: a, end: b, layer });
+        segments.push({ start: a, end: b, layer, colorIndex: ent.colorIndex });
       }
       return;
     }
@@ -659,12 +672,12 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
             mapped[0].x - mapped[mapped.length - 1].x,
             mapped[0].y - mapped[mapped.length - 1].y
           ) < 1e-3);
-      polygons.push({ points: mapped, closed: isClosed, layer });
+      polygons.push({ points: mapped, closed: isClosed, layer, colorIndex: ent.colorIndex });
       for (let i = 0; i < mapped.length - 1; i++) {
-        segments.push({ start: mapped[i], end: mapped[i + 1], layer, fromClosedPoly: isClosed });
+        segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex: ent.colorIndex, fromClosedPoly: isClosed });
       }
       if (isClosed && mapped.length >= 3) {
-        segments.push({ start: mapped[mapped.length - 1], end: mapped[0], layer, fromClosedPoly: true });
+        segments.push({ start: mapped[mapped.length - 1], end: mapped[0], layer, colorIndex: ent.colorIndex, fromClosedPoly: true });
       }
       return;
     }
@@ -683,7 +696,7 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
         );
       }
       layerSet.add(layer);
-      polygons.push({ points: pts, closed: true, layer });
+      polygons.push({ points: pts, closed: true, layer, colorIndex: ent.colorIndex });
       return;
     }
 

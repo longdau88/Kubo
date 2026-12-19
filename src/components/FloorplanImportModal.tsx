@@ -42,11 +42,11 @@ import {
 import {
   extractFloorplanFromDxf,
   getDxfSheetPreview,
-  parseDxfText,
   selectDefaultFloorplanLayers,
   type DxfFloorplanResult,
   type ParsedDxfDocument,
 } from '../core/models/dxfImporter';
+import { isCadFileName, parseCadFileToDxfDoc } from '../core/models/dwgImporter';
 import {
   buildFloorplanFromGeminiAnalysis,
   extractFloorplanFromImageUrl,
@@ -142,6 +142,7 @@ export const FloorplanImportModal: React.FC = () => {
   const [targetMode, setTargetMode] = useState<TargetMode>('replace');
   const [editTool, setEditTool] = useState<EditTool>('none');
   const [isDragging, setIsDragging] = useState(false);
+  const [isParsingCad, setIsParsingCad] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Common architectural parameters
@@ -313,19 +314,12 @@ export const FloorplanImportModal: React.FC = () => {
     setError(null);
     const lower = file.name.trim().toLowerCase();
 
-    if (lower.endsWith('.dwg')) {
-      setError(
-        'File .DWG là định dạng nhị phân độc quyền của Autodesk. Trong AutoCAD, hãy chọn Save As → AutoCAD DXF (.dxf) rồi tải lên tại đây để dựng mặt bằng ngay.'
-      );
-      return;
-    }
-
-    if (lower.endsWith('.dxf')) {
+    if (isCadFileName(lower)) {
+      setIsParsingCad(true);
       try {
-        const text = await file.text();
-        const doc = parseDxfText(text);
+        const doc = await parseCadFileToDxfDoc(file);
         if (doc.segments.length === 0 && doc.polygons.length === 0) {
-          setError('File DXF không có nét vẽ hình học 2D nào (LINE, LWPOLYLINE, ARC).');
+          setError('File CAD không có nét vẽ hình học 2D nào (LINE, LWPOLYLINE, ARC).');
           return;
         }
         if (imageUrl && imageIsBlobUrl) URL.revokeObjectURL(imageUrl);
@@ -342,8 +336,14 @@ export const FloorplanImportModal: React.FC = () => {
         setDxfUnit('auto');
         setSelectedDxfLayers(selectDefaultFloorplanLayers(doc.layers));
         setPreviewTab('2d');
-      } catch {
-        setError('Không thể đọc dữ liệu từ file AutoCAD .DXF này.');
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể đọc dữ liệu từ file AutoCAD .DWG / .DXF này.'
+        );
+      } finally {
+        setIsParsingCad(false);
       }
       return;
     }
@@ -378,7 +378,7 @@ export const FloorplanImportModal: React.FC = () => {
       return;
     }
 
-    setError('Định dạng không hỗ trợ. Vui lòng chọn ảnh mặt bằng (.PNG, .JPG, .WEBP) hoặc file CAD (.DXF).');
+    setError('Định dạng không hỗ trợ. Vui lòng chọn ảnh mặt bằng (.PNG, .JPG, .WEBP) hoặc file CAD (.DWG, .DXF).');
   };
 
   const handleFileRef = useRef(handleFile);
@@ -1175,7 +1175,7 @@ export const FloorplanImportModal: React.FC = () => {
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-ink-primary truncate">
-                Import Bản vẽ Mặt bằng (Ảnh / AutoCAD .DXF) → Dựng Mặt bằng 2D & 3D
+                Import Bản vẽ Mặt bằng (Ảnh / AutoCAD .DWG / .DXF) → Dựng Mặt bằng 2D & 3D
               </h2>
               <p className="text-[11px] text-ink-muted truncate">
                 Khoanh vùng mặt bằng, tự động tách tường & cửa, xóa/thêm tường thừa trực tiếp trước khi dựng 3D
@@ -1227,19 +1227,29 @@ export const FloorplanImportModal: React.FC = () => {
                 }`}
               >
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center">
-                  <Upload className="w-7 h-7 text-brand-500" />
+                  {isParsingCad ? (
+                    <Loader2 className="w-7 h-7 text-brand-500 animate-spin" />
+                  ) : (
+                    <Upload className="w-7 h-7 text-brand-500" />
+                  )}
                 </div>
                 <div>
                   <div className="text-sm font-bold text-ink-primary">
-                    Kéo thả bản vẽ mặt bằng, chọn từ máy hoặc bấm{' '}
-                    <kbd className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-xs text-emerald-400">
-                      Ctrl + V
-                    </kbd>{' '}
-                    để dán ảnh
+                    {isParsingCad ? (
+                      'Đang giải mã bản vẽ AutoCAD (.DWG / .DXF)...'
+                    ) : (
+                      <>
+                        Kéo thả bản vẽ mặt bằng, chọn từ máy hoặc bấm{' '}
+                        <kbd className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-xs text-emerald-400">
+                          Ctrl + V
+                        </kbd>{' '}
+                        để dán ảnh
+                      </>
+                    )}
                   </div>
                   <p className="text-xs text-ink-muted mt-1 leading-relaxed max-w-xl mx-auto">
                     Hỗ trợ mặt bằng dạng <strong>Ảnh (.PNG, .JPG, .WEBP)</strong> — tự lọc nền màu & nội thất, nối khoảng hở cửa hoặc đọc bằng Gemini AI,
-                    và <strong>AutoCAD (.DXF)</strong> — khoanh vùng bản vẽ nhiều tầng, gộp nét đôi tường nhiều đoạn, nhận diện cửa (ARC), cột & tên phòng (TEXT/MTEXT).
+                    và <strong>AutoCAD (.DWG / .DXF)</strong> — khoanh vùng bản vẽ nhiều tầng, gộp nét đôi tường nhiều đoạn, nhận diện cửa (ARC), cột & tên phòng (TEXT/MTEXT).
                   </p>
                 </div>
 
@@ -1273,7 +1283,7 @@ export const FloorplanImportModal: React.FC = () => {
                     .PNG / .JPG / .WEBP (Ảnh mặt bằng)
                   </span>
                   <span className="px-2.5 py-0.5 rounded-md bg-brand-600/20 border border-brand-500/40 text-[10px] font-mono font-bold text-brand-400">
-                    .DXF (Bản vẽ CAD AutoCAD)
+                    .DWG / .DXF (Bản vẽ CAD AutoCAD)
                   </span>
                 </div>
               </div>
