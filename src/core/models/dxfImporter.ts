@@ -30,6 +30,8 @@ export interface DxfSegment {
   end: DxfVec3;
   layer: string;
   colorIndex?: number;
+  /** 24-bit AutoCAD TrueColor 0xRRGGBB when specified */
+  rgb?: number;
   fromClosedPoly?: boolean;
   isArc?: boolean;
 }
@@ -41,6 +43,8 @@ export interface DxfArc {
   radius: number;
   spanDeg: number;
   layer: string;
+  colorIndex?: number;
+  rgb?: number;
 }
 
 export interface DxfPolygon {
@@ -48,6 +52,29 @@ export interface DxfPolygon {
   closed: boolean;
   layer: string;
   colorIndex?: number;
+  rgb?: number;
+  isSolid?: boolean;
+}
+
+export interface DxfHatch {
+  points: DxfVec3[];
+  layer: string;
+  colorIndex?: number;
+  rgb?: number;
+  solidFill?: boolean;
+  patternName?: string;
+}
+
+export interface DxfInsertRef {
+  blockName: string;
+  position: DxfVec3;
+  rotationRad: number;
+  scaleX: number;
+  scaleY: number;
+  layer: string;
+  colorIndex?: number;
+  rgb?: number;
+  attribText?: string;
 }
 
 export interface DxfFace3D {
@@ -73,6 +100,7 @@ interface RawDxfEntity {
   type: string;
   layer: string;
   colorIndex?: number;
+  rgb?: number;
   start?: DxfVec3;
   end?: DxfVec3;
   lwVerts?: LwPolyVertex[];
@@ -109,6 +137,8 @@ export interface ParsedDxfDocument {
   faces3D: DxfFace3D[];
   arcs: DxfArc[];
   texts: DxfText[];
+  hatches?: DxfHatch[];
+  inserts?: DxfInsertRef[];
   layers: string[];
   has3DGeometry: boolean;
 }
@@ -629,6 +659,8 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
   const faces3D: DxfFace3D[] = [];
   const arcs: DxfArc[] = [];
   const texts: DxfText[] = [];
+  const hatches: DxfHatch[] = [];
+  const inserts: DxfInsertRef[] = [];
   const layerSet = new Set<string>();
 
   const cleanDxfText = (raw: string): string =>
@@ -801,7 +833,14 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
 
     if ((ent.type === 'SOLID' || ent.type === 'TRACE') && ent.faceVerts && ent.faceVerts.length >= 3) {
       layerSet.add(layer);
-      polygons.push({ points: ent.faceVerts.map(mapPt), closed: true, layer });
+      polygons.push({
+        points: ent.faceVerts.map(mapPt),
+        closed: true,
+        layer,
+        colorIndex: ent.colorIndex,
+        rgb: ent.rgb,
+        isSolid: true,
+      });
       return;
     }
 
@@ -826,9 +865,20 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
     }
 
     if (ent.type === 'INSERT' && ent.blockName && ent.insertPos && ent.scale) {
+      const rotRad = ((ent.rotationDeg ?? 0) * Math.PI) / 180;
+      layerSet.add(layer);
+      inserts.push({
+        blockName: ent.blockName,
+        position: mapPt(ent.insertPos),
+        rotationRad: rotRad,
+        scaleX: ent.scale.x || 1,
+        scaleY: ent.scale.y || 1,
+        layer,
+        colorIndex: ent.colorIndex,
+        rgb: ent.rgb,
+      });
       const block = blocks.get(ent.blockName);
       if (!block) return;
-      const rotRad = ((ent.rotationDeg ?? 0) * Math.PI) / 180;
       const nextXform = (v: DxfVec3) =>
         mapPt(transformPoint(v, block.basePoint, ent.insertPos!, ent.scale!, rotRad));
       for (const child of block.entities) {
@@ -862,6 +912,8 @@ export function parseDxfText(dxfText: string): ParsedDxfDocument {
     faces3D,
     arcs,
     texts,
+    hatches,
+    inserts,
     layers: Array.from(layerSet).sort(),
     has3DGeometry,
   };

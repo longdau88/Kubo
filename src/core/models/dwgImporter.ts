@@ -1,19 +1,27 @@
 import * as THREE from 'three';
 import type {
   Dwg3dFaceEntity,
+  DwgArcEdge,
   DwgArcEntity,
   DwgBlockRecordTableEntry,
   DwgCircleEntity,
   DwgDatabase,
+  DwgEdgeBoundaryPath,
+  DwgEllipseEdge,
   DwgEllipseEntity,
   DwgEntity,
+  DwgGradientHatchEntity,
+  DwgHatchEntityBase,
   DwgInsertEntity,
+  DwgLineEdge,
   DwgLineEntity,
   DwgLWPolylineEntity,
   DwgMTextEntity,
   DwgPolyline2dEntity,
   DwgPolyline3dEntity,
+  DwgPolylineBoundaryPath,
   DwgSolidEntity,
+  DwgSplineEdge,
   DwgSplineEntity,
   DwgTextEntity,
   LibreDwgEx,
@@ -22,6 +30,8 @@ import {
   parseDxfText,
   type DxfArc,
   type DxfFace3D,
+  type DxfHatch,
+  type DxfInsertRef,
   type DxfPolygon,
   type DxfSegment,
   type DxfText,
@@ -179,6 +189,8 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
   const faces3D: DxfFace3D[] = [];
   const arcs: DxfArc[] = [];
   const texts: DxfText[] = [];
+  const hatches: DxfHatch[] = [];
+  const inserts: DxfInsertRef[] = [];
   const layerSet = new Set<string>();
 
   // Index block definitions by uppercase name for INSERT expansion
@@ -191,14 +203,19 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
     blockMap.set(upper, blk);
   }
 
-  // Index layer default colors (for BYLAYER = 256 / undefined resolution)
+  // Index layer default colors (both ACI colorIndex and 24-bit TrueColor rgb)
   const layerColorMap = new Map<string, number>();
+  const layerRgbMap = new Map<string, number>();
   const layerEntries = db.tables?.LAYER?.entries ?? [];
   for (const lay of layerEntries) {
     if (!lay?.name) continue;
+    const key = lay.name.trim().toUpperCase();
     const ci = Math.abs(typeof lay.colorIndex === 'number' ? lay.colorIndex : 0);
     if (ci >= 1 && ci <= 255) {
-      layerColorMap.set(lay.name.trim().toUpperCase(), ci);
+      layerColorMap.set(key, ci);
+    }
+    if (typeof lay.color === 'number' && lay.color > 0 && lay.color <= 0xffffff) {
+      layerRgbMap.set(key, lay.color);
     }
   }
 
@@ -215,17 +232,32 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
     return overrideColor;
   };
 
+  const resolveRgb = (
+    ent: DwgEntity,
+    resolvedLayer: string,
+    overrideRgb?: number
+  ): number | undefined => {
+    const raw = typeof ent.color === 'number' && ent.color > 0 && ent.color <= 0xffffff ? ent.color : undefined;
+    if (raw) return raw;
+    const byLayer = layerRgbMap.get(resolvedLayer.toUpperCase());
+    if (byLayer) return byLayer;
+    return overrideRgb;
+  };
+
   const emitEntity = (
     ent: DwgEntity,
     xform?: (v: DxfVec3) => DxfVec3,
     overrideLayer?: string,
     depth = 0,
-    overrideColor?: number
+    overrideColor?: number,
+    overrideRgb?: number,
+    parentRotRad = 0
   ) => {
     if (!ent || depth > 5) return;
     const rawLayer = typeof ent.layer === 'string' && ent.layer.trim() ? ent.layer.trim() : '0';
     const layer = rawLayer === '0' && overrideLayer ? overrideLayer : rawLayer;
     const colorIndex = resolveColorIndex(ent, layer, overrideColor);
+    const rgb = resolveRgb(ent, layer, overrideRgb);
     const mapPt = (v: DxfVec3) => (xform ? xform(v) : v);
 
     switch (ent.type) {
@@ -236,7 +268,7 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
         const b = mapPt(toVec3(line.endPoint));
         if (Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) > 1e-5) {
           layerSet.add(layer);
-          segments.push({ start: a, end: b, layer, colorIndex });
+          segments.push({ start: a, end: b, layer, colorIndex, rgb });
         }
         return;
       }
@@ -264,9 +296,9 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
               mapped[0].x - mapped[mapped.length - 1].x,
               mapped[0].y - mapped[mapped.length - 1].y
             ) < 1e-3);
-        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex });
+        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex, rgb });
         for (let i = 0; i < mapped.length - 1; i++) {
-          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, fromClosedPoly: isClosed });
+          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, rgb, fromClosedPoly: isClosed });
         }
         if (isClosed && mapped.length >= 3) {
           segments.push({
@@ -274,6 +306,7 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
             end: mapped[0],
             layer,
             colorIndex,
+            rgb,
             fromClosedPoly: true,
           });
         }
@@ -283,7 +316,6 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
       case 'POLYLINE2D': {
         const poly = ent as DwgPolyline2dEntity;
         if (!Array.isArray(poly.vertices) || poly.vertices.length < 2) return;
-        // Skip polyface/3D mesh polylines that don't have normal 2D path semantics
         if (poly.flag & 64 || poly.flag & 16) return;
         const z = typeof poly.elevation === 'number' && Number.isFinite(poly.elevation) ? poly.elevation : 0;
         const closedFlag = Boolean((poly.flag & 1) || (poly.flag & 0x200));
@@ -304,9 +336,9 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
               mapped[0].x - mapped[mapped.length - 1].x,
               mapped[0].y - mapped[mapped.length - 1].y
             ) < 1e-3);
-        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex });
+        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex, rgb });
         for (let i = 0; i < mapped.length - 1; i++) {
-          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, fromClosedPoly: isClosed });
+          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, rgb, fromClosedPoly: isClosed });
         }
         if (isClosed && mapped.length >= 3) {
           segments.push({
@@ -314,6 +346,7 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
             end: mapped[0],
             layer,
             colorIndex,
+            rgb,
             fromClosedPoly: true,
           });
         }
@@ -334,9 +367,9 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
               mapped[0].y - mapped[mapped.length - 1].y,
               mapped[0].z - mapped[mapped.length - 1].z
             ) < 1e-3);
-        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex });
+        polygons.push({ points: mapped, closed: isClosed, layer, colorIndex, rgb });
         for (let i = 0; i < mapped.length - 1; i++) {
-          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, fromClosedPoly: isClosed });
+          segments.push({ start: mapped[i], end: mapped[i + 1], layer, colorIndex, rgb, fromClosedPoly: isClosed });
         }
         if (isClosed && mapped.length >= 3) {
           segments.push({
@@ -344,6 +377,7 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
             end: mapped[0],
             layer,
             colorIndex,
+            rgb,
             fromClosedPoly: true,
           });
         }
@@ -367,13 +401,14 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
           );
         }
         layerSet.add(layer);
-        polygons.push({ points: pts, closed: true, layer, colorIndex });
+        polygons.push({ points: pts, closed: true, layer, colorIndex, rgb });
         for (let i = 0; i < pts.length; i++) {
           segments.push({
             start: pts[i],
             end: pts[(i + 1) % pts.length],
             layer,
             colorIndex,
+            rgb,
             fromClosedPoly: true,
           });
         }
@@ -384,7 +419,6 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
         const arc = ent as DwgArcEntity;
         if (!arc.center || !(arc.radius > 1e-5)) return;
         const center = toVec3(arc.center);
-        // LibreDWG stores ARC startAngle & endAngle in radians
         const sRad = typeof arc.startAngle === 'number' && Number.isFinite(arc.startAngle) ? arc.startAngle : 0;
         let eRad = typeof arc.endAngle === 'number' && Number.isFinite(arc.endAngle) ? arc.endAngle : Math.PI * 2;
         while (eRad <= sRad) eRad += Math.PI * 2;
@@ -404,7 +438,7 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
         }
         layerSet.add(layer);
         for (let i = 0; i < pts.length - 1; i++) {
-          segments.push({ start: pts[i], end: pts[i + 1], layer, colorIndex, isArc: true });
+          segments.push({ start: pts[i], end: pts[i + 1], layer, colorIndex, rgb, isArc: true });
         }
         if (pts.length >= 2) {
           const mappedCenter = mapPt(center);
@@ -416,6 +450,8 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
             radius: scaledRadius,
             spanDeg,
             layer,
+            colorIndex,
+            rgb,
           });
         }
         return;
@@ -531,14 +567,99 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
           raw.length === 4 ? [raw[0], raw[1], raw[3], raw[2]] : [raw[0], raw[1], raw[2]];
         const pts = ordered.map((c) => mapPt(toVec3(c)));
         layerSet.add(layer);
-        polygons.push({ points: pts, closed: true, layer });
+        polygons.push({ points: pts, closed: true, layer, colorIndex, rgb, isSolid: true });
         for (let i = 0; i < pts.length; i++) {
           segments.push({
             start: pts[i],
             end: pts[(i + 1) % pts.length],
             layer,
+            colorIndex,
+            rgb,
             fromClosedPoly: true,
           });
+        }
+        return;
+      }
+
+      case 'HATCH': {
+        const h = ent as DwgHatchEntityBase & Partial<DwgGradientHatchEntity>;
+        if (!Array.isArray(h.boundaryPaths) || h.boundaryPaths.length === 0) return;
+        // Gradient hatches store their primary RGB inside gradientColors[0]
+        const gradRgb =
+          Array.isArray(h.gradientColors) && h.gradientColors[0]?.rgb
+            ? h.gradientColors[0].rgb
+            : undefined;
+        const gradCi =
+          Array.isArray(h.gradientColors) && h.gradientColors[0]?.colorIndex
+            ? Math.abs(h.gradientColors[0].colorIndex)
+            : undefined;
+        const hColorIdx = colorIndex ?? gradCi;
+        const hRgb = rgb ?? gradRgb;
+
+        for (const path of h.boundaryPaths) {
+          let loopPts: DxfVec3[] = [];
+          const polyPath = path as DwgPolylineBoundaryPath;
+          const edgePath = path as DwgEdgeBoundaryPath<
+            DwgLineEdge | DwgArcEdge | DwgEllipseEdge | DwgSplineEdge
+          >;
+
+          if (Array.isArray(polyPath.vertices) && polyPath.vertices.length >= 2) {
+            const bVerts: BulgeVertex[] = polyPath.vertices.map((v) => ({
+              x: typeof v.x === 'number' && Number.isFinite(v.x) ? v.x : 0,
+              y: typeof v.y === 'number' && Number.isFinite(v.y) ? v.y : 0,
+              z: 0,
+              bulge: typeof v.bulge === 'number' && Number.isFinite(v.bulge) ? v.bulge : 0,
+            }));
+            loopPts = expandBulgeVertices(bVerts, Boolean(polyPath.isClosed)).map(mapPt);
+          } else if (Array.isArray(edgePath.edges) && edgePath.edges.length > 0) {
+            const rawEdgePts: DxfVec3[] = [];
+            for (const edge of edgePath.edges) {
+              if (edge.type === 1) {
+                const le = edge as DwgLineEdge;
+                if (le.start) rawEdgePts.push(mapPt(toVec3(le.start)));
+                if (le.end) rawEdgePts.push(mapPt(toVec3(le.end)));
+              } else if (edge.type === 2) {
+                const ae = edge as DwgArcEdge;
+                if (!ae.center || !(ae.radius > 1e-5)) continue;
+                const sAng = ae.startAngle ?? 0;
+                let eAng = ae.endAngle ?? Math.PI * 2;
+                const ccw = ae.isCCW !== false;
+                if (ccw) {
+                  while (eAng <= sAng) eAng += Math.PI * 2;
+                } else {
+                  while (eAng >= sAng) eAng -= Math.PI * 2;
+                }
+                const steps = Math.max(6, Math.min(24, Math.round((Math.abs(eAng - sAng) / Math.PI) * 12)));
+                for (let k = 0; k <= steps; k++) {
+                  const ang = sAng + ((eAng - sAng) * k) / steps;
+                  rawEdgePts.push(
+                    mapPt({
+                      x: ae.center.x + Math.cos(ang) * ae.radius,
+                      y: ae.center.y + Math.sin(ang) * ae.radius,
+                      z: 0,
+                    })
+                  );
+                }
+              } else if (edge.type === 4) {
+                const se = edge as DwgSplineEdge;
+                const src = se.fitDatum?.length ? se.fitDatum : se.controlPoints ?? [];
+                for (const p of src) rawEdgePts.push(mapPt(toVec3(p)));
+              }
+            }
+            loopPts = rawEdgePts;
+          }
+
+          if (loopPts.length >= 3) {
+            layerSet.add(layer);
+            hatches.push({
+              points: loopPts,
+              layer,
+              colorIndex: hColorIdx,
+              rgb: hRgb,
+              solidFill: h.solidFill === 1 || h.gradientFlag === 1,
+              patternName: h.patternName,
+            });
+          }
         }
         return;
       }
@@ -576,12 +697,14 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
       case 'INSERT': {
         const ins = ent as DwgInsertEntity;
         // Extract any ATTRIB texts attached directly to the INSERT
+        const attribParts: string[] = [];
         if (Array.isArray(ins.attribs)) {
           for (const attr of ins.attribs) {
             const tb = attr?.text;
             const rawText = typeof tb === 'string' ? tb : tb?.text ?? '';
             const cleaned = cleanDwgText(rawText);
             if (!cleaned) continue;
+            attribParts.push(cleaned);
             const pos2d = (typeof tb === 'object' && tb ? tb.startPoint ?? tb.endPoint : undefined) ?? ins.insertionPoint;
             if (!pos2d) continue;
             const attrLayer =
@@ -604,18 +727,14 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
         }
 
         if (!ins.name) return;
-        const block = blockMap.get(ins.name.toUpperCase());
-        if (!block || !Array.isArray(block.entities) || block.entities.length === 0) return;
-
-        const base = toVec3(block.basePoint);
         const insPos = toVec3(ins.insertionPoint);
         const scale: DxfVec3 = {
           x: typeof ins.xScale === 'number' && Number.isFinite(ins.xScale) && ins.xScale !== 0 ? ins.xScale : 1,
           y: typeof ins.yScale === 'number' && Number.isFinite(ins.yScale) && ins.yScale !== 0 ? ins.yScale : 1,
           z: typeof ins.zScale === 'number' && Number.isFinite(ins.zScale) && ins.zScale !== 0 ? ins.zScale : 1,
         };
-        // LibreDWG stores INSERT rotation in radians
         const rotRad = typeof ins.rotation === 'number' && Number.isFinite(ins.rotation) ? ins.rotation : 0;
+        const worldRotRad = parentRotRad + rotRad;
 
         const cols = Math.max(1, Math.min(20, ins.columnCount || 1));
         const rows = Math.max(1, Math.min(20, ins.rowCount || 1));
@@ -623,6 +742,9 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
         const rowSpacing = typeof ins.rowSpacing === 'number' ? ins.rowSpacing : 0;
         const cosR = Math.cos(rotRad);
         const sinR = Math.sin(rotRad);
+
+        const block = blockMap.get(ins.name.toUpperCase());
+        const base = block ? toVec3(block.basePoint) : { x: 0, y: 0, z: 0 };
 
         for (let c = 0; c < cols; c++) {
           for (let r = 0; r < rows; r++) {
@@ -633,12 +755,27 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
               y: insPos.y + dxLocal * sinR + dyLocal * cosR,
               z: insPos.z,
             };
-            const localXform = (v: DxfVec3) => {
-              const transformed = transformPoint(v, base, cellPos, scale, rotRad);
-              return xform ? xform(transformed) : transformed;
-            };
-            for (const child of block.entities) {
-              emitEntity(child, localXform, layer, depth + 1, colorIndex);
+            const worldCellPos = mapPt(cellPos);
+            layerSet.add(layer);
+            inserts.push({
+              blockName: ins.name,
+              position: worldCellPos,
+              rotationRad: worldRotRad,
+              scaleX: scale.x,
+              scaleY: scale.y,
+              layer,
+              colorIndex,
+              rgb,
+              attribText: attribParts.length > 0 ? attribParts.join(' ') : undefined,
+            });
+            if (block && Array.isArray(block.entities) && block.entities.length > 0) {
+              const localXform = (v: DxfVec3) => {
+                const transformed = transformPoint(v, base, cellPos, scale, rotRad);
+                return xform ? xform(transformed) : transformed;
+              };
+              for (const child of block.entities) {
+                emitEntity(child, localXform, layer, depth + 1, colorIndex, rgb, worldRotRad);
+              }
             }
           }
         }
@@ -679,6 +816,8 @@ export function convertDwgDatabaseToParsedDxf(db: DwgDatabase): ParsedDxfDocumen
     faces3D,
     arcs,
     texts,
+    hatches,
+    inserts,
     layers: Array.from(layerSet).sort((a, b) => a.localeCompare(b)),
     has3DGeometry,
   };

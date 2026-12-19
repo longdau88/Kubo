@@ -1864,4 +1864,200 @@ describe('Kubo BIM-lite Core Engines', () => {
     useKuboStore.getState().deleteSitePath(branchRoad!.id);
     expect(useKuboStore.getState().project.site!.paths?.length).toBe(2);
   });
+
+  it('extracts ELV devices (INSERT blocks) and exact Camera FOV cones (direction, angle, range) from both DWG HATCH/TrueColor and raster pink FOV images', () => {
+    // 1. DWG with HATCH red TrueColor camera FOV cones + INSERT blocks (Bullet Camera, Network Rack, Manhole)
+    const dwgWithFovDb = {
+      header: { INSUNITS: 6 },
+      tables: {
+        LAYER: {
+          entries: [
+            { name: 'NHA_KHO', colorIndex: 7, color: 0 },
+            { name: 'AN_NINH', colorIndex: 1, color: 0xef4444 },
+            { name: 'HA_TANG', colorIndex: 4, color: 0 },
+          ],
+        },
+        BLOCK_RECORD: { entries: [] },
+      },
+      entities: [
+        // Warehouse building (40m x 20m)
+        {
+          type: 'LWPOLYLINE',
+          layer: 'NHA_KHO',
+          flag: 0x200,
+          numberOfVertices: 4,
+          elevation: 0,
+          thickness: 0,
+          vertices: [
+            { id: 0, x: 0, y: 0, bulge: 0 },
+            { id: 1, x: 40, y: 0, bulge: 0 },
+            { id: 2, x: 40, y: 20, bulge: 0 },
+            { id: 3, x: 0, y: 20, bulge: 0 },
+          ],
+        },
+        // Camera 1: INSERT block + red TrueColor HATCH FOV cone pointing RIGHT (+X, 60 deg, 25m range)
+        {
+          type: 'INSERT',
+          layer: 'AN_NINH',
+          name: 'CAM_NGOAI_TROI',
+          insertionPoint: { x: 42, y: 10, z: 0 },
+          xScale: 1,
+          yScale: 1,
+          zScale: 1,
+          rotation: 0,
+          columnCount: 1,
+          rowCount: 1,
+          columnSpacing: 0,
+          rowSpacing: 0,
+          color: 0xef4444,
+        },
+        {
+          type: 'HATCH',
+          layer: 'AN_NINH',
+          solidFill: 1,
+          patternName: 'SOLID',
+          color: 0xef4444,
+          numberOfBoundaryPaths: 1,
+          boundaryPaths: [
+            {
+              boundaryPathTypeFlag: 2,
+              hasBulge: false,
+              isClosed: true,
+              numberOfVertices: 3,
+              vertices: [
+                { x: 42, y: 10, bulge: 0 },
+                { x: 42 + 25 * Math.cos(Math.PI / 6), y: 10 + 25 * Math.sin(Math.PI / 6), bulge: 0 },
+                { x: 42 + 25 * Math.cos(-Math.PI / 6), y: 10 + 25 * Math.sin(-Math.PI / 6), bulge: 0 },
+              ],
+            },
+          ],
+        },
+        // Camera 2: Standalone red HATCH FOV cone pointing UP in CAD (= -Y in Kubo = -90 deg), 20m range, NO separate INSERT block!
+        {
+          type: 'HATCH',
+          layer: 'AN_NINH',
+          solidFill: 1,
+          patternName: 'SOLID',
+          colorIndex: 1,
+          numberOfBoundaryPaths: 1,
+          boundaryPaths: [
+            {
+              boundaryPathTypeFlag: 2,
+              hasBulge: false,
+              isClosed: true,
+              numberOfVertices: 3,
+              vertices: [
+                { x: 15, y: 22, bulge: 0 },
+                { x: 15 - 20 * Math.sin(Math.PI / 5), y: 22 + 20 * Math.cos(Math.PI / 5), bulge: 0 },
+                { x: 15 + 20 * Math.sin(Math.PI / 5), y: 22 + 20 * Math.cos(Math.PI / 5), bulge: 0 },
+              ],
+            },
+          ],
+        },
+        // Network Rack block inside warehouse
+        {
+          type: 'INSERT',
+          layer: 'HA_TANG',
+          name: 'TU_MANG_RACK',
+          insertionPoint: { x: 10, y: 10, z: 0 },
+          xScale: 1,
+          yScale: 1,
+          zScale: 1,
+          rotation: 0,
+          columnCount: 1,
+          rowCount: 1,
+          columnSpacing: 0,
+          rowSpacing: 0,
+        },
+        // Manhole block outside
+        {
+          type: 'INSERT',
+          layer: 'HA_TANG',
+          name: 'HO_GA_CAP',
+          insertionPoint: { x: 55, y: 5, z: 0 },
+          xScale: 1,
+          yScale: 1,
+          zScale: 1,
+          rotation: 0,
+          columnCount: 1,
+          rowCount: 1,
+          columnSpacing: 0,
+          rowSpacing: 0,
+        },
+      ],
+    } as unknown as DwgDatabase;
+
+    const cadDoc = convertDwgDatabaseToParsedDxf(dwgWithFovDb);
+    expect(cadDoc.hatches?.length).toBe(2);
+    expect(cadDoc.inserts?.length).toBe(3);
+
+    const extracted = extractSitePlanFromCadDoc(cadDoc, {
+      unitOverride: 'm',
+      excludeRightLegend: false,
+      extractBuildings: true,
+      extractBlueCables: true,
+      extractRedDevices: true,
+    });
+    // 1 warehouse building (FOV cones are NOT mistaken for buildings!)
+    expect(extracted.zones.length).toBe(1);
+    // 4 ELV devices: 2 cameras + 1 network_rack + 1 manhole!
+    expect(extracted.devices.length).toBe(4);
+    const cams = extracted.devices.filter((d) => d.type === 'bullet_camera' || d.type === 'dome_camera');
+    expect(cams.length).toBe(2);
+    expect(extracted.devices.some((d) => d.type === 'network_rack')).toBe(true);
+    expect(extracted.devices.some((d) => d.type === 'manhole')).toBe(true);
+    // Verify Camera 1 matched its 60° / 25m FOV cone pointing right (0 rad)
+    const camRight = cams.find((c) => Math.abs(c.rotation) < 0.25);
+    expect(camRight).toBeDefined();
+    expect(camRight!.fovDeg).toBeGreaterThanOrEqual(50);
+    expect(camRight!.fovDeg).toBeLessThanOrEqual(70);
+    expect(camRight!.fovRange).toBeCloseTo(25, 0);
+    // Verify Camera 2 spawned at standalone HATCH apex pointing upward (-PI/2 rad in Kubo)
+    const camUp = cams.find((c) => Math.abs(c.rotation + Math.PI / 2) < 0.25);
+    expect(camUp).toBeDefined();
+    expect(extracted.previewOverlays.deviceFovs?.length).toBe(2);
+
+    // 2. Raster image with red camera marker + translucent pink FOV cone pointing DOWN (+PI/2 rad)
+    const imgW = 160;
+    const imgH = 120;
+    const rgba = new Uint8ClampedArray(imgW * imgH * 4);
+    for (let i = 0; i < imgW * imgH; i++) {
+      rgba[i * 4] = 248;
+      rgba[i * 4 + 1] = 248;
+      rgba[i * 4 + 2] = 248;
+      rgba[i * 4 + 3] = 255;
+    }
+    // Translucent pink FOV triangle pointing DOWN from (60, 35) to y=80
+    for (let y = 38; y <= 78; y++) {
+      const halfSpan = Math.round((y - 35) * 0.58);
+      for (let x = 60 - halfSpan; x <= 60 + halfSpan; x++) {
+        const o = (y * imgW + x) * 4;
+        rgba[o] = 244;
+        rgba[o + 1] = 195;
+        rgba[o + 2] = 195;
+      }
+    }
+    // Bright red camera icon at apex (60, 35)
+    for (let y = 33; y <= 37; y++) {
+      for (let x = 58; x <= 62; x++) {
+        const o = (y * imgW + x) * 4;
+        rgba[o] = 235;
+        rgba[o + 1] = 25;
+        rgba[o + 2] = 25;
+      }
+    }
+    const imgRes = vectorizeSitePlanFromRGBA(rgba, imgW, imgH, {
+      widthMeters: 160,
+      heightMeters: 120,
+      excludeRightLegend: false,
+      extractBuildings: false,
+      extractBlueCables: false,
+      extractRedDevices: true,
+      extractVectorSketch: false,
+    });
+    expect(imgRes.devices.length).toBe(1);
+    expect(Math.abs(imgRes.devices[0].rotation - Math.PI / 2)).toBeLessThan(0.35);
+    expect(imgRes.devices[0].fovRange).toBeGreaterThan(25);
+    expect(imgRes.previewOverlays.deviceFovs?.length).toBe(1);
+  });
 });

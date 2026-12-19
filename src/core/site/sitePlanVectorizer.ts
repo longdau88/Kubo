@@ -56,6 +56,20 @@ export interface SiteVectorizeOptions {
   maxBuildingAreaM2?: number;
 }
 
+export interface SitePreviewDeviceFov {
+  /** Normalized [0..1] camera position */
+  x: number;
+  y: number;
+  /** Heading rotation in radians (0 = +X right, PI/2 = +Y down) */
+  rotation: number;
+  /** Horizontal FOV opening angle in degrees */
+  fovDeg: number;
+  /** Normalized radius relative to image width */
+  rangeNormX: number;
+  /** Normalized radius relative to image height */
+  rangeNormY: number;
+}
+
 export interface SiteVectorizeResult {
   zones: SiteZoneBuilding[];
   routes: CableRouteElement[];
@@ -67,6 +81,7 @@ export interface SiteVectorizeResult {
     buildingPolys: Array<{ code: string; points: Point2D[] }>;
     routeLines: Array<Point2D[]>;
     devicePoints: Point2D[];
+    deviceFovs?: SitePreviewDeviceFov[];
   };
   stats: {
     buildingCount: number;
@@ -587,6 +602,7 @@ export function vectorizeSitePlanFromRGBA(
   const faintWallMask = new Uint8Array(totalPx);  // For catching thin light-gray CAD building outlines!
   const blueMask = new Uint8Array(totalPx);
   const redMask = new Uint8Array(totalPx);
+  const pinkFovMask = new Uint8Array(totalPx);    // Translucent red/pink camera FOV cones on white/gray paper
 
   for (let y = 0; y < imgH; y++) {
     for (let x = 0; x < imgW; x++) {
@@ -607,6 +623,11 @@ export function vectorizeSitePlanFromRGBA(
       if (b >= 100 && b - r >= 40 && b - g >= 20) {
         blueMask[i] = 1;
         continue;
+      }
+
+      // Translucent pink / salmon / light-red camera FOV wedge pixels
+      if (r >= 120 && r - g >= 13 && r - b >= 13) {
+        pinkFovMask[i] = 1;
       }
 
       // Saturated RED/CRIMSON device markers
@@ -1000,9 +1021,10 @@ export function vectorizeSitePlanFromRGBA(
     }
   }
 
-  // ==================== C. EXTRACT RED / COLORED DEVICE MARKERS ====================
+  // ==================== C. EXTRACT RED / COLORED DEVICE MARKERS & CAMERA FOV CONES ====================
   const devices: InfraDeviceElement[] = [];
   const previewDevicePoints: Point2D[] = [];
+  const previewDeviceFovs: SitePreviewDeviceFov[] = [];
 
   if (extractRedDevices) {
     const dilatedRed = dilateBinary(redMask, imgW, imgH, 1);
@@ -1010,6 +1032,82 @@ export function vectorizeSitePlanFromRGBA(
     const queue = new Int32Array(totalPx);
     const camSpec = getInfraDeviceSpec('bullet_camera');
     let devIdx = 1;
+
+    // Estimates camera heading (rotation), opening angle (fovDeg) & range (m) from surrounding pink/red FOV cone!
+    const estimateImageCameraFov = (
+      cxPx: number,
+      cyPx: number
+    ): { rotationImg: number; fovDeg: number; fovRange: number; hasCone: boolean } => {
+      const bins = 36; // 10 deg per bin
+      const binCount = new Int32Array(bins);
+      const binMaxR = new Float32Array(bins);
+      const maxR = Math.min(160, Math.max(40, Math.round(Math.min(imgW, imgH) * 0.24)));
+      const minR = 5;
+      const step = maxR > 60 ? 2 : 1;
+
+      for (let dy = -maxR; dy <= maxR; dy += step) {
+        const py = Math.round(cyPx + dy);
+        if (py < mapY0 || py >= mapY1) continue;
+        for (let dx = -maxR; dx <= maxR; dx += step) {
+          const px = Math.round(cxPx + dx);
+          if (px < mapX0 || px >= mapX1) continue;
+          const dist = Math.hypot(dx, dy);
+          if (dist < minR || dist > maxR) continue;
+          if (!pinkFovMask[py * imgW + px]) continue;
+          let ang = Math.atan2(dy, dx);
+          if (ang < 0) ang += Math.PI * 2;
+          const b = Math.min(bins - 1, Math.floor((ang / (Math.PI * 2)) * bins));
+          binCount[b]++;
+          if (dist > binMaxR[b]) binMaxR[b] = dist;
+        }
+      }
+
+      let maxBin = 0;
+      let peakIdx = -1;
+      for (let b = 0; b < bins; b++) {
+        if (binCount[b] > maxBin) {
+          maxBin = binCount[b];
+          peakIdx = b;
+        }
+      }
+      if (peakIdx < 0 || maxBin < 4) {
+        return {
+          rotationImg: 0,
+          fovDeg: camSpec.defaultFovDeg ?? 65,
+          fovRange: camSpec.defaultFovRange ?? 24,
+          hasCone: false,
+        };
+      }
+
+      // Expand contiguous wedge around peakIdx where binCount >= 28% of peak
+      const thresh = Math.max(2, maxBin * 0.28);
+      let left = 0;
+      let right = 0;
+      while (left < 9 && binCount[(peakIdx - left - 1 + bins) % bins] >= thresh) left++;
+      while (right < 9 && binCount[(peakIdx + right + 1) % bins] >= thresh) right++;
+
+      const spanBins = left + right + 1;
+      let sinSum = 0;
+      let cosSum = 0;
+      const radii: number[] = [];
+      for (let k = -left; k <= right; k++) {
+        const b = (peakIdx + k + bins) % bins;
+        const w = binCount[b];
+        const midAng = ((b + 0.5) / bins) * Math.PI * 2;
+        sinSum += Math.sin(midAng) * w;
+        cosSum += Math.cos(midAng) * w;
+        if (binMaxR[b] > 0) radii.push(binMaxR[b]);
+      }
+      const rotImg = Math.atan2(sinSum, cosSum);
+      const fovDeg = Math.max(30, Math.min(135, Math.round(spanBins * 10)));
+      radii.sort((a, b) => a - b);
+      const rPx = radii.length > 0 ? radii[Math.floor(radii.length * 0.8)] : 32;
+      const fovRange = Math.max(
+        8,
+        Math.min(65, Math.round(rPx * ((metersPerPxX + metersPerPxY) * 0.5) * 10) / 10)
+      );
+      return { rotationImg: rotImg, fovDeg, fovRange, hasCone: true };
+    };
 
     for (let y = mapY0 + 1; y < mapY1 - 1; y++) {
       for (let x = mapX0 + 1; x < mapX1 - 1; x++) {
@@ -1055,9 +1153,9 @@ export function vectorizeSitePlanFromRGBA(
 
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
-        if (tail < 8 || bw > imgW * 0.06 || bh > imgH * 0.06) continue;
+        if (tail < 6 || bw > imgW * 0.08 || bh > imgH * 0.08) continue;
         const aspect = Math.max(bw / bh, bh / bw);
-        if (aspect > 3.2) continue;
+        if (aspect > 3.6) continue;
 
         const avgX = sumX / tail;
         const avgY = sumY / tail;
@@ -1066,10 +1164,15 @@ export function vectorizeSitePlanFromRGBA(
           continue;
         }
 
+        const fovEst = estimateImageCameraFov(avgX, avgY);
         const containingZoneId = findContainingZoneId(worldPt, zones);
         const type: InfraDeviceType = containingZoneId ? 'dome_camera' : 'bullet_camera';
         const spec = getInfraDeviceSpec(type);
         const code = `${spec.codePrefix}-${String(devIdx).padStart(2, '0')}`;
+        const worldRot = fovEst.rotationImg + (worldOpts.rotation || 0);
+        const finalFovDeg = fovEst.hasCone ? fovEst.fovDeg : (spec.defaultFovDeg ?? camSpec.defaultFovDeg ?? 65);
+        const finalFovRange = fovEst.hasCone ? fovEst.fovRange : (spec.defaultFovRange ?? camSpec.defaultFovRange ?? 24);
+
         devices.push({
           id: `dev-auto-${ts}-${devIdx}`,
           type,
@@ -1077,17 +1180,26 @@ export function vectorizeSitePlanFromRGBA(
           name: `${spec.shortName} ${code}`,
           position: worldPt,
           elevationOffset: spec.defaultElevation,
-          rotation: 0,
-          fovDeg: spec.defaultFovDeg ?? camSpec.defaultFovDeg,
-          fovRange: spec.defaultFovRange ?? camSpec.defaultFovRange,
+          rotation: worldRot,
+          fovDeg: finalFovDeg,
+          fovRange: finalFovRange,
           zoneId: containingZoneId,
           unitPrice: spec.defaultPriceVnd,
           phase: 'new',
-          note: 'Tự động tách từ ký hiệu đỏ trên bản vẽ',
+          note: fovEst.hasCone
+            ? `Tự động tách thiết bị & vùng camera (${finalFovDeg}°, ${finalFovRange}m)`
+            : 'Tự động tách từ ký hiệu đỏ trên bản vẽ',
         });
-        previewDevicePoints.push({
-          x: avgX / Math.max(1, imgW),
-          y: avgY / Math.max(1, imgH),
+        const nx = avgX / Math.max(1, imgW);
+        const ny = avgY / Math.max(1, imgH);
+        previewDevicePoints.push({ x: nx, y: ny });
+        previewDeviceFovs.push({
+          x: nx,
+          y: ny,
+          rotation: fovEst.rotationImg,
+          fovDeg: finalFovDeg,
+          rangeNormX: finalFovRange / Math.max(1, widthMeters),
+          rangeNormY: finalFovRange / Math.max(1, heightMeters),
         });
         devIdx++;
         if (devIdx > 90) break;
@@ -1137,6 +1249,7 @@ export function vectorizeSitePlanFromRGBA(
       buildingPolys: previewBuildingPolys,
       routeLines: previewRouteLines,
       devicePoints: previewDevicePoints,
+      deviceFovs: previewDeviceFovs,
     },
     stats: {
       buildingCount: zones.length,
@@ -1539,6 +1652,10 @@ export function extractSiteZonesFromDxfDetailed(
 
     const cleaned = simplifyClosedPolygon(worldPts, 0.2);
     if (cleaned.length < 3) continue;
+    // Skip red/colored camera FOV cones (triangles/sectors) so they are never mistaken for 3D buildings!
+    if ((isAciAccentColor(poly.colorIndex, poly.rgb) || poly.isSolid) && detectCameraFovCone(cleaned)) {
+      continue;
+    }
 
     const area = Math.round(polygonArea(cleaned) * 10) / 10;
     if (area < minBuildingAreaM2 || area > maxBuildingAreaM2) continue;
@@ -1567,7 +1684,9 @@ export function extractSiteZonesFromDxfDetailed(
   }
 
   // ==================== STAGE A2: EXACT VECTOR CLOSED LOOPS FROM LOOSE LINE SEGMENTS ====================
-  const structuralSegs = doc.segments.filter((s) => effectiveBuildingLayerSet.has(s.layer));
+  const structuralSegs = doc.segments.filter(
+    (s) => effectiveBuildingLayerSet.has(s.layer) && !isAciRed(s.colorIndex, s.rgb)
+  );
   if (structuralSegs.length >= 3) {
     const vKey = (x: number, y: number) => `${Math.round(x * 10)}:${Math.round(y * 10)}`;
     const adj = new Map<string, Array<{ nextKey: string; layer: string }>>();
@@ -2120,24 +2239,61 @@ export function buildSiteEntitiesFromGeminiAnalysis(
 const CAD_CABLE_LAYER_RE =
   /(cap|cable|quang|fiber|fibre|elv|truyen|mang|lan|net|signal|tin_hieu|tuyen|conduit|ong_luon)/i;
 const CAD_DEVICE_LAYER_RE =
-  /(cam|camera|cctv|thiet_bi|thietbi|device|dev|sensor|tu_dien|cabinet|switch|poe|den|light|loa|speaker|barrier|cong_tu)/i;
+  /(cam|camera|cctv|an_ninh|thiet_bi|thietbi|tb_|_tb|device|dev|sensor|cb_|tu_dien|tu_mang|tu_tt|cabinet|rack|switch|poe|ho_ga|hoga|manhole|rfid|den|light|loa|speaker|barrier|cong_tu|fov|vung_cam|goc_quay)/i;
+const CAD_NON_DEVICE_BLOCK_RE =
+  /(khung|title|border|north|bac|mui_ten|arrow|tree|cay|car|xe|dim|leader|grid|axis|truc|scale|ty_le|cot|column|door|cua|window|stair|cau_thang)/i;
 
-function isAciBlue(colorIndex: number | undefined): boolean {
+function rgbChannels(rgb: number | undefined): { r: number; g: number; b: number } | null {
+  if (typeof rgb !== 'number' || rgb <= 0 || rgb > 0xffffff) return null;
+  return { r: (rgb >> 16) & 255, g: (rgb >> 8) & 255, b: rgb & 255 };
+}
+
+function isAciBlue(colorIndex: number | undefined, rgb?: number): boolean {
+  const ch = rgbChannels(rgb);
+  if (ch && ch.b >= 120 && ch.b - ch.r >= 35 && ch.b >= ch.g - 15) return true;
   if (!colorIndex) return false;
   return colorIndex === 5 || (colorIndex >= 130 && colorIndex <= 179);
 }
 
-function isAciRed(colorIndex: number | undefined): boolean {
+function isAciRed(colorIndex: number | undefined, rgb?: number): boolean {
+  const ch = rgbChannels(rgb);
+  if (ch && ch.r >= 135 && ch.r - ch.g >= 35 && ch.r - ch.b >= 30) return true;
   if (!colorIndex) return false;
   return colorIndex === 1 || (colorIndex >= 10 && colorIndex <= 29);
 }
 
-function aciToCanvasStroke(colorIndex: number | undefined, layer: string): { color: string; width: number } {
-  if (isAciRed(colorIndex) || CAD_DEVICE_LAYER_RE.test(layer)) {
+function isAciCyan(colorIndex: number | undefined, rgb?: number): boolean {
+  const ch = rgbChannels(rgb);
+  if (ch && ch.g >= 130 && ch.b >= 130 && ch.r <= 110) return true;
+  if (!colorIndex) return false;
+  return colorIndex === 4 || (colorIndex >= 120 && colorIndex <= 129);
+}
+
+function isAciAccentColor(colorIndex: number | undefined, rgb?: number): boolean {
+  if (isAciRed(colorIndex, rgb) || isAciCyan(colorIndex, rgb)) return true;
+  if (!colorIndex) return false;
+  // Magenta / orange / vivid yellow-orange often used for ELV symbols & FOV cones
+  return colorIndex === 6 || (colorIndex >= 30 && colorIndex <= 49) || (colorIndex >= 190 && colorIndex <= 245);
+}
+
+function aciToCanvasStroke(
+  colorIndex: number | undefined,
+  layer: string,
+  rgb?: number
+): { color: string; width: number } {
+  if (isAciRed(colorIndex, rgb) || CAD_DEVICE_LAYER_RE.test(layer)) {
     return { color: '#DC2626', width: 2.2 };
   }
-  if (isAciBlue(colorIndex) || CAD_CABLE_LAYER_RE.test(layer)) {
+  if (isAciBlue(colorIndex, rgb) || CAD_CABLE_LAYER_RE.test(layer)) {
     return { color: '#2563EB', width: 2.4 };
+  }
+  const ch = rgbChannels(rgb);
+  if (ch) {
+    // Avoid white/ultra-light TrueColor vanishing on white CAD paper
+    const luma = 0.299 * ch.r + 0.587 * ch.g + 0.114 * ch.b;
+    if (luma < 215) {
+      return { color: `rgb(${ch.r},${ch.g},${ch.b})`, width: 1.4 };
+    }
   }
   if (!colorIndex || colorIndex === 7 || colorIndex === 8 || colorIndex === 9 || colorIndex >= 250) {
     return { color: '#334155', width: 1.1 };
@@ -2146,15 +2302,132 @@ function aciToCanvasStroke(colorIndex: number | undefined, layer: string): { col
     return { color: '#15803D', width: 1.2 };
   }
   if (colorIndex === 4 || (colorIndex >= 120 && colorIndex <= 129)) {
-    return { color: '#0284C7', width: 1.3 };
+    return { color: '#0284C7', width: 1.4 };
   }
   if (colorIndex === 2 || (colorIndex >= 30 && colorIndex <= 59)) {
     return { color: '#B45309', width: 1.2 };
   }
   if (colorIndex === 6 || (colorIndex >= 190 && colorIndex <= 239)) {
-    return { color: '#9333EA', width: 1.3 };
+    return { color: '#9333EA', width: 1.4 };
   }
   return { color: '#334155', width: 1.1 };
+}
+
+interface DetectedCadFovCone {
+  apex: Point2D;
+  /** Heading direction in Kubo 2D world (+X right, +Y down) */
+  rotation: number;
+  fovDeg: number;
+  fovRange: number;
+  layer: string;
+  used: boolean;
+}
+
+/**
+ * Geometrically detects whether a CAD closed polygon (HATCH / SOLID / LWPOLYLINE)
+ * represents a Camera Field-of-View (FOV) triangle or circular fan/sector wedge.
+ * Returns exact camera apex, heading angle, opening angle (deg), and range (m).
+ */
+function detectCameraFovCone(rawPts: Point2D[]): Omit<DetectedCadFovCone, 'layer' | 'used'> | null {
+  const pts = simplifyClosedPolygon(rawPts, 0.15);
+  if (pts.length < 3 || pts.length > 48) return null;
+
+  const n = pts.length;
+  let bestScore = -1;
+  let bestCone: Omit<DetectedCadFovCone, 'layer' | 'used'> | null = null;
+
+  for (let i = 0; i < n; i++) {
+    const apex = pts[i];
+    const pPrev = pts[(i - 1 + n) % n];
+    const pNext = pts[(i + 1) % n];
+    const len1 = distance2D(apex, pPrev);
+    const len2 = distance2D(apex, pNext);
+
+    // Camera FOV rays typically range from 3.5m to 85m and are nearly equal length
+    if (len1 < 3.5 || len2 < 3.5 || len1 > 85 || len2 > 85) continue;
+    const ratio = Math.min(len1, len2) / Math.max(len1, len2);
+    if (ratio < 0.72) continue;
+
+    const avgR = (len1 + len2) * 0.5;
+    const v1x = (pPrev.x - apex.x) / len1;
+    const v1y = (pPrev.y - apex.y) / len1;
+    const v2x = (pNext.x - apex.x) / len2;
+    const v2y = (pNext.y - apex.y) / len2;
+    const dot = Math.max(-1, Math.min(1, v1x * v2x + v1y * v2y));
+    const angleRad = Math.acos(dot);
+    const angleDeg = (angleRad * 180) / Math.PI;
+    if (angleDeg < 18 || angleDeg > 155) continue;
+
+    // For > 3 vertices (circular sector fan), verify all other vertices lie near the arc radius avgR!
+    let radialErrSum = 0;
+    let validArc = true;
+    if (n > 3) {
+      for (let k = 0; k < n; k++) {
+        if (k === i) continue;
+        const dk = distance2D(apex, pts[k]);
+        const relErr = Math.abs(dk - avgR) / avgR;
+        if (relErr > 0.25) {
+          validArc = false;
+          break;
+        }
+        radialErrSum += relErr;
+      }
+      if (!validArc) continue;
+    } else {
+      // Triangle wedge: verify base edge isn't much longer than rays (reject ultra-flat obtuse slivers)
+      const baseLen = distance2D(pPrev, pNext);
+      if (baseLen < avgR * 0.28 || baseLen > avgR * 1.98) continue;
+    }
+
+    // Bisector direction pointing from apex through the interior of the wedge
+    let bx = v1x + v2x;
+    let by = v1y + v2y;
+    if (Math.hypot(bx, by) < 1e-3) continue;
+    // Ensure bisector points toward the centroid of the wedge (handles >180 wrap safety)
+    const ctr = polyCentroid2D(pts);
+    if (bx * (ctr.x - apex.x) + by * (ctr.y - apex.y) < 0) {
+      bx = -bx;
+      by = -by;
+    }
+    const rotation = Math.atan2(by, bx);
+    const score = (n > 3 ? 2.0 : 1.0) + ratio - (n > 3 ? radialErrSum / (n - 1) : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestCone = {
+        apex,
+        rotation,
+        fovDeg: Math.max(25, Math.min(150, Math.round(angleDeg))),
+        fovRange: Math.max(5, Math.min(70, Math.round(avgR * 10) / 10)),
+      };
+    }
+  }
+
+  return bestCone;
+}
+
+function classifyCadDeviceType(
+  hintText: string,
+  isInsideBuilding: boolean,
+  colorIndex?: number,
+  rgb?: number
+): InfraDeviceType | null {
+  const s = hintText.toLowerCase();
+  if (/(ho_ga|hoga|h[oố]\s*ga|manhole|be_cap|b[eể]\s*c[aá]p|ga_cap)/i.test(s)) return 'manhole';
+  if (/(tu_trung_tam|trung_tam|central|nvr|dvr|dieu_khien|tu_dk)/i.test(s)) return 'central_cabinet';
+  if (/(rack|tu_mang|t[uủ]\s*m[aạ]ng|switch|server|odf)/i.test(s)) return 'network_rack';
+  if (/(tu_moi_truong|moi_truong|env|tu_ngoai|tu_dien|cabinet|tu_pccc|jb|junction)/i.test(s)) return 'env_cabinet';
+  if (/(nhiet|do_am|temp|humid|th_sens)/i.test(s)) return 'temp_humidity_sensor';
+  if (/(gas|khi|khoi|smoke|fire|bao_chay|chay)/i.test(s)) return 'gas_sensor';
+  if (/(rfid_ant|anten|antenna)/i.test(s)) return 'rfid_antenna';
+  if (/(rfid|dau_doc|reader|access|the_tu)/i.test(s)) return 'rfid_reader';
+  if (/(dome|hinh_cau|cau|ban_cau|trong_nha|cam_in|cam_trong)/i.test(s)) return 'dome_camera';
+  if (/(bullet|hinh_hop|than|ngoai_troi|cam_out|cam_ngoai|ptz|box_cam)/i.test(s)) return 'bullet_camera';
+  if (/(cam|camera|cctv|an_ninh|fov|vung_cam)/i.test(s)) {
+    return isInsideBuilding ? 'dome_camera' : 'bullet_camera';
+  }
+  if (isAciCyan(colorIndex, rgb)) return 'manhole';
+  if (isAciRed(colorIndex, rgb)) return isInsideBuilding ? 'dome_camera' : 'bullet_camera';
+  return null;
 }
 
 /**
@@ -2211,6 +2484,40 @@ export function renderCadDocToDataUrl(
   const toCanvasX = (wx: number) => ((wx + wM * 0.5) / wM) * canvasW;
   const toCanvasY = (wy: number) => ((wy + hM * 0.5) / hM) * canvasH;
 
+  // Render translucent CAD HATCH fills first (so red camera FOV cones & zone fills show vividly!)
+  const visibleHatches = (doc.hatches ?? []).filter(
+    (h) => !selectedLayers || selectedLayers.size === 0 || selectedLayers.has(h.layer)
+  );
+  if (visibleHatches.length > 0) {
+    ctx.save();
+    const hatchCap = Math.min(visibleHatches.length, 600);
+    for (let i = 0; i < hatchCap; i++) {
+      const h = visibleHatches[i];
+      if (!h.points || h.points.length < 3) continue;
+      const isRedFill = isAciRed(h.colorIndex, h.rgb) || CAD_DEVICE_LAYER_RE.test(h.layer);
+      const isBlueFill = isAciBlue(h.colorIndex, h.rgb) || CAD_CABLE_LAYER_RE.test(h.layer);
+      if (!isRedFill && !isBlueFill && !h.solidFill) continue;
+      ctx.beginPath();
+      ctx.moveTo(toCanvasX((h.points[0].x - cx) * scale), toCanvasY((-h.points[0].y - cy) * scale));
+      for (let k = 1; k < h.points.length; k++) {
+        ctx.lineTo(toCanvasX((h.points[k].x - cx) * scale), toCanvasY((-h.points[k].y - cy) * scale));
+      }
+      ctx.closePath();
+      if (isRedFill) {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
+      } else if (isBlueFill) {
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.16)';
+      } else {
+        const st = aciToCanvasStroke(h.colorIndex, h.layer, h.rgb);
+        ctx.fillStyle = st.color;
+        ctx.globalAlpha = 0.12;
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
   // Render CAD vector segments grouped by stroke style for fast crisp output
   const buckets = new Map<string, { color: string; width: number; segs: Array<[number, number, number, number]> }>();
   const allSegs = doc.segments.filter(
@@ -2233,7 +2540,7 @@ export function renderCadDocToDataUrl(
     ) {
       continue;
     }
-    const style = aciToCanvasStroke(s.colorIndex, s.layer);
+    const style = aciToCanvasStroke(s.colorIndex, s.layer, s.rgb);
     const key = `${style.color}|${style.width}`;
     let bucket = buckets.get(key);
     if (!bucket) {
@@ -2385,7 +2692,7 @@ export function extractSitePlanFromCadDoc(
       };
 
   const legendCutoffRatioX = detail.legendCutoffRatioX;
-  const activeMaxRawX = -rawW * 0.5 + rawW * legendCutoffRatioX;
+  const activeMaxRawX = legendCutoffRatioX >= 0.999 ? Infinity : -rawW * 0.5 + rawW * legendCutoffRatioX;
 
   const previewBuildingPolys: Array<{ code: string; points: Point2D[] }> = [];
   const zones: SiteZoneBuilding[] = detail.zones.map((z) => {
@@ -2420,7 +2727,7 @@ export function extractSitePlanFromCadDoc(
     const cableSegs: Array<{ a: Point2D; b: Point2D }> = [];
     for (const s of doc.segments) {
       if (selectedLayers && selectedLayers.size > 0 && !selectedLayers.has(s.layer)) continue;
-      if (!isAciBlue(s.colorIndex) && !CAD_CABLE_LAYER_RE.test(s.layer)) continue;
+      if (!isAciBlue(s.colorIndex, s.rgb) && !CAD_CABLE_LAYER_RE.test(s.layer)) continue;
       const a: Point2D = { x: (s.start.x - cx) * scale, y: (-s.start.y - cy) * scale };
       const b: Point2D = { x: (s.end.x - cx) * scale, y: (-s.end.y - cy) * scale };
       if (distance2D(a, b) < 0.3) continue;
@@ -2507,79 +2814,295 @@ export function extractSitePlanFromCadDoc(
     }
   }
 
-  // 3. Extract Devices (Cameras / Switches / Cabinets) from CAD device layers OR AutoCAD Red symbols
+  // 3. Extract ELV Devices & Camera FOV Cones (4-stage CAD engine: FOV Cones + INSERT Blocks + Standalone Cones + Colored Symbols)
   const devices: InfraDeviceElement[] = [];
   const previewDevicePoints: Point2D[] = [];
+  const previewDeviceFovs: SitePreviewDeviceFov[] = [];
 
   if (extractRedDevices) {
-    const rawDevicePts: Point2D[] = [];
+    const layerAllowed = (layer: string) =>
+      !selectedLayers || selectedLayers.size === 0 || selectedLayers.has(layer);
+
+    // ---- Stage 3A: Detect ALL Camera FOV Cones from HATCHes, SOLID/fan LWPOLYLINEs, and ARCs ----
+    const fovCones: DetectedCadFovCone[] = [];
+    const addConeIfUnique = (
+      cone: Omit<DetectedCadFovCone, 'layer' | 'used'>,
+      layer: string
+    ) => {
+      if (cone.apex.x > activeMaxRawX) return;
+      const dup = fovCones.some(
+        (existing) =>
+          distance2D(existing.apex, cone.apex) <= Math.max(1.8, rawW * 0.008) &&
+          Math.abs(Math.atan2(Math.sin(existing.rotation - cone.rotation), Math.cos(existing.rotation - cone.rotation))) < 0.35
+      );
+      if (!dup) {
+        fovCones.push({ ...cone, layer, used: false });
+      }
+    };
+
+    for (const h of doc.hatches ?? []) {
+      if (!layerAllowed(h.layer)) continue;
+      if (!isAciAccentColor(h.colorIndex, h.rgb) && !CAD_DEVICE_LAYER_RE.test(h.layer)) continue;
+      const pts = h.points.map((p) => ({ x: (p.x - cx) * scale, y: (-p.y - cy) * scale }));
+      const cone = detectCameraFovCone(pts);
+      if (cone) addConeIfUnique(cone, h.layer);
+    }
+
     for (const poly of doc.polygons) {
-      if (selectedLayers && selectedLayers.size > 0 && !selectedLayers.has(poly.layer)) continue;
-      if (!isAciRed(poly.colorIndex) && !CAD_DEVICE_LAYER_RE.test(poly.layer)) continue;
+      if (!layerAllowed(poly.layer)) continue;
+      const isFovStyled =
+        Boolean(poly.isSolid) ||
+        isAciAccentColor(poly.colorIndex, poly.rgb) ||
+        CAD_DEVICE_LAYER_RE.test(poly.layer);
+      if (!isFovStyled || poly.points.length < 3) continue;
+      const pts = poly.points.map((p) => ({ x: (p.x - cx) * scale, y: (-p.y - cy) * scale }));
+      const cone = detectCameraFovCone(pts);
+      if (cone) addConeIfUnique(cone, poly.layer);
+    }
+
+    for (const arc of doc.arcs) {
+      if (!layerAllowed(arc.layer)) continue;
+      if (!isAciAccentColor(arc.colorIndex, arc.rgb) && !CAD_DEVICE_LAYER_RE.test(arc.layer)) continue;
+      const rMeters = arc.radius * scale;
+      if (rMeters < 4 || rMeters > 80) continue;
+      if (arc.spanDeg < 20 || arc.spanDeg > 155) continue;
+      const apex: Point2D = { x: (arc.center.x - cx) * scale, y: (-arc.center.y - cy) * scale };
+      const sp: Point2D = { x: (arc.startPoint.x - cx) * scale, y: (-arc.startPoint.y - cy) * scale };
+      const ep: Point2D = { x: (arc.endPoint.x - cx) * scale, y: (-arc.endPoint.y - cy) * scale };
+      const midX = (sp.x + ep.x) * 0.5 - apex.x;
+      const midY = (sp.y + ep.y) * 0.5 - apex.y;
+      if (Math.hypot(midX, midY) < 0.2) continue;
+      addConeIfUnique(
+        {
+          apex,
+          rotation: Math.atan2(midY, midX),
+          fovDeg: Math.max(25, Math.min(150, Math.round(arc.spanDeg))),
+          fovRange: Math.max(5, Math.min(70, Math.round(rMeters * 10) / 10)),
+        },
+        arc.layer
+      );
+    }
+
+    // Track per-type numbering counters for clean CAM-01, RACK-01, HG-01 codes
+    const typeCounters = new Map<InfraDeviceType, number>();
+    const minDevSpacing = Math.max(1.6, rawW * 0.008);
+    const fovSnapRadius = Math.max(4.0, rawW * 0.024);
+
+    const pushCadDevice = (
+      rawPos: Point2D,
+      type: InfraDeviceType,
+      rawRot: number,
+      fovDegOpt: number | undefined,
+      fovRangeOpt: number | undefined,
+      customCode: string | undefined,
+      note: string
+    ) => {
+      if (rawPos.x > activeMaxRawX || devices.length >= 140) return;
+      const worldPos = rawToWorld(rawPos.x, rawPos.y);
+      if (devices.some((d) => distance2D(d.position, worldPos) < minDevSpacing)) return;
+
+      const spec = getInfraDeviceSpec(type);
+      const nextN = (typeCounters.get(type) ?? 0) + 1;
+      typeCounters.set(type, nextN);
+      const code = customCode?.trim() || `${spec.codePrefix}-${String(nextN).padStart(2, '0')}`;
+      const worldRot = rawRot + rot;
+      const scaleAvg = (scaleX + scaleY) * 0.5;
+      const finalFovDeg = spec.hasFov ? (fovDegOpt ?? spec.defaultFovDeg ?? 65) : undefined;
+      const finalFovRange = spec.hasFov
+        ? Math.round((fovRangeOpt ?? spec.defaultFovRange ?? 24) * scaleAvg * 10) / 10
+        : undefined;
+
+      devices.push({
+        id: `dev-cad-${ts}-${devices.length + 1}`,
+        type,
+        code,
+        name: `${spec.shortName} ${code}`,
+        position: worldPos,
+        elevationOffset: spec.defaultElevation,
+        rotation: worldRot,
+        fovDeg: finalFovDeg,
+        fovRange: finalFovRange,
+        zoneId: findContainingZoneId(worldPos, zones),
+        unitPrice: spec.defaultPriceVnd,
+        phase: 'new',
+        note,
+      });
+
+      const normPt = rawToNorm(rawPos.x, rawPos.y);
+      previewDevicePoints.push(normPt);
+      if (spec.hasFov && finalFovDeg && finalFovRange) {
+        const rawRange = fovRangeOpt ?? spec.defaultFovRange ?? 24;
+        previewDeviceFovs.push({
+          x: normPt.x,
+          y: normPt.y,
+          rotation: rawRot,
+          fovDeg: finalFovDeg,
+          rangeNormX: rawRange / rawW,
+          rangeNormY: rawRange / rawH,
+        });
+      }
+    };
+
+    const claimNearestCone = (rawPos: Point2D): DetectedCadFovCone | null => {
+      let best: DetectedCadFovCone | null = null;
+      let bestDist = fovSnapRadius;
+      for (const cone of fovCones) {
+        if (cone.used) continue;
+        const d = distance2D(rawPos, cone.apex);
+        if (d < bestDist) {
+          bestDist = d;
+          best = cone;
+        }
+      }
+      if (best) best.used = true;
+      return best;
+    };
+
+    // ---- Stage 3B: AutoCAD INSERT Blocks (Cameras, Racks, Cabinets, Manholes, Sensors) ----
+    const allInserts = (doc.inserts ?? []).filter((ins) => layerAllowed(ins.layer));
+    // Count how many times each block name repeats (helps detect anonymous device symbols placed near FOVs!)
+    const blockFreq = new Map<string, number>();
+    for (const ins of allInserts) {
+      const k = ins.blockName.toUpperCase();
+      blockFreq.set(k, (blockFreq.get(k) ?? 0) + 1);
+    }
+
+    for (const ins of allInserts) {
+      if (CAD_NON_DEVICE_BLOCK_RE.test(ins.blockName) || CAD_NON_DEVICE_BLOCK_RE.test(ins.layer)) {
+        continue;
+      }
+      const rawPos: Point2D = {
+        x: (ins.position.x - cx) * scale,
+        y: (-ins.position.y - cy) * scale,
+      };
+      if (rawPos.x > activeMaxRawX) continue;
+      const worldPos = rawToWorld(rawPos.x, rawPos.y);
+      const isInside = Boolean(findContainingZoneId(worldPos, zones));
+      const hint = `${ins.blockName} ${ins.layer} ${ins.attribText ?? ''}`;
+      let devType = classifyCadDeviceType(hint, isInside, ins.colorIndex, ins.rgb);
+
+      // Even if a block has an anonymous name like "A$C123", match it if a FOV cone apex sits right on it!
+      const nearCone = claimNearestCone(rawPos);
+      if (!devType && nearCone) {
+        devType = isInside ? 'dome_camera' : 'bullet_camera';
+      }
+      // Or if it's a repeated colored symbol on a device layer
+      if (!devType && (blockFreq.get(ins.blockName.toUpperCase()) ?? 0) >= 2 && CAD_DEVICE_LAYER_RE.test(ins.layer)) {
+        devType = isInside ? 'dome_camera' : 'bullet_camera';
+      }
+      if (!devType) continue;
+
+      const rotFromInsert = -ins.rotationRad; // Flip CAD CCW +Y-up to Kubo +Y-down
+      const finalRot = nearCone ? nearCone.rotation : rotFromInsert;
+      const codeMatch = ins.attribText?.match(/\b([A-Z]{1,4}[-.]?\d{1,3}[A-Z]?)\b/i)?.[1]?.toUpperCase();
+      pushCadDevice(
+        rawPos,
+        devType,
+        finalRot,
+        nearCone?.fovDeg,
+        nearCone?.fovRange,
+        codeMatch,
+        nearCone
+          ? `Tự tách Block ${ins.blockName} & vùng camera (${nearCone.fovDeg}°, ${nearCone.fovRange}m)`
+          : `Tự tách thiết bị từ Block CAD (${ins.blockName})`
+      );
+    }
+
+    // ---- Stage 3C: Standalone Unmatched Camera FOV Cones -> Auto-create Cameras right at Apex! ----
+    for (const cone of fovCones) {
+      if (cone.used) continue;
+      cone.used = true;
+      const worldPos = rawToWorld(cone.apex.x, cone.apex.y);
+      const isInside = Boolean(findContainingZoneId(worldPos, zones));
+      const devType: InfraDeviceType = isInside ? 'dome_camera' : 'bullet_camera';
+      pushCadDevice(
+        cone.apex,
+        devType,
+        cone.rotation,
+        cone.fovDeg,
+        cone.fovRange,
+        undefined,
+        `Tự tách vị trí & vùng quét camera (${cone.fovDeg}°, ${cone.fovRange}m) từ CAD`
+      );
+    }
+
+    // ---- Stage 3D: Fallback Small Colored CAD Symbol Clustering (for Exploded Drawings without Blocks) ----
+    const rawDevicePts: Array<{ pt: Point2D; layer: string; colorIndex?: number; rgb?: number }> = [];
+    for (const poly of doc.polygons) {
+      if (!layerAllowed(poly.layer)) continue;
+      if (!isAciRed(poly.colorIndex, poly.rgb) && !CAD_DEVICE_LAYER_RE.test(poly.layer)) continue;
       if (poly.points.length < 3) continue;
       const wPts = poly.points.map((p) => ({ x: (p.x - cx) * scale, y: (-p.y - cy) * scale }));
       const bb = polygonBoundingSize(wPts);
-      // Small symbol footprint (camera icon / sensor / junction box < 6m wide)
       if (bb.width <= 6.0 && bb.depth <= 6.0) {
         const ctr = polyCentroid2D(wPts);
-        if (ctr.x <= activeMaxRawX) rawDevicePts.push(ctr);
+        if (ctr.x <= activeMaxRawX) {
+          rawDevicePts.push({ pt: ctr, layer: poly.layer, colorIndex: poly.colorIndex, rgb: poly.rgb });
+        }
       }
     }
     for (const s of doc.segments) {
-      if (selectedLayers && selectedLayers.size > 0 && !selectedLayers.has(s.layer)) continue;
-      if (!isAciRed(s.colorIndex) && !CAD_DEVICE_LAYER_RE.test(s.layer)) continue;
+      if (!layerAllowed(s.layer)) continue;
+      if (!isAciRed(s.colorIndex, s.rgb) && !CAD_DEVICE_LAYER_RE.test(s.layer)) continue;
       const a: Point2D = { x: (s.start.x - cx) * scale, y: (-s.start.y - cy) * scale };
       const b: Point2D = { x: (s.end.x - cx) * scale, y: (-s.end.y - cy) * scale };
       if (distance2D(a, b) <= 4.5) {
         const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-        if (mid.x <= activeMaxRawX) rawDevicePts.push(mid);
+        if (mid.x <= activeMaxRawX) {
+          rawDevicePts.push({ pt: mid, layer: s.layer, colorIndex: s.colorIndex, rgb: s.rgb });
+        }
       }
     }
 
-    // Cluster nearby red/device primitives into single distinct devices (cluster radius ~2.5m)
     const clusterRadius = Math.max(2.0, rawW * 0.012);
-    const clusters: Array<{ sumX: number; sumY: number; count: number }> = [];
-    for (const pt of rawDevicePts) {
+    const clusters: Array<{
+      sumX: number;
+      sumY: number;
+      count: number;
+      layer: string;
+      colorIndex?: number;
+      rgb?: number;
+    }> = [];
+    for (const item of rawDevicePts) {
       let matched = false;
       for (const cl of clusters) {
-        const cxCl = cl.sumX / cl.count;
-        const cyCl = cl.sumY / cl.count;
-        if (Math.hypot(pt.x - cxCl, pt.y - cyCl) <= clusterRadius) {
-          cl.sumX += pt.x;
-          cl.sumY += pt.y;
+        if (Math.hypot(item.pt.x - cl.sumX / cl.count, item.pt.y - cl.sumY / cl.count) <= clusterRadius) {
+          cl.sumX += item.pt.x;
+          cl.sumY += item.pt.y;
           cl.count++;
           matched = true;
           break;
         }
       }
       if (!matched && clusters.length < 160) {
-        clusters.push({ sumX: pt.x, sumY: pt.y, count: 1 });
+        clusters.push({
+          sumX: item.pt.x,
+          sumY: item.pt.y,
+          count: 1,
+          layer: item.layer,
+          colorIndex: item.colorIndex,
+          rgb: item.rgb,
+        });
       }
     }
 
-    const camSpec = getInfraDeviceSpec('bullet_camera');
-    clusters.slice(0, 120).forEach((cl, idx) => {
-      const rx = cl.sumX / cl.count;
-      const ry = cl.sumY / cl.count;
-      previewDevicePoints.push(rawToNorm(rx, ry));
-      const worldPos = rawToWorld(rx, ry);
-      const code = `CAM-${String(idx + 1).padStart(2, '0')}`;
-      devices.push({
-        id: `dev-cad-${ts}-${idx + 1}`,
-        type: 'bullet_camera',
-        code,
-        name: `Camera ${code}`,
-        position: worldPos,
-        elevationOffset: camSpec.defaultElevation,
-        rotation: 0,
-        fovDeg: camSpec.defaultFovDeg,
-        fovRange: camSpec.defaultFovRange,
-        zoneId: findContainingZoneId(worldPos, zones),
-        unitPrice: camSpec.defaultPriceVnd,
-        phase: 'new',
-        note: 'Tự tách ký hiệu thiết bị từ bản vẽ AutoCAD (.DWG/.DXF)',
-      });
-    });
+    for (const cl of clusters) {
+      const rawPos: Point2D = { x: cl.sumX / cl.count, y: cl.sumY / cl.count };
+      const worldPos = rawToWorld(rawPos.x, rawPos.y);
+      const isInside = Boolean(findContainingZoneId(worldPos, zones));
+      const devType =
+        classifyCadDeviceType(cl.layer, isInside, cl.colorIndex, cl.rgb) ??
+        (isInside ? 'dome_camera' : 'bullet_camera');
+      pushCadDevice(
+        rawPos,
+        devType,
+        0,
+        undefined,
+        undefined,
+        undefined,
+        'Tự tách ký hiệu thiết bị từ bản vẽ AutoCAD (.DWG/.DXF)'
+      );
+    }
   }
 
   // 4. Crisp CAD vector sketch lines transformed into calibrated world space
@@ -2616,6 +3139,7 @@ export function extractSitePlanFromCadDoc(
       buildingPolys: previewBuildingPolys,
       routeLines: previewRouteLines,
       devicePoints: previewDevicePoints,
+      deviceFovs: previewDeviceFovs,
     },
   };
 }

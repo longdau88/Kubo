@@ -746,6 +746,33 @@ export const SiteUnderlayModal: React.FC = () => {
                       />
                     ))}
 
+                    {/* Detected Camera FOV Cones (exact direction, angle & range!) */}
+                    {(tracePreview.previewOverlays.deviceFovs ?? []).map((fov, i) => {
+                      const cx = fov.x * 1000;
+                      const cy = fov.y * 1000;
+                      const rx = fov.rangeNormX * 1000;
+                      const ry = fov.rangeNormY * 1000;
+                      const halfRad = ((fov.fovDeg * Math.PI) / 180) * 0.5;
+                      const a1 = fov.rotation - halfRad;
+                      const a2 = fov.rotation + halfRad;
+                      const pts: string[] = [`${cx},${cy}`];
+                      const steps = 8;
+                      for (let k = 0; k <= steps; k++) {
+                        const a = a1 + ((a2 - a1) * k) / steps;
+                        pts.push(`${cx + Math.cos(a) * rx},${cy + Math.sin(a) * ry}`);
+                      }
+                      return (
+                        <polygon
+                          key={`pfov-${i}`}
+                          points={pts.join(' ')}
+                          fill="rgba(244, 63, 94, 0.22)"
+                          stroke="#FB7185"
+                          strokeWidth={1.6}
+                          style={{ pointerEvents: 'none' }}
+                        />
+                      );
+                    })}
+
                     {/* Detected Red Device Markers */}
                     {tracePreview.previewOverlays.devicePoints.map((pt, i) => (
                       <circle

@@ -605,6 +605,26 @@ export function extractSiteDxfBackground(
     if (s.y2 < minY) minY = s.y2;
     if (s.y2 > maxY) maxY = s.y2;
   }
+  for (const ins of doc.inserts ?? []) {
+    if (options.selectedLayers && options.selectedLayers.size > 0 && !options.selectedLayers.has(ins.layer)) continue;
+    const ix = ins.position.x;
+    const iy = -ins.position.y;
+    if (ix < minX) minX = ix;
+    if (ix > maxX) maxX = ix;
+    if (iy < minY) minY = iy;
+    if (iy > maxY) maxY = iy;
+  }
+  for (const h of doc.hatches ?? []) {
+    if (options.selectedLayers && options.selectedLayers.size > 0 && !options.selectedLayers.has(h.layer)) continue;
+    for (const p of h.points) {
+      const hx = p.x;
+      const hy = -p.y;
+      if (hx < minX) minX = hx;
+      if (hx > maxX) maxX = hx;
+      if (hy < minY) minY = hy;
+      if (hy > maxY) maxY = hy;
+    }
+  }
 
   let activeSegs = rawSegs;
   if (rawSegs.length >= 40) {
