@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { useShallow } from 'zustand/react/shallow';
-import { Maximize2, Compass } from 'lucide-react';
+import { Maximize2, Compass, Move, RotateCw } from 'lucide-react';
 import { useKuboStore } from '../store/useKuboStore';
 import {
   buildInfraDevice3DMesh,
   getCableRouteSpec,
 } from '../core/site/siteInfraCatalog';
-import { polygonCentroid } from '../core/geometry/geometryEngine';
+import { polygonCentroid, roundToMm } from '../core/geometry/geometryEngine';
 import {
   getCachedMediaDataUrl,
   loadMediaDataUrl,
@@ -125,11 +126,26 @@ export const SiteViewport3D: React.FC = () => {
     renderer: THREE.WebGLRenderer;
     controls: OrbitControls;
     worldGroup: THREE.Group;
+    transformControls: TransformControls;
+    transformHelper: THREE.Object3D;
   } | null>(null);
   const underlayTexCacheRef = useRef<{ key: string; texture: THREE.Texture } | null>(null);
   const labelTexCacheRef = useRef<Map<string, THREE.CanvasTexture>>(new Map());
+  const transformDragRef = useRef<{
+    id: string;
+    object: THREE.Object3D;
+    position: { x: number; y: number };
+    rotation: number;
+  } | null>(null);
+  const transformCameraSnapshotRef = useRef<{
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    enableDamping: boolean;
+  } | null>(null);
+  const transformPointerCapturedRef = useRef(false);
   const [mediaNonce, setMediaNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
+  const [deviceTransformMode, setDeviceTransformMode] = useState<'translate' | 'rotate'>('translate');
 
   useEffect(() => subscribeMediaUpdated(() => setMediaNonce((n) => n + 1)), []);
   useEffect(() => subscribeCustomModelLoaded(() => setModelNonce((n) => n + 1)), []);
@@ -163,6 +179,83 @@ export const SiteViewport3D: React.FC = () => {
     controls.minDistance = 8;
     controls.maxDistance = 1600;
 
+    const transformControls = new TransformControls(camera, renderer.domElement);
+    const transformHelper = transformControls.getHelper();
+    scene.add(transformHelper);
+    transformControls.enabled = false;
+
+    const suspendOrbitForTransform = () => {
+      if (!transformCameraSnapshotRef.current) {
+        transformCameraSnapshotRef.current = {
+          position: camera.position.clone(),
+          target: controls.target.clone(),
+          enableDamping: controls.enableDamping,
+        };
+      }
+      controls.enabled = false;
+    };
+    const restoreTransformCamera = () => {
+      const snapshot = transformCameraSnapshotRef.current;
+      transformCameraSnapshotRef.current = null;
+      if (snapshot) {
+        camera.position.copy(snapshot.position);
+        controls.target.copy(snapshot.target);
+        controls.enableDamping = false;
+        controls.update();
+        controls.enableDamping = snapshot.enableDamping;
+      }
+      controls.enabled = true;
+    };
+    const finishDeviceTransform = () => {
+      restoreTransformCamera();
+      transformPointerCapturedRef.current = false;
+
+      const drag = transformDragRef.current;
+      transformDragRef.current = null;
+      if (!drag) return;
+
+      const position = {
+        x: roundToMm(drag.object.position.x),
+        y: roundToMm(drag.object.position.z),
+      };
+      const rotation = THREE.MathUtils.euclideanModulo(
+        Math.PI / 2 - drag.object.rotation.y,
+        Math.PI * 2
+      );
+      const rotationDelta = Math.atan2(
+        Math.sin(rotation - drag.rotation),
+        Math.cos(rotation - drag.rotation)
+      );
+      if (
+        Math.abs(position.x - drag.position.x) > 0.001 ||
+        Math.abs(position.y - drag.position.y) > 0.001 ||
+        Math.abs(rotationDelta) > 0.001
+      ) {
+        useKuboStore.getState().updateSiteDevice(drag.id, { position, rotation });
+      }
+    };
+    transformControls.addEventListener('dragging-changed', (event) => {
+      if (!event.value) {
+        finishDeviceTransform();
+        return;
+      }
+
+      suspendOrbitForTransform();
+      const object = transformControls.object;
+      const id = object?.userData?.kuboSiteId;
+      if (object?.userData?.kuboSiteType !== 'site_device' || typeof id !== 'string') return;
+      const device = useKuboStore
+        .getState()
+        .project.site?.devices.find((entry) => entry.id === id);
+      if (!device) return;
+      transformDragRef.current = {
+        id,
+        object,
+        position: { ...device.position },
+        rotation: device.rotation,
+      };
+    });
+
     const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.15);
     scene.add(hemi);
 
@@ -184,7 +277,15 @@ export const SiteViewport3D: React.FC = () => {
     const worldGroup = new THREE.Group();
     scene.add(worldGroup);
 
-    rigRef.current = { scene, camera, renderer, controls, worldGroup };
+    rigRef.current = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      worldGroup,
+      transformControls,
+      transformHelper,
+    };
 
     const ro = new ResizeObserver(() => {
       const rw = Math.max(200, container.clientWidth);
@@ -198,6 +299,25 @@ export const SiteViewport3D: React.FC = () => {
     // Click to select, double-click a building in 3D to drill inside!
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const onTransformPointerDownCapture = (e: PointerEvent) => {
+      if (e.button !== 0 || !transformControls.enabled) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      pointer.set(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(pointer, camera);
+      if (raycaster.intersectObject(transformHelper, true).length === 0) return;
+
+      transformPointerCapturedRef.current = true;
+      suspendOrbitForTransform();
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Pointer capture may not be available in every browser.
+      }
+    };
     let downX = 0;
     let downY = 0;
 
@@ -237,10 +357,19 @@ export const SiteViewport3D: React.FC = () => {
         openZoneBuildingDetail(hit.id);
       }
     };
+    const onWindowPointerUp = () => {
+      if (transformPointerCapturedRef.current && !transformControls.dragging) {
+        transformPointerCapturedRef.current = false;
+        restoreTransformCamera();
+      }
+    };
 
+    renderer.domElement.addEventListener('pointerdown', onTransformPointerDownCapture, { capture: true });
     renderer.domElement.addEventListener('pointerdown', onDown);
     renderer.domElement.addEventListener('pointerup', onUp);
     renderer.domElement.addEventListener('dblclick', onDblClick);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -256,7 +385,7 @@ export const SiteViewport3D: React.FC = () => {
       rafId = requestAnimationFrame(animate);
       // Skip GPU work when hidden (e.g. 2D-only mode or background browser tab)
       if (document.hidden || container.offsetParent === null) return;
-      controls.update();
+      if (!transformControls.dragging) controls.update();
       renderer.render(scene, camera);
     };
     animate();
@@ -264,9 +393,12 @@ export const SiteViewport3D: React.FC = () => {
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onTransformPointerDownCapture, { capture: true });
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointerup', onUp);
       renderer.domElement.removeEventListener('dblclick', onDblClick);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       clearSiteGroup(worldGroup);
@@ -282,6 +414,9 @@ export const SiteViewport3D: React.FC = () => {
       } else {
         grid.material.dispose();
       }
+      transformControls.detach();
+      transformControls.dispose();
+      scene.remove(transformHelper);
       controls.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -302,6 +437,7 @@ export const SiteViewport3D: React.FC = () => {
     const rig = rigRef.current;
     if (!rig) return;
     const { worldGroup } = rig;
+    rig.transformControls.detach();
     clearSiteGroup(worldGroup);
 
     const matchPhase = (p: string) => (phaseFilter === 'all' ? true : p === phaseFilter);
@@ -592,6 +728,41 @@ export const SiteViewport3D: React.FC = () => {
     }
   }, [site, project.customModels, phaseFilter, selection, sunlightMode, mediaNonce, modelNonce]);
 
+  useEffect(() => {
+    const rig = rigRef.current;
+    if (!rig) return;
+    const transformControls = rig.transformControls;
+    if (selection?.type !== 'site_device') {
+      transformControls.detach();
+      transformControls.enabled = false;
+      return;
+    }
+
+    let target: THREE.Object3D | null = null;
+    rig.worldGroup.traverse((object) => {
+      if (
+        object.userData?.kuboSiteType === 'site_device' &&
+        object.userData?.kuboSiteId === selection.id
+      ) {
+        target = object;
+      }
+    });
+    if (!target) {
+      transformControls.detach();
+      transformControls.enabled = false;
+      return;
+    }
+
+    transformControls.attach(target);
+    transformControls.setMode(deviceTransformMode);
+    transformControls.setSpace(deviceTransformMode === 'rotate' ? 'local' : 'world');
+    transformControls.setSize(4);
+    transformControls.showX = deviceTransformMode === 'translate';
+    transformControls.showY = deviceTransformMode === 'rotate';
+    transformControls.showZ = deviceTransformMode === 'translate';
+    transformControls.enabled = true;
+  }, [deviceTransformMode, modelNonce, phaseFilter, selection, site.devices]);
+
   const fitCamera3D = () => {
     const rig = rigRef.current;
     if (!rig) return;
@@ -625,6 +796,39 @@ export const SiteViewport3D: React.FC = () => {
         <span>3D Tổng mặt bằng khu vực</span>
         <span className="text-ink-muted hidden sm:inline">• Nhấp đúp nhà kho để mở bên trong</span>
       </div>
+
+      {selection?.type === 'site_device' && (
+        <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg bg-surface-panel/95 border border-surface-border p-1 shadow-lg">
+          <button
+            type="button"
+            aria-pressed={deviceTransformMode === 'translate'}
+            onClick={() => setDeviceTransformMode('translate')}
+            title="Kéo gizmo để di chuyển thiết bị"
+            className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+              deviceTransformMode === 'translate'
+                ? 'bg-brand-600 text-white'
+                : 'text-ink-secondary hover:bg-surface-elevated'
+            }`}
+          >
+            <Move className="w-3.5 h-3.5" />
+            Di chuyển
+          </button>
+          <button
+            type="button"
+            aria-pressed={deviceTransformMode === 'rotate'}
+            onClick={() => setDeviceTransformMode('rotate')}
+            title="Kéo vòng gizmo để xoay thiết bị"
+            className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+              deviceTransformMode === 'rotate'
+                ? 'bg-brand-600 text-white'
+                : 'text-ink-secondary hover:bg-surface-elevated'
+            }`}
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+            Xoay
+          </button>
+        </div>
+      )}
 
       <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
         <button
