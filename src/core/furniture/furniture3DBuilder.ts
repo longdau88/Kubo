@@ -5,6 +5,7 @@ interface BuildOptions {
   isSelected?: boolean;
   isGhost?: boolean;
   opacityOverride?: number;
+  isActiveFloor?: boolean;
 }
 
 function makeMat(
@@ -66,12 +67,83 @@ function addBox(
   return mesh;
 }
 
+function addCabinetShell(
+  group: THREE.Group,
+  width: number,
+  height: number,
+  depth: number,
+  frameMaterial: THREE.Material,
+  interiorMaterial: THREE.Material
+): void {
+  addBox(group, 0.04, height, depth, -width / 2 + 0.02, height / 2, 0, frameMaterial);
+  addBox(group, 0.04, height, depth, width / 2 - 0.02, height / 2, 0, frameMaterial);
+  addBox(group, width, 0.04, depth, 0, 0.02, 0, frameMaterial);
+  addBox(group, width, 0.04, depth, 0, height - 0.02, 0, frameMaterial);
+  addBox(
+    group,
+    width - 0.08,
+    height - 0.08,
+    0.025,
+    0,
+    height / 2,
+    -depth / 2 + 0.05,
+    interiorMaterial
+  );
+}
+
+function addWalkCabinetDoor(
+  group: THREE.Group,
+  doorId: string,
+  width: number,
+  height: number,
+  depth: number,
+  panelMaterial: THREE.Material,
+  handleMaterial: THREE.Material,
+  isActiveFloor: boolean,
+  side: 1 | -1 = 1
+): THREE.Group {
+  const doorWidth = Math.max(0.08, width - 0.04);
+  const doorHeight = Math.max(0.08, height - 0.1);
+  const hinge = new THREE.Group();
+  hinge.position.set(
+    -doorWidth / 2,
+    height / 2,
+    side * (depth / 2 + 0.005)
+  );
+  const closedPosition = hinge.position.toArray();
+  if (isActiveFloor) {
+    hinge.userData = {
+      walkDoorId: doorId,
+      walkDoorMechanism: 'hinge',
+      walkDoorClosedRotation: 0,
+      walkDoorOpenRotation: -side * 1.4,
+      walkDoorClosedPosition: closedPosition,
+      walkDoorOpenPosition: closedPosition,
+      walkDoorProgress: 0,
+    };
+  }
+  addBox(hinge, doorWidth, doorHeight, 0.025, doorWidth / 2, 0, 0, panelMaterial);
+  addBox(
+    hinge,
+    0.035,
+    Math.min(0.18, doorHeight * 0.22),
+    0.035,
+    doorWidth - 0.08,
+    0,
+    side * 0.025,
+    handleMaterial,
+    false
+  );
+  group.add(hinge);
+  return hinge;
+}
+
 /**
  * Builds a procedural architectural 3D model for any Kubo FurnitureElement.
  * Local origin is centered at the floor base (y = 0) of the furniture footprint.
  */
 export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOptions = {}): THREE.Group {
-  const { isSelected = false, isGhost = false, opacityOverride } = options;
+  const { isSelected = false, isGhost = false, opacityOverride, isActiveFloor = false } = options;
   const isDemolish = item.phase === 'demolish';
   const group = new THREE.Group();
 
@@ -82,6 +154,7 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
   const primaryMat = makeMat(item.color, { isSelected, isGhost, isDemolish, opacityOverride });
   const darkWoodMat = makeMat('#451a03', { roughness: 0.65, isSelected, isGhost, isDemolish, opacityOverride });
   const metalMat = makeMat('#475569', { roughness: 0.35, metalness: 0.6, isSelected, isGhost, isDemolish, opacityOverride });
+  const darkInteriorMat = makeMat('#0f172a', { roughness: 0.52, metalness: 0.28, isSelected, isGhost, isDemolish, opacityOverride });
   const whiteMat = makeMat('#f8fafc', { roughness: 0.4, isSelected, isGhost, isDemolish, opacityOverride });
   const cushionMat = makeMat('#e2e8f0', { roughness: 0.9, isSelected, isGhost, isDemolish, opacityOverride });
   const glassMat = makeMat('#7dd3fc', {
@@ -330,14 +403,14 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
 
     case 'server_rack_42u':
     case 'server_rack_27u': {
-      // Dark steel outer chassis + colored top accent strip + perforated front/rear mesh doors + U-server blades & status LEDs
+      // Open steel frame with independently operable front and rear doors.
       const chassisMat = makeMat('#1e293b', { roughness: 0.45, metalness: 0.55, isSelected, isGhost, isDemolish, opacityOverride });
       const panelMat = makeMat('#0f172a', { roughness: 0.5, metalness: 0.4, isSelected, isGhost, isDemolish, opacityOverride });
       const ledGreen = new THREE.MeshBasicMaterial({ color: 0x10b981 });
       const ledBlue = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
 
-      // Main cabinet body
-      addBox(group, w, h - 0.06, d - 0.04, 0, (h - 0.06) / 2 + 0.06, 0, chassisMat);
+      // Main cabinet frame and rear backing
+      addCabinetShell(group, w, h - 0.06, d - 0.04, chassisMat, panelMat);
       // 4 leveling feet / casters
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
@@ -346,42 +419,70 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
       }
       // Top color-coded cap (Blue for 42U, Amber for 27U — matches technical floorplan legend!)
       addBox(group, w + 0.01, 0.04, d + 0.01, 0, h - 0.02, 0, primaryMat);
-      // Front & rear perforated mesh door frames
-      addBox(group, w - 0.04, h - 0.14, 0.025, 0, h / 2 + 0.01, d / 2 - 0.01, panelMat);
-      addBox(group, w - 0.04, h - 0.14, 0.025, 0, h / 2 + 0.01, -d / 2 + 0.01, panelMat);
+      addWalkCabinetDoor(group, `furniture:${item.id}:front`, w, h - 0.04, d, panelMat, metalMat, isActiveFloor);
+      addWalkCabinetDoor(group, `furniture:${item.id}:rear`, w, h - 0.04, d, panelMat, metalMat, isActiveFloor, -1);
       // Front server blade horizontal ribs + tiny status LEDs
       const bladeCount = item.presetId === 'server_rack_42u' ? 8 : 5;
       for (let i = 0; i < bladeCount; i++) {
         const by = 0.22 + (i / bladeCount) * (h - 0.36);
-        addBox(group, w - 0.1, 0.06, 0.02, 0, by, d / 2 + 0.005, metalMat, false);
+        addBox(group, w - 0.1, 0.06, 0.02, 0, by, d / 2 - 0.06, metalMat, false);
         const led = new THREE.Mesh(
           new THREE.BoxGeometry(0.025, 0.015, 0.015),
           i % 2 === 0 ? ledGreen : ledBlue
         );
-        led.position.set(w / 2 - 0.1, by, d / 2 + 0.015);
+        led.position.set(w / 2 - 0.1, by, d / 2 - 0.045);
         group.add(led);
       }
       break;
     }
 
     case 'ups_cabinet': {
-      // Industrial UPS tower with purple/accent bezel + LCD display & ventilation louvers
+      // Industrial UPS enclosure with an operable front door and visible inner bay.
       const bodyMat = makeMat('#334155', { roughness: 0.42, metalness: 0.5, isSelected, isGhost, isDemolish, opacityOverride });
-      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
+      addCabinetShell(group, w, h, d, bodyMat, darkInteriorMat);
       addBox(group, w + 0.012, 0.05, d + 0.012, 0, h - 0.025, 0, primaryMat);
-      // Side accent band so UPS reads clearly from all angles
-      addBox(group, w + 0.01, h * 0.12, d * 0.88, 0, h * 0.78, 0, primaryMat);
-      // LCD readout screen
-      addBox(group, w * 0.65, 0.11, 0.02, 0, h * 0.82, d / 2 + 0.005, new THREE.MeshBasicMaterial({ color: 0x38bdf8 }), false);
+      const door = addWalkCabinetDoor(
+        group,
+        `furniture:${item.id}:front`,
+        w,
+        h,
+        d,
+        primaryMat,
+        metalMat,
+        isActiveFloor
+      );
+      addBox(
+        door,
+        w * 0.65,
+        0.11,
+        0.02,
+        (w - 0.04) / 2,
+        h * 0.28,
+        0.028,
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+        false
+      );
       break;
     }
 
     case 'electrical_panel': {
-      // Industrial MSB/DB Electrical Distribution Panel with rose/red warning door & status lamps
+      // Industrial distribution enclosure with visible breakers behind an operable door.
       const bodyMat = makeMat('#475569', { roughness: 0.38, metalness: 0.55, isSelected, isGhost, isDemolish, opacityOverride });
-      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
-      // Front colored panel door
-      addBox(group, w - 0.04, h - 0.1, 0.03, 0, h / 2, d / 2 + 0.005, primaryMat);
+      const interiorMat = makeMat('#1e293b', { roughness: 0.62, metalness: 0.2, isSelected, isGhost, isDemolish, opacityOverride });
+      addCabinetShell(group, w, h, d, bodyMat, interiorMat);
+      for (let i = 0; i < 3; i++) {
+        addBox(group, Math.max(0.06, (w - 0.16) / 3), h * 0.44, 0.07, -w / 3 + i * (w / 3), h * 0.52, d / 2 - 0.11, metalMat);
+      }
+      const door = addWalkCabinetDoor(
+        group,
+        `furniture:${item.id}:front`,
+        w,
+        h,
+        d,
+        primaryMat,
+        metalMat,
+        isActiveFloor
+      );
       // 3-phase pilot lights (Red, Yellow, Green) at top of panel
       const lampColors = [0xef4444, 0xf59e0b, 0x10b981];
       lampColors.forEach((col, i) => {
@@ -389,11 +490,9 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
           new THREE.BoxGeometry(0.035, 0.035, 0.02),
           new THREE.MeshBasicMaterial({ color: col })
         );
-        lamp.position.set(-0.07 + i * 0.07, h - 0.16, d / 2 + 0.025);
-        group.add(lamp);
+        lamp.position.set((w - 0.04) / 2 - 0.12 + i * 0.07, h * 0.32, 0.03);
+        door.add(lamp);
       });
-      // Door handle
-      addBox(group, 0.03, 0.14, 0.03, w / 2 - 0.08, h * 0.52, d / 2 + 0.028, metalMat, false);
       break;
     }
 
@@ -418,14 +517,24 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
 
     case 'battery_cabinet': {
       const bodyMat = makeMat('#312e81', { roughness: 0.5, metalness: 0.45, isSelected, isGhost, isDemolish, opacityOverride });
-      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
+      addCabinetShell(group, w, h, d, bodyMat, darkInteriorMat);
       addBox(group, w + 0.012, 0.045, d + 0.012, 0, h - 0.022, 0, primaryMat);
       // 4 horizontal battery shelf tiers visible on front face
       for (let i = 0; i < 4; i++) {
-        addBox(group, w - 0.06, 0.02, 0.02, 0, 0.25 + i * ((h - 0.35) / 4), d / 2 + 0.005, metalMat, false);
+        addBox(group, w - 0.1, 0.02, 0.08, 0, 0.25 + i * ((h - 0.35) / 4), d / 2 - 0.08, metalMat, false);
       }
       // DC breaker indicator box at top
-      addBox(group, 0.12, 0.08, 0.03, 0, h - 0.14, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0xf59e0b }), false);
+      addBox(group, 0.12, 0.08, 0.03, 0, h - 0.14, d / 2 - 0.05, new THREE.MeshBasicMaterial({ color: 0xf59e0b }), false);
+      addWalkCabinetDoor(
+        group,
+        `furniture:${item.id}:front`,
+        w,
+        h,
+        d,
+        primaryMat,
+        metalMat,
+        isActiveFloor
+      );
       break;
     }
 
@@ -453,10 +562,21 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
     }
 
     case 'plc_fire_panel': {
-      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
-      addBox(group, w - 0.08, h * 0.32, 0.02, 0, h * 0.66, d / 2 + 0.008, new THREE.MeshBasicMaterial({ color: 0x0f172a }), false);
-      addBox(group, 0.04, 0.04, 0.02, -w * 0.2, h * 0.3, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0x10b981 }), false);
-      addBox(group, 0.04, 0.04, 0.02, 0, h * 0.3, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0xef4444 }), false);
+      const bodyMat = makeMat('#475569', { roughness: 0.4, metalness: 0.45, isSelected, isGhost, isDemolish, opacityOverride });
+      addCabinetShell(group, w, h, d, bodyMat, darkInteriorMat);
+      const door = addWalkCabinetDoor(
+        group,
+        `furniture:${item.id}:front`,
+        w,
+        h,
+        d,
+        primaryMat,
+        metalMat,
+        isActiveFloor
+      );
+      addBox(door, w - 0.08, h * 0.32, 0.02, (w - 0.04) / 2, h * 0.16, 0.02, new THREE.MeshBasicMaterial({ color: 0x0f172a }), false);
+      addBox(door, 0.04, 0.04, 0.02, (w - 0.04) / 2 - w * 0.2, -h * 0.2, 0.025, new THREE.MeshBasicMaterial({ color: 0x10b981 }), false);
+      addBox(door, 0.04, 0.04, 0.02, (w - 0.04) / 2, -h * 0.2, 0.025, new THREE.MeshBasicMaterial({ color: 0xef4444 }), false);
       break;
     }
 

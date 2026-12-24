@@ -101,7 +101,7 @@ describe('walk collision', () => {
     expect(isWalkPositionBlocked(floor, 0, 0, 0.1, 0, new Set(['door']))).toBe(false);
   });
 
-  it('uses raised-floor top as the walking surface and blocks an excessive step', () => {
+  it('allows stepping onto raised floors but blocks an excessive height change', () => {
     const floor = makeFloor();
     floor.raisedFloors = [
       {
@@ -113,7 +113,7 @@ describe('walk collision', () => {
           { x: 1, y: 1 },
           { x: -1, y: 1 },
         ],
-        height: 0.3,
+        height: 0.45,
         tileSize: 0.6,
         color: '#999999',
         unitPricePerM2: 0,
@@ -121,8 +121,11 @@ describe('walk collision', () => {
       },
     ];
 
-    expect(getWalkSurfaceElevation(floor, 0, 0, 0)).toBeCloseTo(0.3);
+    expect(getWalkSurfaceElevation(floor, 0, 0, 0)).toBeCloseTo(0.45);
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(false);
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0.45, new Set())).toBe(false);
+
+    floor.raisedFloors[0].height = 0.55;
     expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(true);
-    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0.3, new Set())).toBe(false);
   });
 });

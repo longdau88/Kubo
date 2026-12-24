@@ -86,6 +86,11 @@ import type {
 } from '../core/schema/kuboSchema';
 import type { SelectionTarget } from '../store/useKuboStore';
 
+const DEFAULT_CAMERA_FOV = 46;
+const WALK_DEFAULT_FOV = 65;
+const WALK_MIN_FOV = 35;
+const WALK_MAX_FOV = 85;
+
 const PIN_HEX_MAP: Record<SitePin['category'], number> = {
   mep_electric: 0xf59e0b,
   mep_plumbing: 0x0ea5e9,
@@ -769,6 +774,7 @@ function buildFloor3DGroup(
         : buildFurniture3DGroup(item, {
             isSelected,
             opacityOverride,
+            isActiveFloor,
           });
     if (!isActiveFloor) {
       furnGroup.userData = {};
@@ -1070,16 +1076,21 @@ export const Viewport3D: React.FC = () => {
   );
   const [walkStartPicking, setWalkStartPicking] = useState(false);
   const [walkDoorNotice, setWalkDoorNotice] = useState('');
+  const [walkViewFov, setWalkViewFov] = useState(WALK_DEFAULT_FOV);
+  const [walkCameraMode, setWalkCameraMode] = useState<'firstPerson' | 'thirdPerson'>('firstPerson');
   const [transformMode, setTransformMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
 
   // Refs for GPU section clipping plane & 60fps interior walkthrough camera
   const sectionPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 100));
   const walkModeRef = useRef<boolean>(walkMode3D);
   walkModeRef.current = walkMode3D;
+  const walkCameraModeRef = useRef(walkCameraMode);
+  walkCameraModeRef.current = walkCameraMode;
   const walkStartPickingRef = useRef(walkStartPicking);
   walkStartPickingRef.current = walkStartPicking;
   const walkAvatarRef = useRef<WalkAvatarRig | null>(null);
   const walkPositionRef = useRef({ x: 0, z: 0, floorY: floorElevation });
+  const walkViewFovRef = useRef(WALK_DEFAULT_FOV);
   const openWalkDoorIdsRef = useRef(new Set<string>());
   const walkMoveRef = useRef<(dx: number, dz: number) => void>(() => {});
   const walkInteractRef = useRef<() => void>(() => {});
@@ -1283,7 +1294,7 @@ export const Viewport3D: React.FC = () => {
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(
-      46,
+      DEFAULT_CAMERA_FOV,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.1,
       250
@@ -2239,9 +2250,7 @@ export const Viewport3D: React.FC = () => {
       if (!walkModeRef.current) return;
       e.preventDefault();
       e.stopPropagation();
-      const step = e.deltaY < 0 ? 0.55 : -0.55;
-      const yaw = walkEulerRef.current.yaw;
-      walkMoveRef.current(-Math.sin(yaw) * step, -Math.cos(yaw) * step);
+      if (e.deltaY !== 0) adjustWalkViewFov(e.deltaY < 0 ? -2 : 2);
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
@@ -2305,21 +2314,44 @@ export const Viewport3D: React.FC = () => {
 
         const walkPosition = walkPositionRef.current;
         const avatar = walkAvatarRef.current;
+        const isThirdPerson = walkCameraModeRef.current === 'thirdPerson';
         if (avatar) {
-          avatar.root.visible = false;
+          avatar.root.visible = isThirdPerson;
           avatar.root.position.set(walkPosition.x, walkPosition.floorY, walkPosition.z);
+          avatar.root.rotation.y = yaw;
+          if (isThirdPerson) {
+            const stride = fwd || strafe ? Math.sin(nowMs * 0.013) * 0.52 : 0;
+            avatar.leftLeg.rotation.x = stride;
+            avatar.rightLeg.rotation.x = -stride;
+            avatar.leftArm.rotation.x = -stride * 0.72;
+            avatar.rightArm.rotation.x = stride * 0.72;
+          }
         }
 
         updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
         const pitch = walkEulerRef.current.pitch;
         const eyeY = walkPosition.floorY + WALKER_EYE_HEIGHT;
         const pitchCos = Math.cos(pitch);
-        camera.position.set(walkPosition.x, eyeY, walkPosition.z);
-        camera.lookAt(
-          walkPosition.x - Math.sin(yaw) * pitchCos,
-          eyeY + Math.sin(pitch),
-          walkPosition.z - Math.cos(yaw) * pitchCos
-        );
+        if (isThirdPerson) {
+          const backDistance = 3.2;
+          camera.position.set(
+            walkPosition.x + Math.sin(yaw) * backDistance,
+            walkPosition.floorY + 2.25 + Math.max(-0.75, Math.min(0.75, Math.tan(pitch) * 0.8)),
+            walkPosition.z + Math.cos(yaw) * backDistance
+          );
+          camera.lookAt(
+            walkPosition.x - Math.sin(yaw) * 0.7,
+            walkPosition.floorY + 1.35 + Math.max(-1.5, Math.min(1.5, Math.tan(pitch) * 2.2)),
+            walkPosition.z - Math.cos(yaw) * 0.7
+          );
+        } else {
+          camera.position.set(walkPosition.x, eyeY, walkPosition.z);
+          camera.lookAt(
+            walkPosition.x - Math.sin(yaw) * pitchCos,
+            eyeY + Math.sin(pitch),
+            walkPosition.z - Math.cos(yaw) * pitchCos
+          );
+        }
       } else {
         controls.update();
       }
@@ -2401,11 +2433,15 @@ export const Viewport3D: React.FC = () => {
     if (!controls || !camera) return;
 
     if (walkMode3D) {
+      camera.fov = walkViewFovRef.current;
+      camera.updateProjectionMatrix();
       controls.enabled = false;
       return;
     }
 
     controls.enabled = true;
+    camera.fov = DEFAULT_CAMERA_FOV;
+    camera.updateProjectionMatrix();
     camera.rotation.order = 'XYZ';
     controls.screenSpacePanning = false;
     if (activeTool === 'pan') {
@@ -2430,7 +2466,7 @@ export const Viewport3D: React.FC = () => {
       };
     }
     controls.update();
-  }, [activeTool, walkMode3D]);
+  }, [activeTool, walkMode3D, walkViewFov]);
 
   // Keyboard listener for 60fps WASD / Arrow walkthrough inside 3D model
   useEffect(() => {
@@ -3287,6 +3323,27 @@ export const Viewport3D: React.FC = () => {
     [computeSceneBounds, floorElevation, setWalkMode3D]
   );
 
+  const adjustWalkViewFov = useCallback((delta: number) => {
+    const nextFov = Math.max(
+      WALK_MIN_FOV,
+      Math.min(WALK_MAX_FOV, walkViewFovRef.current + delta)
+    );
+    walkViewFovRef.current = nextFov;
+    setWalkViewFov(nextFov);
+    const camera = cameraRef.current;
+    if (camera) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
+  }, []);
+
+  const toggleWalkCameraMode = useCallback(() => {
+    const nextMode =
+      walkCameraModeRef.current === 'firstPerson' ? 'thirdPerson' : 'firstPerson';
+    walkCameraModeRef.current = nextMode;
+    setWalkCameraMode(nextMode);
+  }, []);
+
   const teleportWalkToPoint = useCallback(
     (point: Point2D) => {
       const spawn = findWalkSpawnPoint(
@@ -3301,6 +3358,10 @@ export const Viewport3D: React.FC = () => {
       }
       walkPositionRef.current = spawn;
       walkEulerRef.current = { yaw: 0, pitch: 0 };
+      walkCameraModeRef.current = 'firstPerson';
+      setWalkCameraMode('firstPerson');
+      walkViewFovRef.current = WALK_DEFAULT_FOV;
+      setWalkViewFov(WALK_DEFAULT_FOV);
       setWalkDoorNotice('Nhấn E khi đứng gần cửa để mở hoặc đóng.');
       setWalkStartPicking(false);
       setWalkMode3D(true);
@@ -3311,6 +3372,8 @@ export const Viewport3D: React.FC = () => {
       }
       const camera = cameraRef.current;
       if (camera) {
+        camera.fov = WALK_DEFAULT_FOV;
+        camera.updateProjectionMatrix();
         camera.position.set(spawn.x, spawn.floorY + WALKER_EYE_HEIGHT, spawn.z);
         camera.lookAt(spawn.x, spawn.floorY + WALKER_EYE_HEIGHT, spawn.z - 1);
       }
@@ -3371,7 +3434,7 @@ export const Viewport3D: React.FC = () => {
 
   const toggleNearestWalkDoor = useCallback(() => {
     const position = walkPositionRef.current;
-    let nearest: { id: string; label: string; distance: number } | null = null;
+    const candidates: Array<{ id: string; label: string; distance: number }> = [];
     for (const opening of floor.openings) {
       if (opening.type !== 'door' || opening.variant === 'arch') continue;
       const wall = floor.walls.find((item) => item.id === opening.wallId);
@@ -3380,25 +3443,57 @@ export const Viewport3D: React.FC = () => {
       const x = wall.start.x + Math.cos(angle) * opening.offsetFromStart;
       const z = wall.start.y + Math.sin(angle) * opening.offsetFromStart;
       const distance = Math.hypot(position.x - x, position.z - z);
-      if (distance < (nearest?.distance ?? 2.1)) {
-        nearest = {
-          id: opening.id,
-          label: opening.label ?? getDoorPreset(opening.variant).shortName,
-          distance,
-        };
+      candidates.push({
+        id: opening.id,
+        label: opening.label ?? getDoorPreset(opening.variant).shortName,
+        distance,
+      });
+    }
+
+    for (const item of floor.furniture ?? []) {
+      if (phaseFilter !== 'all' && item.phase !== phaseFilter) continue;
+      const isRack =
+        item.presetId === 'server_rack_42u' || item.presetId === 'server_rack_27u';
+      const hasFrontDoor =
+        isRack ||
+        item.presetId === 'electrical_panel' ||
+        item.presetId === 'ups_cabinet' ||
+        item.presetId === 'battery_cabinet' ||
+        item.presetId === 'plc_fire_panel';
+      if (!hasFrontDoor) continue;
+
+      const sides: Array<{ id: string; label: string; side: 1 | -1 }> = isRack
+        ? [
+            { id: 'front', label: 'mặt trước', side: 1 },
+            { id: 'rear', label: 'mặt sau', side: -1 },
+          ]
+        : [{ id: 'front', label: 'mặt trước', side: 1 }];
+      for (const door of sides) {
+        const x =
+          item.position.x - Math.sin(item.rotation) * door.side * (item.depth / 2);
+        const z =
+          item.position.y + Math.cos(item.rotation) * door.side * (item.depth / 2);
+        candidates.push({
+          id: `furniture:${item.id}:${door.id}`,
+          label: `${item.name} (${door.label})`,
+          distance: Math.hypot(position.x - x, position.z - z),
+        });
       }
     }
+
+    const nearest = candidates
+      .filter((door) => door.distance < 2.1)
+      .sort((a, b) => a.distance - b.distance)[0];
     if (!nearest) {
-      setWalkDoorNotice('Không có cửa thao tác gần đây • đến gần cửa rồi nhấn E.');
+      setWalkDoorNotice('Không có cửa hoặc tủ thao tác gần đây • đến gần mặt cửa rồi nhấn E.');
       return;
     }
 
-    const door = nearest as { id: string; label: string; distance: number };
-    const isOpen = openWalkDoorIdsRef.current.has(door.id);
-    if (isOpen) openWalkDoorIdsRef.current.delete(door.id);
-    else openWalkDoorIdsRef.current.add(door.id);
-    setWalkDoorNotice(`${isOpen ? 'Đang đóng' : 'Đang mở'} ${door.label}`);
-  }, [floor.openings, floor.walls]);
+    const isOpen = openWalkDoorIdsRef.current.has(nearest.id);
+    if (isOpen) openWalkDoorIdsRef.current.delete(nearest.id);
+    else openWalkDoorIdsRef.current.add(nearest.id);
+    setWalkDoorNotice(`${isOpen ? 'Đang đóng' : 'Đang mở'} ${nearest.label}`);
+  }, [floor.furniture, floor.openings, floor.walls, phaseFilter]);
   walkInteractRef.current = toggleNearestWalkDoor;
 
   const stepWalkCamera = useCallback((forward: number, strafe: number) => {
@@ -3415,7 +3510,7 @@ export const Viewport3D: React.FC = () => {
   }, [cameraFitNonce, setCameraPreset]);
 
   const statusText = walkMode3D
-    ? 'Đi bộ góc nhìn thứ nhất • WASD để di chuyển, kéo chuột để đổi hướng • E để mở/đóng cửa'
+    ? 'Đi bộ góc nhìn thứ nhất • WASD di chuyển, kéo chuột đổi hướng, cuộn để zoom • E mở/đóng cửa'
     : walkStartPicking
       ? 'Chọn bất kỳ vị trí nào trên mặt sàn 3D hoặc chọn nhanh một phòng'
     : activeTool === 'wall'
@@ -3921,16 +4016,45 @@ export const Viewport3D: React.FC = () => {
             <button
               type="button"
               onClick={toggleNearestWalkDoor}
-              title="Mở hoặc đóng cửa ở gần nhân vật (E)"
+              title="Mở hoặc đóng cửa/tủ gần nhất (E)"
               className="h-7 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-[10px] font-semibold cursor-pointer"
             >
-              E · Cửa
+              E · Cửa/Tủ
             </button>
-            <span className="text-[10px] font-mono text-emerald-300 px-1 hidden sm:inline">
-              Góc nhìn thứ nhất
+            <button
+              type="button"
+              onClick={toggleWalkCameraMode}
+              title={`Chuyển sang góc nhìn thứ ${walkCameraMode === 'firstPerson' ? 'ba' : 'nhất'}`}
+              className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[10px] font-semibold cursor-pointer"
+            >
+              {walkCameraMode === 'firstPerson' ? 'Góc nhìn 1' : 'Góc nhìn 3'}
+            </button>
+          </div>
+          <div className="flex items-center gap-1 px-1.5 border-r border-white/15">
+            <button
+              type="button"
+              onClick={() => adjustWalkViewFov(4)}
+              title="Thu nhỏ tầm nhìn"
+              className="h-7 w-7 rounded-lg bg-white/10 hover:bg-emerald-600 text-sm font-bold cursor-pointer"
+            >
+              −
+            </button>
+            <span className="min-w-10 text-center text-[10px] font-mono text-emerald-200">
+              {Math.round((WALK_DEFAULT_FOV / walkViewFov) * 100)}%
             </span>
+            <button
+              type="button"
+              onClick={() => adjustWalkViewFov(-4)}
+              title="Phóng to tầm nhìn"
+              className="h-7 w-7 rounded-lg bg-white/10 hover:bg-emerald-600 text-sm font-bold cursor-pointer"
+            >
+              +
+            </button>
           </div>
           {walkDoorNotice && <span className="text-[10px] text-emerald-200">{walkDoorNotice}</span>}
+          <span className="text-[10px] text-emerald-200">
+            Bước lên/xuống mép sàn nâng đến 50 cm
+          </span>
 
           {floor.rooms.length > 0 && (
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-[340px]">
@@ -4107,7 +4231,7 @@ export const Viewport3D: React.FC = () => {
                 setWalkDoorNotice('');
               }
             }}
-            title="Chọn vị trí xuất phát để đi bộ góc nhìn thứ ba trong mô hình 3D"
+            title="Chọn vị trí xuất phát đi bộ 3D, có thể đổi góc nhìn thứ nhất/thứ ba"
             className={`h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all active:scale-95 ${
               walkMode3D
                 ? 'bg-emerald-600 text-white shadow-sm'

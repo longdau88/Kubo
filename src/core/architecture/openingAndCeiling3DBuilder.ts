@@ -224,8 +224,7 @@ export function buildOpening3DGroup(
       // Left leaf
       const leftPivot = new THREE.Group();
       leftPivot.position.set(-innerW / 2, -frameThick / 2, 0);
-      leftPivot.rotation.y = 0.42 * flip;
-      markWalkDoorLeaf(leftPivot, op.id, 'hinge', 1, 1.05, isActiveFloor);
+      markWalkDoorLeaf(leftPivot, op.id, 'hinge', flip, 1.05, isActiveFloor);
       const leftLeaf = new THREE.Mesh(leafGeo, woodMat);
       leftLeaf.position.x = leafW / 2;
       leftLeaf.castShadow = !isFaded;
@@ -236,8 +235,7 @@ export function buildOpening3DGroup(
       // Right leaf
       const rightPivot = new THREE.Group();
       rightPivot.position.set(innerW / 2, -frameThick / 2, 0);
-      rightPivot.rotation.y = -0.42 * flip;
-      markWalkDoorLeaf(rightPivot, op.id, 'hinge', -1, 1.05, isActiveFloor);
+      markWalkDoorLeaf(rightPivot, op.id, 'hinge', -flip, 1.05, isActiveFloor);
       const rightLeaf = new THREE.Mesh(leafGeo, woodMat);
       rightLeaf.position.x = -leafW / 2;
       rightLeaf.castShadow = !isFaded;
@@ -330,8 +328,7 @@ export function buildOpening3DGroup(
       boxMesh.castShadow = !isFaded;
       opGroup.add(boxMesh);
 
-      // Curtain rolled ~42% down so users clearly recognize it as a roller shutter while still seeing inside
-      const curtainH = Math.max(0.45, (h - boxH) * 0.42);
+      const curtainH = Math.max(0.1, h - boxH);
       const curtainGroup = new THREE.Group();
       markWalkDoorLeaf(curtainGroup, op.id, 'slide-y', 1, curtainH + boxH, isActiveFloor);
       const slatMat = new THREE.MeshStandardMaterial({
@@ -373,8 +370,7 @@ export function buildOpening3DGroup(
       const leafW = Math.max(0.15, w - slimFrame * 2);
       const pivot = new THREE.Group();
       pivot.position.set(-leafW / 2, 0, 0);
-      pivot.rotation.y = 0.36 * flip;
-      markWalkDoorLeaf(pivot, op.id, 'hinge', 1, 1.2, isActiveFloor);
+      markWalkDoorLeaf(pivot, op.id, 'hinge', flip, 1.2, isActiveFloor);
 
       const glassLeaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, h - 0.02, 0.016), glassMat);
       glassLeaf.position.x = leafW / 2;
@@ -396,8 +392,7 @@ export function buildOpening3DGroup(
     const panelGeo = new THREE.BoxGeometry(innerW, innerH, 0.045);
     const pivot = new THREE.Group();
     pivot.position.set(-innerW / 2, -frameThick / 2, 0);
-    pivot.rotation.y = 0.48 * flip;
-    markWalkDoorLeaf(pivot, op.id, 'hinge', 1, 1.2, isActiveFloor);
+    markWalkDoorLeaf(pivot, op.id, 'hinge', flip, 1.2, isActiveFloor);
     const panelMesh = new THREE.Mesh(panelGeo, woodMat);
     panelMesh.position.x = innerW / 2;
     panelMesh.castShadow = !isFaded;

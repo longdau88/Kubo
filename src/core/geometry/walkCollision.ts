@@ -4,7 +4,7 @@ import { getCableTrayPath3D } from '../mep/cableTrayCatalog';
 export const WALKER_RADIUS = 0.23;
 export const WALKER_HEIGHT = 1.72;
 export const WALKER_EYE_HEIGHT = 1.62;
-export const MAX_WALK_STEP_HEIGHT = 0.22;
+export const MAX_WALK_STEP_HEIGHT = 0.5;
 
 export interface WalkSpawnPoint {
   x: number;
