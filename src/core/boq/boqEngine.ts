@@ -1,12 +1,18 @@
 import type {
   BOQLineItem,
   BOQSummary,
+  CableTrayType,
   FloorLevel,
   KuboProject,
   MaterialItem,
   PhaseFilter,
 } from '../schema/kuboSchema';
 import { polygonArea, polygonPerimeter, wallLength } from '../geometry/geometryEngine';
+import {
+  cableTrayFittingCount,
+  cableTrayLengthMeters,
+  getCableTrayPreset,
+} from '../mep/cableTrayCatalog';
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
@@ -41,9 +47,17 @@ export function calculateFloorsBOQ(
   let furnitureTotal = 0;
   let structureCount = 0;
   let structureVolume = 0;
+  let raisedFloorArea = 0;
+  let raisedFloorTileCount = 0;
+  let cableTrayLength = 0;
+  let cableTrayTotal = 0;
 
   const paintAreaByMat = new Map<string, number>();
   const floorAreaByMat = new Map<string, number>();
+  const trayGroups = new Map<
+    CableTrayType,
+    { length: number; fittings: number; totalCost: number; count: number; name: string }
+  >();
 
   for (const floor of floors) {
     pinCount += floor.pins.length;
@@ -106,8 +120,14 @@ export function calculateFloorsBOQ(
         totalFloorArea += area;
         totalPerimeter += perim;
         if (area > largestRoomArea) largestRoomArea = area;
-        const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
-        floorAreaByMat.set(room.floorMaterialId, cur + area);
+        if ((room.raisedFloorHeight ?? 0) > 0.01) {
+          raisedFloorArea += area;
+          const tilePitch = Math.max(0.3, room.raisedFloorTileSize ?? 0.6);
+          raisedFloorTileCount += Math.ceil((area / (tilePitch * tilePitch)) * 1.05);
+        } else {
+          const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
+          floorAreaByMat.set(room.floorMaterialId, cur + area);
+        }
 
         if (room.ceilingType && room.ceilingType !== 'none') {
           totalCeilingArea += area;
@@ -153,6 +173,34 @@ export function calculateFloorsBOQ(
           ? Math.PI * (st.width / 2) * (st.depth / 2)
           : st.width * st.depth;
       structureVolume += area * st.height;
+    }
+
+    // Indoor 3D MEP / ELV Cable Trays filtered by active phase
+    for (const tray of floor.cableTrays ?? []) {
+      if (tray.phase === 'demolish') continue;
+      if (phaseFilter !== 'all' && tray.phase !== phaseFilter) continue;
+      const len = cableTrayLengthMeters(tray);
+      if (len <= 0.01) continue;
+      const fittings = cableTrayFittingCount(tray);
+      const cost = Math.round(len * Math.max(0, tray.unitPricePerMeter));
+      cableTrayLength += len;
+      cableTrayTotal += cost;
+      const existing = trayGroups.get(tray.type);
+      const preset = getCableTrayPreset(tray.type);
+      if (existing) {
+        existing.length += len;
+        existing.fittings += fittings;
+        existing.totalCost += cost;
+        existing.count += 1;
+      } else {
+        trayGroups.set(tray.type, {
+          length: len,
+          fittings,
+          totalCost: cost,
+          count: 1,
+          name: preset.name,
+        });
+      }
     }
   }
 
@@ -238,6 +286,24 @@ export function calculateFloorsBOQ(
     });
   }
 
+  // 3a. Raised Technical Floor (+150mm 600x600 modular tiles)
+  if (raisedFloorArea > 0.01) {
+    const mat = findMatByCategory('raised_floor');
+    const unitPrice = mat?.unitPrice ?? 1250000;
+    const qty = round2(raisedFloorArea);
+    lineItems.push({
+      id: `boq-raised-floor-${mat?.id ?? 'mat-floor-raised'}`,
+      code: `HM-${String(idx++).padStart(2, '0')}`,
+      name: `${mat?.name ?? 'Sàn nâng kỹ thuật 600×600'} (~${raisedFloorTileCount} tấm)`,
+      category: 'raised_floor',
+      quantity: qty,
+      unit: 'm2',
+      unitPrice,
+      totalPrice: Math.round(qty * unitPrice),
+      formulaNote: `Diện tích sàn nâng • Ước tính ${raisedFloorTileCount} tấm 600×600 (+5% cắt góc)`,
+    });
+  }
+
   // 3b. Ceiling finishes (only billed when rooms or floor explicitly configure a 3D ceiling)
   if (totalCeilingArea > 0.01) {
     const mat = findMatByCategory('ceiling');
@@ -309,18 +375,35 @@ export function calculateFloorsBOQ(
     });
   }
 
-  // 7. Interior Furniture Package
+  // 7. Indoor MEP / ELV Cable Trays (Máng lưới ELV, Máng điện, Máng cáp trục)
+  for (const [trayType, agg] of trayGroups.entries()) {
+    const qty = round2(agg.length);
+    if (qty <= 0.01) continue;
+    lineItems.push({
+      id: `boq-tray-${trayType}`,
+      code: `HM-${String(idx++).padStart(2, '0')}`,
+      name: `${agg.name} (${agg.count} tuyến)`,
+      category: 'cable_tray',
+      quantity: qty,
+      unit: 'm',
+      unitPrice: Math.round(agg.totalCost / qty),
+      totalPrice: agg.totalCost,
+      formulaNote: `Tổng chiều dài tuyến máng • ~${agg.fittings} co / điểm rẽ nhánh tủ`,
+    });
+  }
+
+  // 8. Interior Furniture & MEP Equipment Package
   if (furnitureCount > 0) {
     lineItems.push({
       id: 'boq-furniture',
       code: `HM-${String(idx++).padStart(2, '0')}`,
-      name: `Gói Nội thất & Thiết bị rời (${furnitureCount} món)`,
+      name: `Gói Thiết bị MEP & Nội thất 3D (${furnitureCount} món)`,
       category: 'furniture',
       quantity: furnitureCount,
       unit: 'bộ',
       unitPrice: Math.round(furnitureTotal / furnitureCount),
       totalPrice: furnitureTotal,
-      formulaNote: 'Tổng hợp trực tiếp từ Thư viện Nội thất 3D trên mặt bằng',
+      formulaNote: 'Tổng hợp trực tiếp từ Tủ Rack, UPS, ĐH, Tủ điện & Nội thất 3D',
     });
   }
 
@@ -345,6 +428,10 @@ export function calculateFloorsBOQ(
     demolishWallArea: round2(demolishWallArea),
     structureCount,
     structureVolume: round2(structureVolume),
+    raisedFloorArea: round2(raisedFloorArea),
+    raisedFloorTileCount,
+    cableTrayLength: round2(cableTrayLength),
+    cableTrayTotal,
     lineItems,
     grandTotal,
   };
@@ -406,7 +493,33 @@ export function exportBOQToCSV(project: KuboProject, boq: BOQSummary): string {
     ['Diện tích sơn tường 2 mặt (đã trừ cửa)', '', boq.netPaintArea.toFixed(2), 'm2', '', '', ''],
     ['Diện tích ô cửa đã trừ (1 mặt)', '', boq.openingDeductionOneFace.toFixed(2), 'm2', '', '', ''],
     ['Diện tích tường đập phá', '', boq.demolishWallArea.toFixed(2), 'm2', '', '', ''],
-    ['Số lượng nội thất 3D', '', String(boq.furnitureCount), 'bộ', '', String(boq.furnitureTotal), ''],
+    ...(boq.raisedFloorArea > 0
+      ? [
+          [
+            'Sàn nâng kỹ thuật 600x600',
+            '',
+            boq.raisedFloorArea.toFixed(2),
+            'm2',
+            '',
+            '',
+            `~${boq.raisedFloorTileCount} tấm`,
+          ],
+        ]
+      : []),
+    ...(boq.cableTrayLength > 0
+      ? [
+          [
+            'Tổng chiều dài máng cáp ELV / Điện',
+            '',
+            boq.cableTrayLength.toFixed(2),
+            'm',
+            '',
+            String(boq.cableTrayTotal),
+            '',
+          ],
+        ]
+      : []),
+    ['Số lượng nội thất & thiết bị 3D', '', String(boq.furnitureCount), 'bộ', '', String(boq.furnitureTotal), ''],
   ];
 
   // Add UTF-8 BOM for Microsoft Excel compatibility with Vietnamese

@@ -54,7 +54,8 @@ const TOOL_GROUPS: Array<{ name: string; items: ToolDef[] }> = [
       { id: 'window', label: 'Đặt Cửa sổ lên tường', short: 'Cửa sổ', shortcut: 'N', icon: <Grid2x2 className="w-4 h-4" /> },
       { id: 'ceiling', label: 'Tạo Trần 3D / Mái kho cho phòng & cả tầng', short: 'Trần', shortcut: 'C', icon: <Layers className="w-4 h-4" /> },
       { id: 'structure', label: 'Đặt Cột / Dầm / Hộp kỹ thuật', short: 'Kết cấu', shortcut: 'S', icon: <Columns3 className="w-4 h-4" /> },
-      { id: 'furniture', label: 'Thư viện Nội thất 3D kéo-thả', short: 'Nội thất', shortcut: 'F', icon: <Armchair className="w-4 h-4" /> },
+      { id: 'cable_tray', label: 'Vẽ Máng lưới ELV / Máng điện 3D trong phòng', short: 'Máng cáp', shortcut: 'T', icon: <Cable className="w-4 h-4" /> },
+      { id: 'furniture', label: 'Thư viện Thiết bị Server / MEP & Nội thất 3D', short: 'Thiết bị', shortcut: 'F', icon: <Armchair className="w-4 h-4" /> },
     ],
   },
   {

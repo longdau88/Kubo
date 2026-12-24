@@ -8,12 +8,14 @@ export interface FurnitureCatalogItem {
   width: number;  // meters
   depth: number;  // meters
   height: number; // meters
+  defaultElevationOffset?: number; // meters above floor (e.g. 2.2m for wall-mounted AC)
   defaultColor: string;
   defaultPrice: number; // VND
   summary: string;
 }
 
 export const FURNITURE_CATEGORIES: Array<{ id: FurnitureCategory; label: string }> = [
+  { id: 'mep_server', label: 'Phòng Server / MEP' },
   { id: 'living', label: 'Phòng khách' },
   { id: 'bedroom', label: 'Phòng ngủ' },
   { id: 'kitchen', label: 'Bếp & Ăn' },
@@ -234,6 +236,81 @@ export const FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     defaultColor: '#92400E',
     defaultPrice: 32000000,
     summary: '1.05 × 3.0m',
+  },
+
+  // Phòng Server / Data Center & MEP
+  {
+    presetId: 'server_rack_42u',
+    name: 'Tủ Rack 42U (600×1000)',
+    shortName: 'Rack 42U',
+    category: 'mep_server',
+    width: 0.6,
+    depth: 1.0,
+    height: 2.05,
+    defaultColor: '#3B82F6',
+    defaultPrice: 14500000,
+    summary: '600 × 1000 • 42U',
+  },
+  {
+    presetId: 'server_rack_27u',
+    name: 'Tủ Rack 27U (600×1000)',
+    shortName: 'Rack 27U',
+    category: 'mep_server',
+    width: 0.6,
+    depth: 1.0,
+    height: 1.38,
+    defaultColor: '#F59E0B',
+    defaultPrice: 9800000,
+    summary: '600 × 1000 • 27U',
+  },
+  {
+    presetId: 'ups_cabinet',
+    name: 'Tủ UPS Công nghiệp',
+    shortName: 'Tủ UPS',
+    category: 'mep_server',
+    width: 0.3,
+    depth: 0.85,
+    height: 1.45,
+    defaultColor: '#A855F7',
+    defaultPrice: 38000000,
+    summary: '300 × 850mm',
+  },
+  {
+    presetId: 'electrical_panel',
+    name: 'Tủ điện phân phối (MSB/DB)',
+    shortName: 'Tủ điện',
+    category: 'mep_server',
+    width: 0.55,
+    depth: 0.75,
+    height: 1.85,
+    defaultColor: '#F43F5E',
+    defaultPrice: 18500000,
+    summary: '550 × 750mm',
+  },
+  {
+    presetId: 'ac_server',
+    name: 'Điều hòa phòng Server (ĐH)',
+    shortName: 'Điều hòa',
+    category: 'mep_server',
+    width: 0.32,
+    depth: 1.05,
+    height: 0.36,
+    defaultElevationOffset: 2.15,
+    defaultColor: '#0EA5E9',
+    defaultPrice: 24000000,
+    summary: '320 × 1050 • Treo tường',
+  },
+  {
+    presetId: 'raised_floor_step',
+    name: 'Bậc sàn nâng (+150mm)',
+    shortName: 'Bậc +150',
+    category: 'mep_server',
+    width: 1.0,
+    depth: 0.42,
+    height: 0.15,
+    defaultColor: '#D97706',
+    defaultPrice: 1650000,
+    summary: '1000 × 420 • +150mm',
   },
 ];
 

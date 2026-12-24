@@ -340,13 +340,27 @@ export const SiteCanvas2D: React.FC = () => {
   const [calRealDistInput, setCalRealDistInput] = useState('50');
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
-  // Clear in-progress drafts whenever active tool changes
+  // Clear in-progress drafts whenever active tool changes or Escape is pressed
   useEffect(() => {
     setZoneDragStart(null);
     setZonePolyDraft([]);
     setCableDraftPoints([]);
     setPathDraftPoints([]);
   }, [activeTool, activeSiteZoneDrawMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setZoneDragStart(null);
+      setZonePolyDraft([]);
+      setCableDraftPoints([]);
+      setPathDraftPoints([]);
+      setMeasurePts(null);
+      setCalPts(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const panDragRef = useRef<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(
     null
@@ -684,7 +698,7 @@ export const SiteCanvas2D: React.FC = () => {
     return null;
   };
 
-  // Main 2D Canvas render loop
+  // Main 2D Canvas render loop (only resizes backing bitmap when canvasSize/dpr changes!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -692,8 +706,12 @@ export const SiteCanvas2D: React.FC = () => {
     if (!ctx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.floor(canvasSize.width * dpr));
-    canvas.height = Math.max(1, Math.floor(canvasSize.height * dpr));
+    const targetW = Math.max(1, Math.floor(canvasSize.width * dpr));
+    const targetH = Math.max(1, Math.floor(canvasSize.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const w = canvasSize.width;

@@ -5,6 +5,7 @@ import {
   Armchair,
   ArrowLeftRight,
   Building2,
+  Cable,
   Calculator,
   Camera,
   Columns3,
@@ -35,11 +36,17 @@ import {
 } from '../core/architecture/architecturalCatalog';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
 import {
+  CABLE_TRAY_PRESETS,
+  cableTrayLengthMeters,
+  getCableTrayPreset,
+} from '../core/mep/cableTrayCatalog';
+import {
   compressImageFile,
   getCachedMediaDataUrl,
   subscribeMediaUpdated,
 } from '../core/models/mediaStorage';
 import type {
+  CableTrayType,
   CeilingType,
   PhaseFilter,
   PinCategory,
@@ -113,6 +120,9 @@ export const InspectorBOQPanel: React.FC = () => {
     rotateStructure,
     duplicateStructure,
     deleteStructure,
+    updateCableTray,
+    deleteCableTrayDrop,
+    deleteCableTray,
     updateMaterialPrice,
     showToast,
   } = useKuboStore(
@@ -150,6 +160,9 @@ export const InspectorBOQPanel: React.FC = () => {
       rotateStructure: s.rotateStructure,
       duplicateStructure: s.duplicateStructure,
       deleteStructure: s.deleteStructure,
+      updateCableTray: s.updateCableTray,
+      deleteCableTrayDrop: s.deleteCableTrayDrop,
+      deleteCableTray: s.deleteCableTray,
       updateMaterialPrice: s.updateMaterialPrice,
       showToast: s.showToast,
     }))
@@ -190,6 +203,10 @@ export const InspectorBOQPanel: React.FC = () => {
   const selectedStructure =
     selection?.type === 'structure'
       ? (floor.structures ?? []).find((s) => s.id === selection.id)
+      : undefined;
+  const selectedCableTray =
+    selection?.type === 'cable_tray'
+      ? (floor.cableTrays ?? []).find((t) => t.id === selection.id)
       : undefined;
   const selectedCustomAsset =
     selectedFurniture?.presetId === 'custom_model' && selectedFurniture.customModelId
@@ -857,6 +874,84 @@ export const InspectorBOQPanel: React.FC = () => {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {/* Raised Technical Floor (+150mm, 600x600 Server Room grid) */}
+                <div className="rounded-xl border border-sky-500/35 bg-sky-500/8 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink-primary flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-sky-400" />
+                      Sàn nâng kỹ thuật (Server / MEP)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateRoom(selectedRoom.id, {
+                          raisedFloorHeight: (selectedRoom.raisedFloorHeight ?? 0) > 0.01 ? 0 : 0.15,
+                          raisedFloorTileSize: selectedRoom.raisedFloorTileSize ?? 0.6,
+                        })
+                      }
+                      className={`h-6 px-2.5 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                        (selectedRoom.raisedFloorHeight ?? 0) > 0.01
+                          ? 'bg-sky-600 text-white border-sky-500'
+                          : 'bg-surface-panel text-ink-secondary border-surface-border hover:border-sky-500'
+                      }`}
+                    >
+                      {(selectedRoom.raisedFloorHeight ?? 0) > 0.01 ? 'Đang bật ✓' : 'Bật sàn +150'}
+                    </button>
+                  </div>
+
+                  {(selectedRoom.raisedFloorHeight ?? 0) > 0.01 && (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-ink-muted mb-0.5">Cao độ nâng (mm)</label>
+                          <div className="flex items-center gap-1">
+                            {[0.15, 0.2, 0.3].map((h) => (
+                              <button
+                                key={h}
+                                type="button"
+                                onClick={() => updateRoom(selectedRoom.id, { raisedFloorHeight: h })}
+                                className={`flex-1 h-7 rounded-md text-[10px] font-mono font-bold border cursor-pointer ${
+                                  Math.abs((selectedRoom.raisedFloorHeight ?? 0) - h) < 0.01
+                                    ? 'bg-sky-600 text-white border-sky-500'
+                                    : 'bg-surface-panel text-ink-secondary border-surface-border'
+                                }`}
+                              >
+                                +{Math.round(h * 1000)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-ink-muted mb-0.5">Khổ tấm (m)</label>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0.3}
+                            max={1.2}
+                            value={selectedRoom.raisedFloorTileSize ?? 0.6}
+                            onChange={(e) =>
+                              updateRoom(selectedRoom.id, {
+                                raisedFloorTileSize: roundToMm(Math.max(0.3, Number(e.target.value) || 0.6)),
+                              })
+                            }
+                            className="w-full h-7 px-2 rounded-md border border-surface-border bg-surface-panel font-mono text-xs font-semibold text-ink-primary"
+                          />
+                        </div>
+                      </div>
+                      <div className="text-[10.5px] text-sky-400 font-mono">
+                        Ước tính: ~
+                        {Math.ceil(
+                          (polygonArea(selectedRoom.polygon) /
+                            Math.pow(selectedRoom.raisedFloorTileSize ?? 0.6, 2)) *
+                            1.05
+                        )}{' '}
+                        tấm {Math.round((selectedRoom.raisedFloorTileSize ?? 0.6) * 1000)}×
+                        {Math.round((selectedRoom.raisedFloorTileSize ?? 0.6) * 1000)}mm (+5% cắt góc)
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* 3D Ceiling & Independent Room Height (Warehouse / Room-in-Room support) */}
@@ -1533,6 +1628,204 @@ export const InspectorBOQPanel: React.FC = () => {
                     placeholder="VD: Cột chịu lực không đập phá, đáy dầm +2.40m cần hạ trần..."
                     className="w-full p-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs text-ink-primary leading-relaxed"
                   />
+                </div>
+              </div>
+            ) : selectedCableTray ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-emerald-500 uppercase flex items-center gap-1.5">
+                      <Cable className="w-3.5 h-3.5" />
+                      <span>Hệ thống Máng cáp 3D (IfcCableCarrier)</span>
+                    </div>
+                    <h3 className="text-sm font-bold text-ink-primary truncate">{selectedCableTray.name}</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteCableTray(selectedCableTray.id)}
+                    className="h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Tên tuyến máng</label>
+                  <input
+                    type="text"
+                    value={selectedCableTray.name}
+                    onChange={(e) => updateCableTray(selectedCableTray.id, { name: e.target.value })}
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Chủng loại máng</label>
+                  <select
+                    value={selectedCableTray.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value as CableTrayType;
+                      const preset = getCableTrayPreset(nextType);
+                      updateCableTray(selectedCableTray.id, {
+                        type: nextType,
+                        width: preset.width,
+                        height: preset.height,
+                        color: preset.defaultColor,
+                        unitPricePerMeter: preset.defaultUnitPrice,
+                        elevation:
+                          nextType === 'underfloor_duct'
+                            ? preset.defaultElevation
+                            : Math.max(1.8, selectedCableTray.elevation),
+                      });
+                    }}
+                    className="w-full h-9 px-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
+                  >
+                    {CABLE_TRAY_PRESETS.map((p) => (
+                      <option key={p.type} value={p.type}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">Rộng (mm)</label>
+                    <input
+                      type="number"
+                      step={50}
+                      min={50}
+                      max={600}
+                      value={Math.round(selectedCableTray.width * 1000)}
+                      onChange={(e) =>
+                        updateCableTray(selectedCableTray.id, {
+                          width: roundToMm(Math.max(0.05, (Number(e.target.value) || 100) / 1000)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">Cao (mm)</label>
+                    <input
+                      type="number"
+                      step={20}
+                      min={40}
+                      max={200}
+                      value={Math.round(selectedCableTray.height * 1000)}
+                      onChange={(e) =>
+                        updateCableTray(selectedCableTray.id, {
+                          height: roundToMm(Math.max(0.04, (Number(e.target.value) || 100) / 1000)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-0.5">Cao độ Z (m)</label>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.02}
+                      max={8}
+                      value={selectedCableTray.elevation}
+                      onChange={(e) =>
+                        updateCableTray(selectedCableTray.id, {
+                          elevation: roundToMm(Math.max(0.02, Number(e.target.value) || 2.3)),
+                        })
+                      }
+                      className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+                </div>
+
+                {/* Quick elevation presets: Under raised floor vs Overhead */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { label: 'Dưới sàn +0.06m', z: 0.06 },
+                    { label: 'Máng điện +2.25m', z: 2.25 },
+                    { label: 'Máng ELV +2.38m', z: 2.38 },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => updateCableTray(selectedCableTray.id, { elevation: p.z })}
+                      className={`h-7 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                        Math.abs(selectedCableTray.elevation - p.z) < 0.04
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-surface-elevated text-ink-secondary border-surface-border'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">Đơn giá (VNĐ / mét dài)</label>
+                  <input
+                    type="number"
+                    step={5000}
+                    min={0}
+                    value={selectedCableTray.unitPricePerMeter}
+                    onChange={(e) =>
+                      updateCableTray(selectedCableTray.id, {
+                        unitPricePerMeter: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl bg-surface-elevated p-3">
+                    <div className="text-[11px] text-ink-muted">Tổng chiều dài</div>
+                    <div className="text-base font-bold font-mono text-emerald-500">
+                      {cableTrayLengthMeters(selectedCableTray).toFixed(2)} m
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-elevated p-3">
+                    <div className="text-[11px] text-ink-muted">Thành tiền dự toán</div>
+                    <div className="text-sm font-bold font-mono text-brand-500 mt-0.5">
+                      {formatVND(
+                        Math.round(
+                          cableTrayLengthMeters(selectedCableTray) * selectedCableTray.unitPricePerMeter
+                        )
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vertical Drops into Racks / Panels */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-ink-secondary">
+                    Điểm rẽ xuống tủ ({selectedCableTray.drops?.length ?? 0})
+                  </div>
+                  {(selectedCableTray.drops ?? []).length === 0 ? (
+                    <div className="text-[11px] text-ink-muted rounded-xl border border-dashed border-surface-border p-2.5">
+                      Bấm nút <strong>"+ Thêm điểm rẽ xuống tủ (Drop)"</strong> trên khung 2D rồi chạm vị trí các tủ Rack / Tủ điện để dựng ống rẽ đứng 3D.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {(selectedCableTray.drops ?? []).map((drop, i) => (
+                        <div
+                          key={drop.id}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-surface-elevated border border-surface-border text-xs"
+                        >
+                          <span className="font-mono text-[11px] text-ink-primary">
+                            Drop #{i + 1} ({drop.position.x.toFixed(1)}, {drop.position.y.toFixed(1)}) → Z={drop.targetElevation}m
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => deleteCableTrayDrop(selectedCableTray.id, drop.id)}
+                            className="p-1 text-rose-500 hover:bg-rose-500/15 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : selectedPin ? (

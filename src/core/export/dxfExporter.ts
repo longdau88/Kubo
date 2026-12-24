@@ -235,6 +235,36 @@ export function exportFloorToDXF(
     );
   }
 
+  // 7. Indoor MEP / ELV Cable Trays (double-line width + drop terminals)
+  for (const tray of floor.cableTrays ?? []) {
+    if (phaseFilter !== 'all' && tray.phase !== phaseFilter) continue;
+    const layer =
+      tray.type === 'elv_mesh'
+        ? 'KUBO_CABLE_TRAY_ELV'
+        : tray.type === 'power_trunk'
+          ? 'KUBO_CABLE_TRAY_POWER'
+          : 'KUBO_CABLE_TRAY';
+    const hw = tray.width / 2;
+    for (let i = 0; i < tray.points.length - 1; i++) {
+      const a = tray.points[i];
+      const b = tray.points[i + 1];
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      const nx = -Math.sin(ang) * hw;
+      const ny = Math.cos(ang) * hw;
+      entities.push(dxfLine(layer, (a.x + nx) * scale, (a.y + ny) * scale, (b.x + nx) * scale, (b.y + ny) * scale));
+      entities.push(dxfLine(layer, (a.x - nx) * scale, (a.y - ny) * scale, (b.x - nx) * scale, (b.y - ny) * scale));
+      entities.push(dxfLine(layer, a.x * scale, a.y * scale, b.x * scale, b.y * scale));
+    }
+    for (const drop of tray.drops ?? []) {
+      entities.push(dxfCircle(layer, drop.position.x * scale, drop.position.y * scale, Math.max(0.06, hw * 0.8) * scale));
+    }
+    if (tray.points.length >= 2) {
+      const midX = ((tray.points[0].x + tray.points[1].x) / 2) * scale;
+      const midY = ((tray.points[0].y + tray.points[1].y) / 2) * scale;
+      entities.push(dxfText(layer, midX, midY, 0.12 * scale, `${tray.name} (Z=+${tray.elevation.toFixed(2)}m)`));
+    }
+  }
+
   const insUnitsCode = project.displayUnit === 'mm' ? '4' : '6';
 
   return [

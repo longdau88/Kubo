@@ -13,6 +13,12 @@ import {
 import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../boq/boqEngine';
 import { exportFloorToDXF } from '../export/dxfExporter';
 import { FURNITURE_CATALOG, getFurniturePreset } from '../furniture/furnitureCatalog';
+import { buildFurniture3DGroup } from '../furniture/furniture3DBuilder';
+import {
+  buildCableTray3DGroup,
+  buildRaisedFloor3DAssembly,
+} from '../mep/cableTray3DBuilder';
+import { cableTrayLengthMeters } from '../mep/cableTrayCatalog';
 import {
   CEILING_PRESETS,
   DOOR_PRESETS,
@@ -63,6 +69,7 @@ import {
   loadModelBinary,
   saveModelBinary,
 } from '../models/customModelStorage';
+import { getCachedMediaDataUrl } from '../models/mediaStorage';
 import { useKuboStore } from '../../store/useKuboStore';
 import {
   normalizeRoomScan,
@@ -2059,5 +2066,159 @@ describe('Kubo BIM-lite Core Engines', () => {
     expect(Math.abs(imgRes.devices[0].rotation - Math.PI / 2)).toBeLessThan(0.35);
     expect(imgRes.devices[0].fovRange).toBeGreaterThan(25);
     expect(imgRes.previewOverlays.deviceFovs?.length).toBe(1);
+  });
+
+  it('keeps Undo/Redo history snapshots lean by offloading underlay dataUrls to mediaStorage and sharing immutable dxfLines', () => {
+    useKuboStore.getState().createBlankProject({ name: 'Perf Test' });
+    useKuboStore.getState().enterSiteMasterplan();
+
+    const bigFakePng = 'data:image/png;base64,' + 'A'.repeat(2048);
+    useKuboStore.getState().setSiteUnderlay({
+      id: 'perf-underlay-1',
+      name: 'site.png',
+      widthMeters: 200,
+      heightMeters: 150,
+      aspectRatio: 4 / 3,
+      offsetX: 0,
+      offsetY: 0,
+      rotation: 0,
+      opacity: 0.7,
+      visible: true,
+      locked: true,
+      showIn3D: true,
+      dataUrl: bigFakePng,
+    });
+
+    // Inline base64 is offloaded from Zustand project state -> served O(1) from mediaStorage!
+    expect(useKuboStore.getState().project.site?.underlay?.dataUrl).toBeUndefined();
+    expect(getCachedMediaDataUrl('perf-underlay-1')).toBe(bigFakePng);
+
+    // Immutable dxfLines array is preserved by reference across Undo/Redo snapshots (0 deep-copy overhead)
+    const dxfLines = Array.from({ length: 500 }, (_, i) => ({
+      x1: i,
+      y1: 0,
+      x2: i + 1,
+      y2: 1,
+      layer: '0',
+    }));
+    useKuboStore.getState().setSiteDxfBackground(dxfLines, 'huge.dwg');
+    const refBefore = useKuboStore.getState().project.site!.dxfLines;
+
+    useKuboStore.getState().addSiteZoneByDimensions({ code: 'K1', width: 20, depth: 10 });
+    const refAfterZone = useKuboStore.getState().project.site!.dxfLines;
+    expect(refAfterZone).toBe(refBefore);
+
+    useKuboStore.getState().undo();
+    expect(useKuboStore.getState().project.site!.zones.length).toBe(0);
+    expect(useKuboStore.getState().project.site!.dxfLines).toBe(refBefore);
+  });
+
+  it('supports Server Room MEP equipment, Raised Floor +150mm (600x600 tiles), 3D Cable Trays, BOQ, DXF and colored MEP drawing extraction', () => {
+    useKuboStore.getState().createBlankProject({ name: 'Phòng Server 3350×5480', ceilingHeight: 2.9 });
+    const created = useKuboStore.getState().addRectangularRoom({ x: -1.675, y: -2.74 }, { x: 1.675, y: 2.74 });
+    expect(created).toBe(true);
+
+    const floor = useKuboStore.getState().project.floors[0];
+    expect(floor.rooms.length).toBe(1);
+    const roomId = floor.rooms[0].id;
+
+    // 1. Enable +150mm 600x600 Raised Technical Floor
+    useKuboStore.getState().updateRoom(roomId, {
+      name: 'Phòng Server',
+      raisedFloorHeight: 0.15,
+      raisedFloorTileSize: 0.6,
+    });
+
+    // 2. Place Server Room MEP Equipment (42U Rack lifts onto +0.15m raised floor; AC mounts at +2.15m)
+    const rack = useKuboStore.getState().addFurniture('server_rack_42u', { x: 0, y: 0 });
+    const ac = useKuboStore.getState().addFurniture('ac_server', { x: 1.4, y: 0 });
+    const ups = useKuboStore.getState().addFurniture('ups_cabinet', { x: -1.4, y: 1.5 });
+    const panel = useKuboStore.getState().addFurniture('electrical_panel', { x: 1.2, y: 2.2 });
+    const step = useKuboStore.getState().addFurniture('raised_floor_step', { x: 0.2, y: 2.0 });
+
+    expect(rack.elevationOffset).toBeCloseTo(0.15, 2);
+    expect(ac.elevationOffset).toBeGreaterThan(2.0);
+    expect(step.elevationOffset).toBeCloseTo(0, 2);
+
+    // Verify 3D procedural builders produce valid meshes
+    expect(buildFurniture3DGroup(rack).children.length).toBeGreaterThan(4);
+    expect(buildFurniture3DGroup(ups).children.length).toBeGreaterThan(2);
+    expect(buildFurniture3DGroup(panel).children.length).toBeGreaterThan(3);
+    expect(buildFurniture3DGroup(ac).children.length).toBeGreaterThan(2);
+
+    // 3. Draw ELV Mesh 200x100 & Power 100x100 Cable Trays + Drop-down stub
+    const elvTray = useKuboStore.getState().addCableTray(
+      [
+        { x: -1.0, y: 2.5 },
+        { x: -1.0, y: -2.0 },
+        { x: 1.2, y: -2.0 },
+      ],
+      'elv_mesh'
+    );
+    const powerTray = useKuboStore.getState().addCableTray(
+      [
+        { x: 0.8, y: 2.2 },
+        { x: 0.8, y: -1.8 },
+      ],
+      'power_trunk'
+    );
+    expect(elvTray).not.toBeNull();
+    expect(powerTray).not.toBeNull();
+    useKuboStore.getState().addCableTrayDrop(elvTray!.id, { x: 0, y: 0 }, 2.05);
+
+    const updatedFloor = useKuboStore.getState().project.floors[0];
+    expect(cableTrayLengthMeters(elvTray!)).toBeCloseTo(6.7, 1);
+    expect(buildCableTray3DGroup(updatedFloor.cableTrays![0], { ceilingHeight: 2.9 }).children.length).toBeGreaterThan(3);
+    expect(buildRaisedFloor3DAssembly(updatedFloor.rooms[0], 0.015, false)).not.toBeNull();
+
+    // 4. Verify BOQ includes Raised Floor tiles, both Cable Trays, and MEP Equipment without double-billing regular floor
+    const boq = calculateFloorBOQ(updatedFloor, useKuboStore.getState().project.materials);
+    expect(boq.raisedFloorArea).toBeCloseTo(3.35 * 5.48, 1);
+    expect(boq.raisedFloorTileCount).toBeGreaterThan(50);
+    expect(boq.cableTrayLength).toBeCloseTo(10.7, 1);
+    expect(boq.cableTrayTotal).toBeGreaterThan(0);
+    expect(boq.lineItems.some((l) => l.category === 'raised_floor')).toBe(true);
+    expect(boq.lineItems.some((l) => l.category === 'cable_tray')).toBe(true);
+    expect(boq.lineItems.some((l) => l.category === 'floor_finish')).toBe(false);
+
+    // 5. Verify DXF export includes Cable Tray layers
+    const dxf = exportFloorToDXF(useKuboStore.getState().project, updatedFloor);
+    expect(dxf).toContain('KUBO_CABLE_TRAY_ELV');
+    expect(dxf).toContain('KUBO_CABLE_TRAY_POWER');
+
+    // 6. Verify colored MEP Cable Tray auto-extraction from raster Server Room drawing
+    const w = 220;
+    const h = 300;
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    const fillBox = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          const o = (y * w + x) * 4;
+          rgba[o] = r;
+          rgba[o + 1] = g;
+          rgba[o + 2] = b;
+          rgba[o + 3] = 255;
+        }
+      }
+    };
+    // Thick black outer walls
+    fillBox(25, 25, 195, 31, 10, 10, 10);
+    fillBox(25, 269, 195, 275, 10, 10, 10);
+    fillBox(25, 25, 31, 275, 10, 10, 10);
+    fillBox(189, 25, 195, 275, 10, 10, 10);
+    // Green ELV mesh tray vertical spine + top branch
+    fillBox(60, 50, 72, 250, 80, 190, 95);
+    fillBox(60, 50, 170, 62, 80, 190, 95);
+    // Red Power trunking vertical spine
+    fillBox(145, 70, 155, 240, 235, 95, 95);
+
+    const extracted = extractFloorplanFromImageRGBA(rgba, w, h, {
+      targetWidthMeters: 4.0,
+      wallHeight: 2.9,
+      detectMepCableTrays: true,
+    });
+    expect(extracted.walls.length).toBeGreaterThanOrEqual(4);
+    expect(extracted.cableTrays?.some((t) => t.type === 'elv_mesh')).toBe(true);
+    expect(extracted.cableTrays?.some((t) => t.type === 'power_trunk')).toBe(true);
   });
 });

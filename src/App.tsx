@@ -1,18 +1,29 @@
 import React, { Suspense, lazy, useEffect } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Loader2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { TopBar } from './components/TopBar';
 import { DesignBar } from './components/DesignBar';
 import { ToolPalette } from './components/ToolPalette';
 import { FurnitureLibraryPanel } from './components/FurnitureLibraryPanel';
-import { SiteInfraLibraryPanel } from './components/SiteInfraLibraryPanel';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
-import { SiteCanvas2D } from './components/SiteCanvas2D';
-import { SiteViewport3D } from './components/SiteViewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
-import { SiteInspectorBOQPanel } from './components/SiteInspectorBOQPanel';
+import { KuboErrorBoundary } from './components/KuboErrorBoundary';
 import { useKuboStore } from './store/useKuboStore';
+
+// Lazy-load the Site Masterplan suite so initial Building Studio load stays super fast
+const SiteInfraLibraryPanel = lazy(() =>
+  import('./components/SiteInfraLibraryPanel').then((m) => ({ default: m.SiteInfraLibraryPanel }))
+);
+const SiteCanvas2D = lazy(() =>
+  import('./components/SiteCanvas2D').then((m) => ({ default: m.SiteCanvas2D }))
+);
+const SiteViewport3D = lazy(() =>
+  import('./components/SiteViewport3D').then((m) => ({ default: m.SiteViewport3D }))
+);
+const SiteInspectorBOQPanel = lazy(() =>
+  import('./components/SiteInspectorBOQPanel').then((m) => ({ default: m.SiteInspectorBOQPanel }))
+);
 
 const SiteUnderlayModal = lazy(() =>
   import('./components/SiteUnderlayModal').then((m) => ({ default: m.SiteUnderlayModal }))
@@ -123,6 +134,20 @@ export const App: React.FC = () => {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        const state = useKuboStore.getState();
+        if (state.selection) {
+          e.preventDefault();
+          if (state.workspaceScope === 'site' && state.selection.type === 'site_zone') {
+            state.duplicateSiteZone(state.selection.id);
+          } else if (state.workspaceScope === 'building') {
+            if (state.selection.type === 'furniture') state.duplicateFurniture(state.selection.id);
+            else if (state.selection.type === 'structure') state.duplicateStructure(state.selection.id);
+          }
+        }
+        return;
+      }
+
       if (e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
@@ -152,6 +177,7 @@ export const App: React.FC = () => {
             else if (state.selection.type === 'pin') state.deletePin(state.selection.id);
             else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
             else if (state.selection.type === 'structure') state.deleteStructure(state.selection.id);
+            else if (state.selection.type === 'cable_tray') state.deleteCableTray(state.selection.id);
           }
         }
         return;
@@ -198,14 +224,6 @@ export const App: React.FC = () => {
         }
       }
 
-      if (e.key.toLowerCase() === 'f') {
-        const state = useKuboStore.getState();
-        const nextOpen = state.activeTool === 'furniture' ? !state.furniturePanelOpen : true;
-        state.setFurniturePanelOpen(nextOpen);
-        state.setActiveTool('furniture');
-        return;
-      }
-
       const stateNow = useKuboStore.getState();
       if (stateNow.workspaceScope === 'site') {
         const siteKeyMap: Record<string, Parameters<typeof setActiveTool>[0]> = {
@@ -229,6 +247,13 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (e.key.toLowerCase() === 'f') {
+        const nextOpen = stateNow.activeTool === 'furniture' ? !stateNow.furniturePanelOpen : true;
+        stateNow.setFurniturePanelOpen(nextOpen);
+        stateNow.setActiveTool('furniture');
+        return;
+      }
+
       const keyMap: Record<string, Parameters<typeof setActiveTool>[0]> = {
         v: 'select',
         h: 'pan',
@@ -238,6 +263,7 @@ export const App: React.FC = () => {
         n: 'window',
         c: 'ceiling',
         s: 'structure',
+        t: 'cable_tray',
         m: 'measure',
         p: 'pin',
       };
@@ -250,57 +276,94 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [undo, redo, saveCurrentProject, setActiveTool]);
 
-  return (
-    <div
-      className={`h-dvh w-screen flex flex-col overflow-hidden bg-surface-canvas text-ink-primary ${
-        sunlightMode ? 'sunlight-mode' : ''
-      }`}
-    >
-      <TopBar />
-      <DesignBar />
-
-      <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
-        <ToolPalette />
-        {workspaceScope === 'site' ? <SiteInfraLibraryPanel /> : <FurnitureLibraryPanel />}
-
-        {/* Central Adaptive Workspace (keep 2D & 3D mounted across view switches to preserve camera & WebGL context) */}
-        <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-          <div
-            className={`w-full h-full grid ${
-              viewMode === 'split'
-                ? 'grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-surface-border'
-                : 'grid-cols-1'
-            }`}
-          >
-            <div className={`min-w-0 min-h-0 h-full ${viewMode === '3d' ? 'hidden' : ''}`}>
-              {workspaceScope === 'site' ? <SiteCanvas2D /> : <Canvas2D />}
-            </div>
-            <div className={`min-w-0 min-h-0 h-full ${viewMode === '2d' ? 'hidden' : ''}`}>
-              {workspaceScope === 'site' ? <SiteViewport3D /> : <Viewport3D />}
-            </div>
-          </div>
-        </main>
-
-        {workspaceScope === 'site' ? <SiteInspectorBOQPanel /> : <InspectorBOQPanel />}
-      </div>
-
-      <Suspense fallback={null}>
-        {scanModalOpen && <CameraScanModal />}
-        {projectModalMode && <ProjectManagerModal />}
-        {importModelModalOpen && <ImportModelModal />}
-        {floorplanImportModalOpen && <FloorplanImportModal />}
-        {underlayPanelOpen && <BlueprintUnderlayPanel />}
-        {siteUnderlayModalOpen && <SiteUnderlayModal />}
-      </Suspense>
-
-      {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
-      {toastMessage && (
-        <div className="fixed top-[104px] sm:top-16 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] px-4 py-2 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-kubo-float flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md kubo-pop-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-          <span className="truncate">{toastMessage}</span>
-        </div>
-      )}
+  const workspaceFallback = (
+    <div className="w-full h-full flex items-center justify-center bg-surface-canvas text-ink-muted text-xs gap-2">
+      <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+      <span>Đang tải không gian Tổng mặt bằng...</span>
     </div>
+  );
+
+  return (
+    <KuboErrorBoundary>
+      <div
+        className={`h-dvh w-screen flex flex-col overflow-hidden bg-surface-canvas text-ink-primary ${
+          sunlightMode ? 'sunlight-mode' : ''
+        }`}
+      >
+        <TopBar />
+        <DesignBar />
+
+        <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+          <ToolPalette />
+          {workspaceScope === 'site' ? (
+            <Suspense fallback={null}>
+              <SiteInfraLibraryPanel />
+            </Suspense>
+          ) : (
+            <FurnitureLibraryPanel />
+          )}
+
+          {/* Central Adaptive Workspace (keep 2D & 3D mounted across view switches to preserve camera & WebGL context) */}
+          <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+            <div
+              className={`w-full h-full grid ${
+                viewMode === 'split'
+                  ? 'grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-surface-border'
+                  : 'grid-cols-1'
+              }`}
+            >
+              <div className={`min-w-0 min-h-0 h-full ${viewMode === '3d' ? 'hidden' : ''}`}>
+                <KuboErrorBoundary scopeLabel="Bản vẽ 2D">
+                  {workspaceScope === 'site' ? (
+                    <Suspense fallback={workspaceFallback}>
+                      <SiteCanvas2D />
+                    </Suspense>
+                  ) : (
+                    <Canvas2D />
+                  )}
+                </KuboErrorBoundary>
+              </div>
+              <div className={`min-w-0 min-h-0 h-full ${viewMode === '2d' ? 'hidden' : ''}`}>
+                <KuboErrorBoundary scopeLabel="Mô hình 3D WebGL">
+                  {workspaceScope === 'site' ? (
+                    <Suspense fallback={workspaceFallback}>
+                      <SiteViewport3D />
+                    </Suspense>
+                  ) : (
+                    <Viewport3D />
+                  )}
+                </KuboErrorBoundary>
+              </div>
+            </div>
+          </main>
+
+          {workspaceScope === 'site' ? (
+            <Suspense fallback={null}>
+              <SiteInspectorBOQPanel />
+            </Suspense>
+          ) : (
+            <InspectorBOQPanel />
+          )}
+        </div>
+
+        <Suspense fallback={null}>
+          {scanModalOpen && <CameraScanModal />}
+          {projectModalMode && <ProjectManagerModal />}
+          {importModelModalOpen && <ImportModelModal />}
+          {floorplanImportModalOpen && <FloorplanImportModal />}
+          {underlayPanelOpen && <BlueprintUnderlayPanel />}
+          {siteUnderlayModalOpen && <SiteUnderlayModal />}
+        </Suspense>
+
+        {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
+        {toastMessage && (
+          <div className="fixed top-[104px] sm:top-16 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] px-4 py-2 rounded-full bg-surface-panel/95 border border-emerald-500/40 shadow-kubo-float flex items-center gap-2 text-xs font-semibold text-ink-primary backdrop-blur-md kubo-pop-in">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span className="truncate">{toastMessage}</span>
+          </div>
+        )}
+      </div>
+    </KuboErrorBoundary>
   );
 };
 

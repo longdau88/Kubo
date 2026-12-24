@@ -80,6 +80,52 @@ function renderFurnitureMiniGlyph(item: FurnitureCatalogItem): React.ReactNode {
           <path d="M9 14 H31 M27 10 L31 14 L27 18" fill="none" stroke="#38BDF8" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       );
+    case 'server_rack_42u':
+    case 'server_rack_27u':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="11" y="3" width="18" height="22" rx="2" fill={c} opacity="0.35" stroke={c} strokeWidth="1.6" />
+          {[7, 11, 15, 19].map((y) => (
+            <line key={y} x1="14" y1={y} x2="26" y2={y} stroke="#F8FAFC" strokeWidth="1.2" opacity="0.75" />
+          ))}
+          <circle cx="25" cy="7" r="1.3" fill="#10B981" />
+          <circle cx="25" cy="11" r="1.3" fill="#38BDF8" />
+        </svg>
+      );
+    case 'ups_cabinet':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="13" y="3" width="14" height="22" rx="2" fill={c} opacity="0.4" stroke={c} strokeWidth="1.6" />
+          <rect x="16" y="6" width="8" height="4" rx="1" fill="#38BDF8" />
+          <path d="M21 13 L18 18 H21 L19 22" fill="none" stroke="#FDE047" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'electrical_panel':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="9" y="4" width="22" height="20" rx="2" fill={c} opacity="0.38" stroke={c} strokeWidth="1.6" />
+          <circle cx="15" cy="8.5" r="1.5" fill="#EF4444" />
+          <circle cx="20" cy="8.5" r="1.5" fill="#F59E0B" />
+          <circle cx="25" cy="8.5" r="1.5" fill="#10B981" />
+          <path d="M21 13 L17.5 18 H21 L19 22" fill="none" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'ac_server':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="4" y="7" width="32" height="12" rx="2.5" fill={c} opacity="0.35" stroke={c} strokeWidth="1.5" />
+          <line x1="8" y1="15" x2="32" y2="15" stroke="#F8FAFC" strokeWidth="1.6" />
+          <path d="M12 21 L10 25 M20 21 L20 25 M28 21 L30 25" stroke="#38BDF8" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      );
+    case 'raised_floor_step':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="5" y="7" width="30" height="14" rx="2" fill={c} opacity="0.4" stroke={c} strokeWidth="1.6" />
+          <line x1="5" y1="11" x2="35" y2="11" stroke="#F8FAFC" strokeWidth="1.2" opacity="0.7" />
+          <text x="20" y="18.5" textAnchor="middle" fill="#F8FAFC" fontSize="6.5" fontWeight="bold">+150</text>
+        </svg>
+      );
     default:
       return (
         <svg viewBox="0 0 40 28" className="w-9 h-7">
@@ -166,8 +212,8 @@ export const FurnitureLibraryPanel: React.FC = () => {
         <div className="flex items-center gap-1.5 min-w-0">
           <Armchair className="w-4 h-4 text-violet-500 shrink-0" />
           <div className="min-w-0">
-            <h3 className="text-xs font-bold text-ink-primary truncate">Thư viện Nội thất & 3D</h3>
-            <p className="text-[10px] text-ink-muted truncate">Kéo-thả hoặc Import file 3D vào dự án</p>
+            <h3 className="text-xs font-bold text-ink-primary truncate">Thiết bị Server/MEP & Nội thất 3D</h3>
+            <p className="text-[10px] text-ink-muted truncate">Tủ Rack 42U, UPS, ĐH, Nội thất hoặc Import 3D</p>
           </div>
         </div>
         <button
@@ -201,7 +247,7 @@ export const FurnitureLibraryPanel: React.FC = () => {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Tìm sofa, bếp, file 3D..."
+              placeholder="Tìm Rack 42U, UPS, ĐH, sofa..."
               className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-violet-500"
             />
           </div>

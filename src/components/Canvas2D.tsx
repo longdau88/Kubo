@@ -33,6 +33,11 @@ import {
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  CABLE_TRAY_PRESETS,
+  cableTrayLengthMeters,
+  getCableTrayPreset,
+} from '../core/mep/cableTrayCatalog';
+import {
   CEILING_PRESETS,
   DOOR_PRESETS,
   WINDOW_PRESETS,
@@ -118,6 +123,10 @@ export const Canvas2D: React.FC = () => {
     addStructure,
     updateStructure,
     rotateStructure,
+    activeCableTrayType,
+    setActiveCableTrayType,
+    addCableTray,
+    addCableTrayDrop,
     underlayCalibrating,
     setUnderlayCalibrating,
     updateFloorUnderlay,
@@ -182,6 +191,10 @@ export const Canvas2D: React.FC = () => {
       addStructure: s.addStructure,
       updateStructure: s.updateStructure,
       rotateStructure: s.rotateStructure,
+      activeCableTrayType: s.activeCableTrayType,
+      setActiveCableTrayType: s.setActiveCableTrayType,
+      addCableTray: s.addCableTray,
+      addCableTrayDrop: s.addCableTrayDrop,
       underlayCalibrating: s.underlayCalibrating,
       setUnderlayCalibrating: s.setUnderlayCalibrating,
       updateFloorUnderlay: s.updateFloorUnderlay,
@@ -219,6 +232,10 @@ export const Canvas2D: React.FC = () => {
     () => (floor.structures ?? []).filter((s) => phaseFilter === 'all' || s.phase === phaseFilter),
     [floor.structures, phaseFilter]
   );
+  const visibleCableTrays = useMemo(
+    () => (floor.cableTrays ?? []).filter((t) => phaseFilter === 'all' || t.phase === phaseFilter),
+    [floor.cableTrays, phaseFilter]
+  );
 
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -230,6 +247,8 @@ export const Canvas2D: React.FC = () => {
   // Interactive drafting states
   const [drawStart, setDrawStart] = useState<Point2D | null>(null);
   const [roomStart, setRoomStart] = useState<Point2D | null>(null);
+  const [trayPoints, setTrayPoints] = useState<Point2D[]>([]);
+  const [placingTrayDropForId, setPlacingTrayDropForId] = useState<string | null>(null);
   const [measurePts, setMeasurePts] = useState<{ start: Point2D; end: Point2D | null } | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D | null>(null);
   const [snapKind, setSnapKind] = useState<'endpoint' | 'wall' | 'grid'>('grid');
@@ -412,6 +431,8 @@ export const Canvas2D: React.FC = () => {
   useEffect(() => {
     setDrawStart(null);
     setRoomStart(null);
+    setTrayPoints([]);
+    setPlacingTrayDropForId(null);
     setMeasurePts(null);
     setOpeningPreview(null);
   }, [activeTool]);
@@ -421,12 +442,18 @@ export const Canvas2D: React.FC = () => {
       if (e.key === 'Escape') {
         setDrawStart(null);
         setRoomStart(null);
+        setTrayPoints([]);
+        setPlacingTrayDropForId(null);
         setMeasurePts(null);
+      } else if (e.key === 'Enter' && trayPoints.length >= 2) {
+        e.preventDefault();
+        addCableTray(trayPoints);
+        setTrayPoints([]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [trayPoints, addCableTray]);
 
   const worldToScreen = (p: Point2D): Point2D => ({
     x: viewSize.width / 2 + (p.x + pan.x) * scale,
@@ -587,6 +614,28 @@ export const Canvas2D: React.FC = () => {
       return;
     }
 
+    if (placingTrayDropForId) {
+      const { point } = computeSnappedWorld(raw, null);
+      addCableTrayDrop(placingTrayDropForId, point, 2.05);
+      setPlacingTrayDropForId(null);
+      return;
+    }
+
+    if (activeTool === 'cable_tray') {
+      const anchor = trayPoints.length > 0 ? trayPoints[trayPoints.length - 1] : null;
+      const { point } = computeSnappedWorld(raw, anchor);
+      // Double-click / clicking same point finishes the cable tray route
+      if (anchor && distance2D(anchor, point) < 0.14) {
+        if (trayPoints.length >= 2) {
+          addCableTray(trayPoints);
+        }
+        setTrayPoints([]);
+        return;
+      }
+      setTrayPoints((prev) => [...prev, point]);
+      return;
+    }
+
     if (activeTool === 'pin') {
       const { point } = computeSnappedWorld(raw, null);
       addPin({ x: point.x, y: point.y, z: 1.5 }, 'note');
@@ -698,14 +747,18 @@ export const Canvas2D: React.FC = () => {
       activeTool === 'measure' ||
       activeTool === 'pin' ||
       activeTool === 'furniture' ||
-      activeTool === 'structure'
+      activeTool === 'structure' ||
+      activeTool === 'cable_tray' ||
+      Boolean(placingTrayDropForId)
     ) {
       const anchor =
         activeTool === 'wall'
           ? drawStart
-          : activeTool === 'measure' && measurePts && !measurePts.end
-            ? measurePts.start
-            : null;
+          : activeTool === 'cable_tray' && trayPoints.length > 0
+            ? trayPoints[trayPoints.length - 1]
+            : activeTool === 'measure' && measurePts && !measurePts.end
+              ? measurePts.start
+              : null;
       const { point, kind } = computeSnappedWorld(raw, anchor);
       setCursorWorld(point);
       setSnapKind(kind);
@@ -1364,6 +1417,68 @@ export const Canvas2D: React.FC = () => {
           </g>
         )}
 
+        {(item.presetId === 'server_rack_42u' || item.presetId === 'server_rack_27u') && (
+          <g pointerEvents="none">
+            {/* Internal server U-slot lines */}
+            <rect
+              x={-wPx / 2 + 2}
+              y={-dPx / 2 + 2}
+              width={Math.max(4, wPx - 4)}
+              height={Math.max(4, dPx - 4)}
+              fill="none"
+              stroke={strokeColor}
+              strokeOpacity={0.45}
+              strokeWidth={1}
+            />
+            {/* Front (+Y) and Rear (-Y) door swing clearance arcs matching technical Server Room plans */}
+            <path
+              d={`M ${-wPx / 2} ${dPx / 2} A ${wPx} ${wPx} 0 0 0 ${wPx / 2} ${dPx / 2 + wPx * 0.72} L ${wPx / 2} ${dPx / 2}`}
+              fill={fillColor}
+              fillOpacity={0.12}
+              stroke={fillColor}
+              strokeOpacity={0.78}
+              strokeWidth={1.3}
+              strokeDasharray="4 2.5"
+            />
+            <path
+              d={`M ${-wPx / 2} ${-dPx / 2} A ${wPx} ${wPx} 0 0 1 ${wPx / 2} ${-dPx / 2 - wPx * 0.72} L ${wPx / 2} ${-dPx / 2}`}
+              fill={fillColor}
+              fillOpacity={0.1}
+              stroke={fillColor}
+              strokeOpacity={0.65}
+              strokeWidth={1.2}
+              strokeDasharray="4 2.5"
+            />
+          </g>
+        )}
+
+        {item.presetId === 'electrical_panel' && (
+          <g pointerEvents="none">
+            <path
+              d={`M 0 ${-dPx * 0.25} L ${-wPx * 0.14} ${dPx * 0.04} L ${wPx * 0.04} ${dPx * 0.04} L ${-wPx * 0.04} ${dPx * 0.26}`}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={1.6}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        )}
+
+        {item.presetId === 'ac_server' && (
+          <g pointerEvents="none">
+            <line
+              x1={-wPx * 0.3}
+              y1={-dPx * 0.35}
+              x2={-wPx * 0.3}
+              y2={dPx * 0.35}
+              stroke="#38BDF8"
+              strokeWidth={1.5}
+              strokeDasharray="3 2"
+            />
+          </g>
+        )}
+
         {item.presetId === 'custom_model' && (
           <g pointerEvents="none">
             <line
@@ -1453,7 +1568,11 @@ export const Canvas2D: React.FC = () => {
                               ? 'Chạm mặt bằng để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
                               : activeTool === 'ceiling'
                                 ? 'Chạm vào phòng để gắn trần, hoặc bấm tạo Trần/Mái tổng tầng'
-                                : 'Chạm đối tượng để chỉnh • Kéo nội thất/kết cấu/đầu tường'}
+                                : activeTool === 'cable_tray'
+                                  ? trayPoints.length > 0
+                                    ? 'Chạm tiếp các góc máng cáp • Enter hoặc bấm "Xong tuyến" để kết thúc'
+                                    : 'Chạm điểm bắt đầu để đi tuyến Máng lưới ELV / Máng điện 3D'
+                                  : 'Chạm đối tượng để chỉnh • Kéo nội thất/kết cấu/đầu tường'}
           </span>
         </div>
 
@@ -1638,6 +1757,69 @@ export const Canvas2D: React.FC = () => {
           </div>
         )}
 
+        {activeTool === 'cable_tray' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1 px-2 py-1 rounded-xl bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 shadow-md">
+            {CABLE_TRAY_PRESETS.map((preset) => (
+              <button
+                key={preset.type}
+                type="button"
+                onClick={() => setActiveCableTrayType(preset.type, true)}
+                className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  activeCableTrayType === preset.type
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: preset.defaultColor }}
+                />
+                <span>{preset.shortName}</span>
+                <span className="font-mono opacity-80">{preset.specLabel}</span>
+              </button>
+            ))}
+            {trayPoints.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  addCableTray(trayPoints);
+                  setTrayPoints([]);
+                }}
+                className="h-6 px-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer ml-1"
+              >
+                <Check className="w-3 h-3" /> Xong tuyến ({cableTrayLengthMeters({ points: trayPoints }).toFixed(2)}m)
+              </button>
+            )}
+            {trayPoints.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTrayPoints([])}
+                className="h-6 px-1.5 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-[10px] font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+            )}
+          </div>
+        )}
+
+        {selection?.type === 'cable_tray' && activeTool === 'select' && (
+          <button
+            type="button"
+            onClick={() =>
+              setPlacingTrayDropForId((prev) => (prev === selection.id ? null : selection.id))
+            }
+            className={`pointer-events-auto px-2.5 py-1 rounded-lg text-[11px] font-semibold shadow-sm flex items-center gap-1 cursor-pointer ${
+              placingTrayDropForId
+                ? 'bg-amber-500 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            {placingTrayDropForId
+              ? 'Chạm vị trí tủ để đặt đầu rẽ xuống...'
+              : '+ Thêm điểm rẽ xuống tủ (Drop)'}
+          </button>
+        )}
+
         {(activeTool === 'structure' || selection?.type === 'structure') && (
           <button
             type="button"
@@ -1696,7 +1878,9 @@ export const Canvas2D: React.FC = () => {
                     activeTool === 'measure' ||
                     activeTool === 'pin' ||
                     activeTool === 'furniture' ||
-                    activeTool === 'structure'
+                    activeTool === 'structure' ||
+                    activeTool === 'cable_tray' ||
+                    Boolean(placingTrayDropForId)
                   ? 'cursor-crosshair'
                   : activeTool === 'door' || activeTool === 'window'
                     ? openingPreview?.canFit
@@ -1860,6 +2044,46 @@ export const Canvas2D: React.FC = () => {
                   stroke={isSelected ? '#2563EB' : 'none'}
                   strokeWidth={2}
                 />
+                {/* Modular 600x600mm Raised Technical Floor Grid inside room polygon */}
+                {(room.raisedFloorHeight ?? 0) > 0.01 && (() => {
+                  const tilePitch = Math.max(0.3, room.raisedFloorTileSize ?? 0.6);
+                  const clipId = `rf-clip-${room.id}`;
+                  let minX = Infinity;
+                  let maxX = -Infinity;
+                  let minY = Infinity;
+                  let maxY = -Infinity;
+                  for (const p of room.polygon) {
+                    if (p.x < minX) minX = p.x;
+                    if (p.x > maxX) maxX = p.x;
+                    if (p.y < minY) minY = p.y;
+                    if (p.y > maxY) maxY = p.y;
+                  }
+                  const lines: React.ReactNode[] = [];
+                  for (let gx = Math.ceil(minX / tilePitch) * tilePitch; gx < maxX; gx += tilePitch) {
+                    const a = worldToScreen({ x: gx, y: minY });
+                    const b = worldToScreen({ x: gx, y: maxY });
+                    lines.push(
+                      <line key={`rfv-${gx.toFixed(2)}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#38BDF8" strokeOpacity={sunlightMode ? 0.45 : 0.28} strokeWidth={1} />
+                    );
+                  }
+                  for (let gy = Math.ceil(minY / tilePitch) * tilePitch; gy < maxY; gy += tilePitch) {
+                    const a = worldToScreen({ x: minX, y: gy });
+                    const b = worldToScreen({ x: maxX, y: gy });
+                    lines.push(
+                      <line key={`rfh-${gy.toFixed(2)}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#38BDF8" strokeOpacity={sunlightMode ? 0.45 : 0.28} strokeWidth={1} />
+                    );
+                  }
+                  return (
+                    <g pointerEvents="none">
+                      <defs>
+                        <clipPath id={clipId}>
+                          <polygon points={pts} />
+                        </clipPath>
+                      </defs>
+                      <g clipPath={`url(#${clipId})`}>{lines}</g>
+                    </g>
+                  );
+                })()}
                 <text
                   x={centroid.x}
                   y={centroid.y - 6}
@@ -1877,6 +2101,9 @@ export const Canvas2D: React.FC = () => {
                   fill={sunlightMode ? '#1D4ED8' : '#60A5FA'}
                 >
                   {area.toFixed(2)} m²
+                  {(room.raisedFloorHeight ?? 0) > 0.01
+                    ? ` • Sàn +${Math.round((room.raisedFloorHeight ?? 0) * 1000)}`
+                    : ''}
                 </text>
                 {room.ceilingType && room.ceilingType !== 'none' && (
                   <text
@@ -2127,6 +2354,132 @@ export const Canvas2D: React.FC = () => {
             })()}
           </g>
         )}
+
+        {/* Indoor 3D MEP / ELV Cable Trays (scaled real width + drop-down terminal nodes) */}
+        <g>
+          {visibleCableTrays.map((tray) => {
+            if (tray.points.length < 2) return null;
+            const isSelected = selection?.type === 'cable_tray' && selection.id === tray.id;
+            const screenPts = tray.points.map(worldToScreen);
+            const polyStr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');
+            const bandPx = Math.max(8, tray.width * scale);
+            const trayColor = isSelected ? '#2563EB' : tray.color;
+            const firstSegMid = {
+              x: (screenPts[0].x + screenPts[1].x) / 2,
+              y: (screenPts[0].y + screenPts[1].y) / 2,
+            };
+            const firstSegDeg =
+              (Math.atan2(screenPts[1].y - screenPts[0].y, screenPts[1].x - screenPts[0].x) * 180) /
+              Math.PI;
+            const readableDeg =
+              firstSegDeg > 90 || firstSegDeg < -90 ? firstSegDeg + 180 : firstSegDeg;
+
+            return (
+              <g
+                key={tray.id}
+                pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
+                className={activeTool === 'select' ? 'cursor-pointer' : ''}
+                onClick={(e) => {
+                  if (activeTool !== 'select') return;
+                  e.stopPropagation();
+                  setSelection({ type: 'cable_tray', id: tray.id });
+                  if (window.innerWidth < 1024) setMobileSheetOpen(true);
+                }}
+              >
+                {/* Wide translucent tray band */}
+                <polyline
+                  points={polyStr}
+                  fill="none"
+                  stroke={trayColor}
+                  strokeWidth={bandPx}
+                  strokeOpacity={isSelected ? 0.55 : 0.34}
+                  strokeLinecap="square"
+                  strokeLinejoin="miter"
+                />
+                {/* Crisp inner dashed centerline */}
+                <polyline
+                  points={polyStr}
+                  fill="none"
+                  stroke={trayColor}
+                  strokeWidth={isSelected ? 2.6 : 1.8}
+                  strokeDasharray={tray.type === 'elv_mesh' ? '5 3' : undefined}
+                  strokeLinejoin="miter"
+                />
+                {/* Vertical drop-down terminal squares (matching green/red boxes on Drawing 1!) */}
+                {(tray.drops ?? []).map((drop) => {
+                  const dp = worldToScreen(drop.position);
+                  const sz = Math.max(9, Math.min(18, bandPx * 0.9));
+                  return (
+                    <rect
+                      key={drop.id}
+                      x={dp.x - sz / 2}
+                      y={dp.y - sz / 2}
+                      width={sz}
+                      height={sz}
+                      rx={2}
+                      fill={trayColor}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.6}
+                    />
+                  );
+                })}
+                {/* Tray label along longest segment only if visually long enough to avoid overlap */}
+                {Math.hypot(screenPts[1].x - screenPts[0].x, screenPts[1].y - screenPts[0].y) > 105 && (
+                  <g
+                    transform={`translate(${firstSegMid.x}, ${firstSegMid.y}) rotate(${readableDeg})`}
+                    pointerEvents="none"
+                  >
+                    <text
+                      x={0}
+                      y={3}
+                      textAnchor="middle"
+                      className="font-mono text-[9px] font-bold"
+                      fill={sunlightMode ? '#0F172A' : '#FFFFFF'}
+                    >
+                      {tray.name.slice(0, 22)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </g>
+
+        {/* Live Cable Tray Polyline Preview */}
+        {activeTool === 'cable_tray' && trayPoints.length > 0 && cursorWorld && (() => {
+          const preset = getCableTrayPreset(activeCableTrayType);
+          const allPts = [...trayPoints, cursorWorld];
+          const screenPts = allPts.map(worldToScreen);
+          const polyStr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');
+          const bandPx = Math.max(8, preset.width * scale);
+          const totalLen = cableTrayLengthMeters({ points: allPts });
+          const lastScreen = screenPts[screenPts.length - 1];
+          return (
+            <g pointerEvents="none">
+              <polyline
+                points={polyStr}
+                fill="none"
+                stroke={preset.defaultColor}
+                strokeWidth={bandPx}
+                strokeOpacity={0.35}
+                strokeLinecap="square"
+              />
+              <polyline
+                points={polyStr}
+                fill="none"
+                stroke={preset.defaultColor}
+                strokeWidth={2.2}
+                strokeDasharray="6 4"
+              />
+              <g transform={`translate(${lastScreen.x}, ${lastScreen.y - 20})`}>
+                <rect x={-44} y={-11} width={88} height={22} rx={6} fill={preset.defaultColor} />
+                <text x={0} y={4} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[10px] font-bold">
+                  {totalLen.toFixed(2)} m
+                </text>
+              </g>
+            </g>
+          );
+        })()}
 
         {/* Site Pins */}
         <g>

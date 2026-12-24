@@ -64,6 +64,7 @@ import {
 import { getCachedMediaDataUrl, loadMediaDataUrl } from '../core/models/mediaStorage';
 import type {
   BlueprintUnderlay,
+  CableTrayElement,
   NormalizedCropRect,
   OpeningElement,
   Point2D,
@@ -84,6 +85,7 @@ interface FloorplanBaseData {
   openings: OpeningElement[];
   rooms: RoomSpace[];
   structures: StructureElement[];
+  cableTrays?: CableTrayElement[];
   overlayWalls: ImageFloorplanOverlayWall[];
   widthMeters: number;
   heightMeters: number;
@@ -180,6 +182,7 @@ export const FloorplanImportModal: React.FC = () => {
   const [imageThreshold, setImageThreshold] = useState(85);
   const [ignoreColoredFills, setIgnoreColoredFills] = useState(true);
   const [detectDoorGaps, setDetectDoorGaps] = useState(true);
+  const [detectMepCableTrays, setDetectMepCableTrays] = useState(true);
   const [imageOrtho, setImageOrtho] = useState(true);
   const [targetWidthMeters, setTargetWidthMeters] = useState(12.0);
   const [keepUnderlay, setKeepUnderlay] = useState(true);
@@ -488,6 +491,7 @@ export const FloorplanImportModal: React.FC = () => {
       threshold: imageThreshold,
       ignoreColoredFills,
       detectDoorGaps,
+      detectMepCableTrays,
       targetWidthMeters,
       wallHeight,
       defaultWallThickness: wallThickness,
@@ -503,6 +507,7 @@ export const FloorplanImportModal: React.FC = () => {
           openings: res.openings,
           rooms: res.rooms,
           structures: [],
+          cableTrays: res.cableTrays ?? [],
           overlayWalls: res.overlayWalls,
           widthMeters: res.widthMeters,
           heightMeters: res.heightMeters,
@@ -529,6 +534,7 @@ export const FloorplanImportModal: React.FC = () => {
     imageThreshold,
     ignoreColoredFills,
     detectDoorGaps,
+    detectMepCableTrays,
     targetWidthMeters,
     wallHeight,
     wallThickness,
@@ -1123,6 +1129,7 @@ export const FloorplanImportModal: React.FC = () => {
       openings: activePreview.openings,
       rooms: activePreview.rooms,
       structures: activePreview.structures,
+      cableTrays: baseData?.cableTrays ?? [],
       underlay: underlayToApply,
       label: floorLabel.trim() || undefined,
       targetMode,
@@ -1928,6 +1935,15 @@ export const FloorplanImportModal: React.FC = () => {
                               className="w-3.5 h-3.5 accent-brand-600 rounded"
                             />
                             <span>Nắn thẳng tường vuông góc 90° & đồng trục</span>
+                          </label>
+                          <label className="flex items-center gap-2 text-[11px] text-emerald-400 font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={detectMepCableTrays}
+                              onChange={(e) => setDetectMepCableTrays(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-emerald-600 rounded"
+                            />
+                            <span>Tự nhận diện Máng lưới ELV (xanh) & Máng điện (đỏ)</span>
                           </label>
                         </div>
                       </div>

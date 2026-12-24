@@ -34,6 +34,10 @@ import {
 import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  buildCableTray3DGroup,
+  buildRaisedFloor3DAssembly,
+} from '../core/mep/cableTray3DBuilder';
+import {
   CEILING_PRESETS,
   DOOR_PRESETS,
   WINDOW_PRESETS,
@@ -270,12 +274,21 @@ function buildFloor3DGroup(
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
     const nestingDepth = computeRoomNestingDepth(roomIdx, floor.rooms);
-    floorMesh.position.y = 0.015 + nestingDepth * 0.006;
+    const floorBaseY = 0.015 + nestingDepth * 0.006;
+    floorMesh.position.y = floorBaseY;
     floorMesh.receiveShadow = !isFaded;
     if (isActiveFloor) {
       floorMesh.userData = { kuboType: 'room', kuboId: room.id };
     }
     group.add(floorMesh);
+
+    // 1b. Raised Technical Floor (+150mm 600x600 modular tiles & skirt) when enabled on room
+    if ((room.raisedFloorHeight ?? 0) > 0.01) {
+      const rfGroup = buildRaisedFloor3DAssembly(room, floorBaseY, isSelected, opacityOverride);
+      if (rfGroup) {
+        group.add(rfGroup);
+      }
+    }
   }
 
   // 2. Walls (filtered by PhaseFilter) with real 3D cutouts around Doors & Windows
@@ -464,6 +477,21 @@ function buildFloor3DGroup(
 
       group.add(pinGroup);
     }
+  }
+
+  // 6. Indoor 3D MEP / ELV Cable Trays (wire-mesh, solid trunking, hanger rods & vertical drops)
+  for (const tray of floor.cableTrays ?? []) {
+    if (phaseFilter !== 'all' && tray.phase !== phaseFilter) continue;
+    const isSelected = isActiveFloor && selection?.type === 'cable_tray' && selection.id === tray.id;
+    const trayGroup = buildCableTray3DGroup(tray, {
+      ceilingHeight: floor.defaultCeilingHeight,
+      isSelected,
+      opacityOverride,
+    });
+    if (!isActiveFloor) {
+      trayGroup.userData = {};
+    }
+    group.add(trayGroup);
   }
 
   return group;
@@ -1622,6 +1650,11 @@ export const Viewport3D: React.FC = () => {
     let rafId = 0;
     const animate = (nowMs: number) => {
       rafId = requestAnimationFrame(animate);
+      // Pause GPU rendering when hidden (2D-only mode or background tab) to save CPU/GPU & battery
+      if (document.hidden || container.offsetParent === null) {
+        lastFrameMs = nowMs;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
 

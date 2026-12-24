@@ -21,7 +21,7 @@ import {
 } from '../core/models/customModelLoader';
 import type { SiteMasterplan } from '../core/schema/kuboSchema';
 
-function makeBuildingLabelSprite(code: string, subtitle: string): THREE.Sprite {
+function createBuildingLabelTexture(code: string, subtitle: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 96;
@@ -46,10 +46,42 @@ function makeBuildingLabelSprite(code: string, subtitle: string): THREE.Sprite {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(12, 4.5, 1);
-  return sprite;
+  tex.userData = { kuboCachedTexture: true };
+  return tex;
+}
+
+/**
+ * Safely disposes all owned WebGL geometries, materials, and textures under `root`
+ * while preserving shared custom-model prototypes and cached textures so VRAM never leaks.
+ */
+function disposeSiteObject3D(root: THREE.Object3D): void {
+  if (root.userData?.kuboSharedPrototype) return;
+  for (const child of root.children) {
+    disposeSiteObject3D(child);
+  }
+  const meshLike = root as THREE.Mesh & THREE.LineSegments & THREE.Sprite;
+  if (meshLike.geometry && typeof meshLike.geometry.dispose === 'function') {
+    meshLike.geometry.dispose();
+  }
+  const mat = meshLike.material;
+  if (mat) {
+    const mats = Array.isArray(mat) ? mat : [mat];
+    for (const m of mats) {
+      const mWithMap = m as THREE.MeshBasicMaterial & { map?: THREE.Texture | null };
+      if (mWithMap.map && !mWithMap.map.userData?.kuboCachedTexture) {
+        mWithMap.map.dispose();
+      }
+      if (typeof m.dispose === 'function') m.dispose();
+    }
+  }
+}
+
+function clearSiteGroup(group: THREE.Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[group.children.length - 1];
+    group.remove(child);
+    disposeSiteObject3D(child);
+  }
 }
 
 export const SiteViewport3D: React.FC = () => {
@@ -94,6 +126,8 @@ export const SiteViewport3D: React.FC = () => {
     controls: OrbitControls;
     worldGroup: THREE.Group;
   } | null>(null);
+  const underlayTexCacheRef = useRef<{ key: string; texture: THREE.Texture } | null>(null);
+  const labelTexCacheRef = useRef<Map<string, THREE.CanvasTexture>>(new Map());
   const [mediaNonce, setMediaNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
 
@@ -208,9 +242,20 @@ export const SiteViewport3D: React.FC = () => {
     renderer.domElement.addEventListener('pointerup', onUp);
     renderer.domElement.addEventListener('dblclick', onDblClick);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const onContextRestored = () => {
+      renderer.render(scene, camera);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
+
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
+      // Skip GPU work when hidden (e.g. 2D-only mode or background browser tab)
+      if (document.hidden || container.offsetParent === null) return;
       controls.update();
       renderer.render(scene, camera);
     };
@@ -222,6 +267,21 @@ export const SiteViewport3D: React.FC = () => {
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointerup', onUp);
       renderer.domElement.removeEventListener('dblclick', onDblClick);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      clearSiteGroup(worldGroup);
+      if (underlayTexCacheRef.current) {
+        underlayTexCacheRef.current.texture.dispose();
+        underlayTexCacheRef.current = null;
+      }
+      labelTexCacheRef.current.forEach((tex) => tex.dispose());
+      labelTexCacheRef.current.clear();
+      grid.geometry.dispose();
+      if (Array.isArray(grid.material)) {
+        grid.material.forEach((m) => m.dispose());
+      } else {
+        grid.material.dispose();
+      }
       controls.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -237,24 +297,32 @@ export const SiteViewport3D: React.FC = () => {
     }
   }, [sunlightMode]);
 
-  // Rebuild 3D Site Masterplan meshes cleanly when site data changes
+  // Rebuild 3D Site Masterplan meshes cleanly when site data changes (with full GPU disposal & texture caching!)
   useEffect(() => {
     const rig = rigRef.current;
     if (!rig) return;
     const { worldGroup } = rig;
-    while (worldGroup.children.length > 0) {
-      worldGroup.remove(worldGroup.children[0]);
-    }
+    clearSiteGroup(worldGroup);
 
     const matchPhase = (p: string) => (phaseFilter === 'all' ? true : p === phaseFilter);
 
-    // 1. Site Underlay Image on 3D Ground Plane
+    // 1. Site Underlay Image on 3D Ground Plane (cached GPU texture — zero reload flicker on click!)
     if (site.underlay && site.underlay.visible && site.underlay.showIn3D) {
       const src = site.underlay.dataUrl || getCachedMediaDataUrl(site.underlay.id);
       if (src) {
-        const loader = new THREE.TextureLoader();
-        const tex = loader.load(src);
-        tex.colorSpace = THREE.SRGBColorSpace;
+        const cacheKey = `${site.underlay.id}:${src.length}:${src.slice(0, 48)}`;
+        let tex: THREE.Texture;
+        if (underlayTexCacheRef.current?.key === cacheKey) {
+          tex = underlayTexCacheRef.current.texture;
+        } else {
+          if (underlayTexCacheRef.current) {
+            underlayTexCacheRef.current.texture.dispose();
+          }
+          tex = new THREE.TextureLoader().load(src);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.userData = { kuboCachedTexture: true };
+          underlayTexCacheRef.current = { key: cacheKey, texture: tex };
+        }
         const plane = new THREE.Mesh(
           new THREE.PlaneGeometry(site.underlay.widthMeters, site.underlay.heightMeters),
           new THREE.MeshBasicMaterial({
@@ -435,7 +503,21 @@ export const SiteViewport3D: React.FC = () => {
       zoneGroup.add(edges);
 
       const cent = polygonCentroid(zone.polygon);
-      const label = makeBuildingLabelSprite(zone.code, `${zone.plannedAreaM2.toFixed(0)} m²`);
+      const subLbl = `${zone.plannedAreaM2.toFixed(0)} m²`;
+      const lblKey = `${zone.code}|${subLbl}`;
+      let labelTex = labelTexCacheRef.current.get(lblKey);
+      if (!labelTex) {
+        if (labelTexCacheRef.current.size > 160) {
+          labelTexCacheRef.current.forEach((t) => t.dispose());
+          labelTexCacheRef.current.clear();
+        }
+        labelTex = createBuildingLabelTexture(zone.code, subLbl);
+        labelTexCacheRef.current.set(lblKey, labelTex);
+      }
+      const label = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false })
+      );
+      label.scale.set(12, 4.5, 1);
       label.position.set(cent.x, h + 3.2, cent.y);
       zoneGroup.add(label);
 
@@ -482,6 +564,7 @@ export const SiteViewport3D: React.FC = () => {
         if (cached) {
           const holder = new THREE.Group();
           const clone = cached.prototype.clone(true);
+          clone.userData = { ...clone.userData, kuboSharedPrototype: true };
           // Scale custom model nicely so it is visible on campus scale (at least 1.6m visual icon)
           const maxAxis = Math.max(
             0.1,

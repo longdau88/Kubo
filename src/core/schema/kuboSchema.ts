@@ -15,7 +15,13 @@ export type WallPhase = 'existing' | 'demolish' | 'new';
 export type PhaseFilter = 'all' | WallPhase;
 export type CaptureSource = 'manual' | 'laser_ble' | 'lidar_ar';
 
-export type FurnitureCategory = 'living' | 'bedroom' | 'kitchen' | 'bathroom' | 'office';
+export type FurnitureCategory =
+  | 'living'
+  | 'bedroom'
+  | 'kitchen'
+  | 'bathroom'
+  | 'office'
+  | 'mep_server';
 
 export type CustomModelFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'fbx' | 'dxf' | 'svg' | 'image';
 
@@ -92,6 +98,12 @@ export type FurniturePresetId =
   | 'work_desk'
   | 'bookshelf'
   | 'stair_straight'
+  | 'server_rack_42u'
+  | 'server_rack_27u'
+  | 'ups_cabinet'
+  | 'electrical_panel'
+  | 'ac_server'
+  | 'raised_floor_step'
   | 'custom_model';
 
 export interface FurnitureElement {
@@ -177,6 +189,10 @@ export interface RoomSpace {
   polygon: Point2D[];
   floorMaterialId: string;
   autoDetected?: boolean;
+  /** Optional raised technical floor height above structural slab (meters, e.g. 0.15 for +150mm server room floor) */
+  raisedFloorHeight?: number;
+  /** Modular raised floor tile pitch in meters (default 0.60 for 600x600mm tiles) */
+  raisedFloorTileSize?: number;
   /** Optional room-specific ceiling type in 3D (supports enclosed low-ceiling rooms inside a tall warehouse!) */
   ceilingType?: CeilingType;
   /** Optional room-specific ceiling height from floor slab in meters (e.g. 2.8m inside a 6.5m warehouse) */
@@ -241,15 +257,47 @@ export interface BlueprintUnderlay {
   dataUrl?: string;
 }
 
+export type CableTrayType = 'elv_mesh' | 'power_trunk' | 'heavy_tray' | 'underfloor_duct';
+
+export interface CableTrayDrop {
+  id: string;
+  position: Point2D;
+  /** Target height Z (meters) the vertical drop reaches down to (e.g. 2.05m top of 42U rack, or 0.15m floor) */
+  targetElevation: number;
+  label?: string;
+}
+
+export interface CableTrayElement {
+  id: string;
+  type: CableTrayType;
+  name: string;
+  /** Ordered 2D centerline vertices on the floor plan (meters) */
+  points: Point2D[];
+  /** Tray width in meters (e.g. 0.20 for 200x100 ELV mesh, 0.10 for 100x100 power trunking) */
+  width: number;
+  /** Tray side wall depth in meters (e.g. 0.10 for 100mm height) */
+  height: number;
+  /** Mounting elevation Z above structural floor slab (m) — e.g. 2.35m overhead, or 0.06m under raised floor */
+  elevation: number;
+  color: string;
+  unitPricePerMeter: number;
+  /** Optional vertical drop-down stubs into racks / panels / UPS */
+  drops?: CableTrayDrop[];
+  phase: WallPhase;
+  note?: string;
+}
+
 export type MaterialCategory =
   | 'wall_paint'
   | 'wall_masonry'
   | 'wall_demolish'
   | 'floor_finish'
+  | 'raised_floor'
   | 'ceiling'
   | 'door'
   | 'window'
   | 'skirting'
+  | 'cable_tray'
   | 'furniture';
 
 export interface MaterialItem {
@@ -276,6 +324,7 @@ export interface FloorLevel {
   pins: SitePin[];
   furniture?: FurnitureElement[];
   structures?: StructureElement[];
+  cableTrays?: CableTrayElement[];
   underlay?: BlueprintUnderlay | null;
 }
 
@@ -455,6 +504,10 @@ export interface BOQSummary {
   structureCount: number;
   structureVolume: number;
   totalCeilingArea: number;
+  raisedFloorArea: number;
+  raisedFloorTileCount: number;
+  cableTrayLength: number;
+  cableTrayTotal: number;
   lineItems: BOQLineItem[];
   grandTotal: number;
 }
@@ -499,6 +552,14 @@ export const DEFAULT_MATERIALS: MaterialItem[] = [
     color: '#94A3B8',
     unit: 'm2',
     unitPrice: 320000,
+  },
+  {
+    id: 'mat-floor-raised',
+    name: 'Sàn nâng kỹ thuật 600×600 (Chân đế +150mm)',
+    category: 'raised_floor',
+    color: '#CBD5E1',
+    unit: 'm2',
+    unitPrice: 1250000,
   },
   {
     id: 'mat-door-std',

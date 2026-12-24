@@ -1,5 +1,6 @@
 import type {
   BlueprintUnderlay,
+  CableTrayElement,
   NormalizedCropRect,
   OpeningElement,
   Point2D,
@@ -7,6 +8,7 @@ import type {
   WallElement,
   WallPhase,
 } from '../schema/kuboSchema';
+import { getCableTrayPreset } from '../mep/cableTrayCatalog';
 import {
   detectClosedRooms,
   distance2D,
@@ -40,6 +42,8 @@ export interface ImageFloorplanOptions {
   orthogonalize?: boolean;
   /** Minimum wall segment length in meters to keep (default: 0.38) */
   minWallLengthMeters?: number;
+  /** Auto-detect colored MEP cable tray bands (green ELV mesh & red power trunking) on technical drawings */
+  detectMepCableTrays?: boolean;
 }
 
 export interface ImageFloorplanOverlayWall {
@@ -55,6 +59,7 @@ export interface ImageFloorplanResult {
   walls: WallElement[];
   openings: OpeningElement[];
   rooms: RoomSpace[];
+  cableTrays?: CableTrayElement[];
   overlayWalls: ImageFloorplanOverlayWall[];
   widthMeters: number;
   heightMeters: number;
@@ -1113,19 +1118,58 @@ function finalizeMetricSegmentsToFloorplan(
   // 3. Merge touching / slightly gapped collinear & residual parallel double-line segments
   let merged = mergeCollinearAndParallelSegments(axisAligned, parallelTol, gapTol);
 
-  // 4. Bridge collinear doorway gaps (0.55m .. 1.55m) and infer door openings
+  // 4. Bridge collinear doorway & wide-window gaps (0.50m .. 2.35m) and infer door/window openings
   let inferredOpenings: InferredGapOpening[] = [];
   if (detectDoorGaps && orthogonalize) {
-    const bridged = bridgeCollinearDoorwayGaps(merged, 0.55, 1.55);
+    const bridged = bridgeCollinearDoorwayGaps(merged, 0.5, 2.35);
     merged = bridged.segs;
     inferredOpenings = bridged.openings;
   }
 
   // 5. Axis-preserving L-corner & T-junction snapping (2 passes so L-corners lock mutually)
-  const extendTol = Math.max(0.26, Math.min(0.48, defaultWallThickness * 2.0));
+  const extendTol = Math.max(0.36, Math.min(0.52, defaultWallThickness * 2.6));
   let snappedSegs = orthogonalize
     ? snapOrthogonalIntersections(snapOrthogonalIntersections(merged, extendTol), extendTol)
     : merged;
+
+  // 5b. Seal remaining dangling L-corners occluded by floorplan boxes/panels (e.g., Electrical Panel at room corner)
+  if (orthogonalize && snappedSegs.length >= 3) {
+    const isConnected = (pt: Point2D, selfIdx: number) =>
+      snappedSegs.some(
+        (other, j) =>
+          j !== selfIdx &&
+          (distance2D(pt, other.start) < 0.08 || distance2D(pt, other.end) < 0.08)
+      );
+    const cornerSealTol = 0.9;
+    for (let i = 0; i < snappedSegs.length; i++) {
+      const a = snappedSegs[i];
+      const kindA = segAxisType(a);
+      if (kindA === 'angled') continue;
+      for (const endKeyA of ['start', 'end'] as const) {
+        const ptA = a[endKeyA];
+        if (isConnected(ptA, i)) continue;
+        for (let j = i + 1; j < snappedSegs.length; j++) {
+          const b = snappedSegs[j];
+          const kindB = segAxisType(b);
+          if (kindB === 'angled' || kindB === kindA) continue;
+          for (const endKeyB of ['start', 'end'] as const) {
+            const ptB = b[endKeyB];
+            if (isConnected(ptB, j)) continue;
+            // Intersection of H segment and V segment
+            const ix = kindA === 'v' ? a.start.x : b.start.x;
+            const iy = kindA === 'h' ? a.start.y : b.start.y;
+            const cornerPt = { x: roundToMm(ix), y: roundToMm(iy) };
+            const dA = distance2D(ptA, cornerPt);
+            const dB = distance2D(ptB, cornerPt);
+            if (dA <= cornerSealTol && dB <= cornerSealTol) {
+              a[endKeyA] = { ...cornerPt };
+              b[endKeyB] = { ...cornerPt };
+            }
+          }
+        }
+      }
+    }
+  }
 
   // 6. Snap remaining angled wall endpoints cleanly
   const angledSnapTol = Math.max(0.16, Math.min(0.35, defaultWallThickness * 1.4));
@@ -1227,15 +1271,16 @@ function finalizeMetricSegmentsToFloorplan(
     if (openings.some((o) => o.wallId === bestWall!.id && Math.abs(o.offsetFromStart - clampedOffset) < safeW * 0.55)) {
       continue;
     }
+    const isWideWindow = safeW >= 1.55;
     openings.push({
       id: `op-img-${ts}-${openings.length}`,
       wallId: bestWall.id,
-      type: 'door',
+      type: isWideWindow ? 'window' : 'door',
       offsetFromStart: clampedOffset,
       width: safeW,
-      height: Math.min(2.15, bestWall.height - 0.1),
-      sillHeight: 0,
-      label: 'Cửa đi (tự nhận diện)',
+      height: isWideWindow ? Math.min(1.5, bestWall.height - 0.9) : Math.min(2.15, bestWall.height - 0.1),
+      sillHeight: isWideWindow ? 0.9 : 0,
+      label: isWideWindow ? 'Cửa sổ (tự nhận diện)' : 'Cửa đi (tự nhận diện)',
     });
   }
 
@@ -1272,6 +1317,7 @@ export function extractFloorplanFromImageRGBA(
     phase = 'existing',
     orthogonalize = true,
     minWallLengthMeters = 0.38,
+    detectMepCableTrays = false,
   } = options;
 
   const safeW = Math.max(16, imgWidth);
@@ -1324,6 +1370,7 @@ export function extractFloorplanFromImageRGBA(
   const invertedBackground = !mostlyTransparent && bgLum < 95;
 
   const ink = new Uint8Array(total);
+  const pureDarkInk = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     if (mostlyTransparent) {
       ink[i] = alpha[i] >= 100 ? 1 : 0;
@@ -1333,13 +1380,18 @@ export function extractFloorplanFromImageRGBA(
     } else {
       // Dark architectural walls on white/cream/colored background
       const rawContrast = bgLum - lum[i];
-      const chromaPenalty = ignoreColoredFills && lum[i] > 72 && sat[i] > 32 ? sat[i] * 0.7 : 0;
+      const chromaPenalty = ignoreColoredFills && lum[i] > 72 && sat[i] > 32 ? sat[i] * 0.85 : 0;
       ink[i] = rawContrast - chromaPenalty >= threshold ? 1 : 0;
+      // Strict achromatic dark-wall ink (separates thick solid black walls from gray dimension lines & colored MEP/rack lines)
+      if (lum[i] <= Math.min(72, bgLum - Math.max(threshold, 110)) && sat[i] <= 38) {
+        pureDarkInk[i] = 1;
+      }
     }
   }
 
   // Auto-detect whether walls are thick filled strokes vs hollow double-line CAD / sketch
   let detectedStyle: Exclude<ImageFloorplanStyle, 'auto'>;
+  let effectiveInk = ink;
   if (style === 'auto') {
     let inkCount = 0;
     for (let i = 0; i < total; i++) {
@@ -1351,9 +1403,35 @@ export function extractFloorplanFromImageRGBA(
       if (eroded1[i]) erodedCount++;
     }
     const thickRatio = inkCount > 0 ? erodedCount / inkCount : 0;
-    detectedStyle = thickRatio >= 0.34 ? 'filled' : 'double_line';
+
+    // On light technical MEP/architectural drawings with lots of 1px gray dim lines & colored graphics,
+    // check if pure-black solid walls exist with substantial thick core pixels.
+    let hasStrongDarkFilledWalls = false;
+    if (!mostlyTransparent && !invertedBackground && ignoreColoredFills) {
+      const erodedDark = erode4(pureDarkInk, safeW, safeH);
+      let darkCoreCount = 0;
+      for (let i = 0; i < total; i++) {
+        if (erodedDark[i]) darkCoreCount++;
+      }
+      if (darkCoreCount >= Math.round((safeW + safeH) * 0.45)) {
+        hasStrongDarkFilledWalls = true;
+        effectiveInk = pureDarkInk;
+      }
+    }
+
+    detectedStyle = hasStrongDarkFilledWalls || thickRatio >= 0.34 ? 'filled' : 'double_line';
   } else {
     detectedStyle = style;
+    if (style === 'filled' && !mostlyTransparent && !invertedBackground && ignoreColoredFills) {
+      const erodedDark = erode4(pureDarkInk, safeW, safeH);
+      let darkCoreCount = 0;
+      for (let i = 0; i < total; i++) {
+        if (erodedDark[i]) darkCoreCount++;
+      }
+      if (darkCoreCount >= Math.round((safeW + safeH) * 0.35)) {
+        effectiveInk = pureDarkInk;
+      }
+    }
   }
 
   let wallMask: Uint8Array;
@@ -1361,7 +1439,7 @@ export function extractFloorplanFromImageRGBA(
   const minSpanPx = Math.max(8, Math.round(minWallLengthMeters / Math.max(1e-4, mPerPx) * 0.65));
 
   if (detectedStyle === 'filled') {
-    const isolated = isolateFilledWallMask(ink, safeW, safeH, expectedWallPx);
+    const isolated = isolateFilledWallMask(effectiveInk, safeW, safeH, expectedWallPx);
     wallMask = removeSmallComponents(isolated, safeW, safeH, minCompPixels, minSpanPx);
   } else if (detectedStyle === 'double_line') {
     // Adaptive morphological closing to bridge hollow space between parallel AutoCAD wall faces
@@ -1439,10 +1517,98 @@ export function extractFloorplanFromImageRGBA(
     }
   );
 
+  // Optional: extract vivid green (ELV mesh) & red (Power trunk) MEP cable tray polylines
+  const cableTrays: CableTrayElement[] = [];
+  if (detectMepCableTrays) {
+    const extractColorBandTrays = (
+      trayType: 'elv_mesh' | 'power_trunk',
+      matcher: (r: number, g: number, b: number) => boolean
+    ) => {
+      const mask = new Uint8Array(total);
+      let count = 0;
+      for (let i = 0; i < total; i++) {
+        if (alpha[i] < 100) continue;
+        const o = i * 4;
+        if (matcher(rgba[o], rgba[o + 1], rgba[o + 2])) {
+          mask[i] = 1;
+          count++;
+        }
+      }
+      if (count < 40) return;
+
+      // Close small interior text gaps inside colored tray band, then skeletonize
+      const closed = erode4(dilate4(dilate4(mask, safeW, safeH), safeW, safeH), safeW, safeH);
+      const cleaned = removeSmallComponents(
+        closed,
+        safeW,
+        safeH,
+        Math.max(25, Math.round(total * 0.0005)),
+        Math.max(10, Math.round(0.35 / Math.max(1e-4, mPerPx)))
+      );
+      const rawTraySkel = skeletonizeZhangSuen(cleaned, safeW, safeH);
+      const traySkel = pruneSkeletonSpurs(rawTraySkel, safeW, safeH, 6);
+      const trayChains = traceSkeletonPolylines(traySkel, safeW, safeH);
+      const preset = getCableTrayPreset(trayType);
+      const tsTray = Date.now();
+
+      for (const ch of trayChains) {
+        if (ch.points.length < 2) continue;
+        const pts: Point2D[] = [];
+        for (const pxPt of ch.points) {
+          const mx = roundToMm((pxPt.x - safeW / 2) * mPerPx - centerShift.x);
+          const my = roundToMm((pxPt.y - safeH / 2) * mPerPx - centerShift.y);
+          if (pts.length === 0) {
+            pts.push({ x: mx, y: my });
+          } else {
+            const prev = pts[pts.length - 1];
+            const dx = mx - prev.x;
+            const dy = my - prev.y;
+            if (Math.hypot(dx, dy) < 0.14) continue;
+            // Orthogonalize gentle skew on cable tray runs
+            if (orthogonalize && Math.abs(dx) < Math.abs(dy) * 0.18) {
+              pts.push({ x: prev.x, y: my });
+            } else if (orthogonalize && Math.abs(dy) < Math.abs(dx) * 0.18) {
+              pts.push({ x: mx, y: prev.y });
+            } else {
+              pts.push({ x: mx, y: my });
+            }
+          }
+        }
+        if (pts.length < 2) continue;
+        let runLen = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          runLen += distance2D(pts[i], pts[i + 1]);
+        }
+        if (runLen < 0.35) continue;
+
+        cableTrays.push({
+          id: `tray-img-${trayType}-${tsTray}-${cableTrays.length + 1}`,
+          type: trayType,
+          name: `${preset.name} #${cableTrays.length + 1}`,
+          points: pts,
+          width: preset.width,
+          height: preset.height,
+          elevation: Math.min(wallHeight - 0.25, preset.defaultElevation),
+          color: preset.defaultColor,
+          unitPricePerMeter: preset.defaultUnitPrice,
+          drops: [],
+          phase,
+          note: 'Tự động nhận diện từ bản vẽ MEP',
+        });
+      }
+    };
+
+    // Vivid green ELV mesh tray (e.g. R<165, G>125, G - R > 28, G - B > 22)
+    extractColorBandTrays('elv_mesh', (r, g, b) => g > 115 && g - r >= 26 && g - b >= 20 && r < 195);
+    // Vivid red/salmon Power tray (e.g. R>165, R - G >= 38, R - B >= 32)
+    extractColorBandTrays('power_trunk', (r, g, b) => r > 155 && r - g >= 36 && r - b >= 30 && g < 195);
+  }
+
   return {
     walls,
     openings,
     rooms,
+    cableTrays,
     overlayWalls,
     widthMeters,
     heightMeters,

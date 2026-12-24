@@ -24,6 +24,7 @@ import {
   compressImageFile,
   getCachedMediaDataUrl,
   loadMediaDataUrl,
+  subscribeMediaUpdated,
 } from '../core/models/mediaStorage';
 import { roundToMm } from '../core/geometry/geometryEngine';
 import {
@@ -115,8 +116,11 @@ export const SiteUnderlayModal: React.FC = () => {
   const dxfLineCount = site?.dxfLines?.length ?? 0;
   const isCadActive = Boolean(dxfDoc && underlay);
 
-  // Resolve underlay Data URL (inline or hydrated from IndexedDB)
+  // Resolve underlay Data URL (inline or hydrated from mediaStorage memory/IndexedDB, live-updating on CAD layer changes)
   const [resolvedImgUrl, setResolvedImgUrl] = useState<string | null>(null);
+  const [mediaVersion, setMediaVersion] = useState(0);
+  useEffect(() => subscribeMediaUpdated(() => setMediaVersion((v) => v + 1)), []);
+
   useEffect(() => {
     if (!siteUnderlayModalOpen || !underlay) {
       setResolvedImgUrl(null);
@@ -134,7 +138,7 @@ export const SiteUnderlayModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [siteUnderlayModalOpen, underlay]);
+  }, [siteUnderlayModalOpen, underlay, mediaVersion]);
 
   // Raster image reconstruction preview (runs when active underlay is a raster image, not a live CAD doc)
   useEffect(() => {

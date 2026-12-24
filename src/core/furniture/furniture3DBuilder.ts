@@ -328,6 +328,94 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
       break;
     }
 
+    case 'server_rack_42u':
+    case 'server_rack_27u': {
+      // Dark steel outer chassis + colored top accent strip + perforated front/rear mesh doors + U-server blades & status LEDs
+      const chassisMat = makeMat('#1e293b', { roughness: 0.45, metalness: 0.55, isSelected, isGhost, isDemolish, opacityOverride });
+      const panelMat = makeMat('#0f172a', { roughness: 0.5, metalness: 0.4, isSelected, isGhost, isDemolish, opacityOverride });
+      const ledGreen = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+      const ledBlue = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+      // Main cabinet body
+      addBox(group, w, h - 0.06, d - 0.04, 0, (h - 0.06) / 2 + 0.06, 0, chassisMat);
+      // 4 leveling feet / casters
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addBox(group, 0.06, 0.06, 0.06, sx * (w / 2 - 0.05), 0.03, sz * (d / 2 - 0.06), metalMat);
+        }
+      }
+      // Top color-coded cap (Blue for 42U, Amber for 27U — matches technical floorplan legend!)
+      addBox(group, w + 0.01, 0.04, d + 0.01, 0, h - 0.02, 0, primaryMat);
+      // Front & rear perforated mesh door frames
+      addBox(group, w - 0.04, h - 0.14, 0.025, 0, h / 2 + 0.01, d / 2 - 0.01, panelMat);
+      addBox(group, w - 0.04, h - 0.14, 0.025, 0, h / 2 + 0.01, -d / 2 + 0.01, panelMat);
+      // Front server blade horizontal ribs + tiny status LEDs
+      const bladeCount = item.presetId === 'server_rack_42u' ? 8 : 5;
+      for (let i = 0; i < bladeCount; i++) {
+        const by = 0.22 + (i / bladeCount) * (h - 0.36);
+        addBox(group, w - 0.1, 0.06, 0.02, 0, by, d / 2 + 0.005, metalMat, false);
+        const led = new THREE.Mesh(
+          new THREE.BoxGeometry(0.025, 0.015, 0.015),
+          i % 2 === 0 ? ledGreen : ledBlue
+        );
+        led.position.set(w / 2 - 0.1, by, d / 2 + 0.015);
+        group.add(led);
+      }
+      break;
+    }
+
+    case 'ups_cabinet': {
+      // Industrial UPS tower with purple/accent bezel + LCD display & ventilation louvers
+      const bodyMat = makeMat('#334155', { roughness: 0.42, metalness: 0.5, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
+      addBox(group, w + 0.012, 0.05, d + 0.012, 0, h - 0.025, 0, primaryMat);
+      // Side accent band so UPS reads clearly from all angles
+      addBox(group, w + 0.01, h * 0.12, d * 0.88, 0, h * 0.78, 0, primaryMat);
+      // LCD readout screen
+      addBox(group, w * 0.65, 0.11, 0.02, 0, h * 0.82, d / 2 + 0.005, new THREE.MeshBasicMaterial({ color: 0x38bdf8 }), false);
+      break;
+    }
+
+    case 'electrical_panel': {
+      // Industrial MSB/DB Electrical Distribution Panel with rose/red warning door & status lamps
+      const bodyMat = makeMat('#475569', { roughness: 0.38, metalness: 0.55, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
+      // Front colored panel door
+      addBox(group, w - 0.04, h - 0.1, 0.03, 0, h / 2, d / 2 + 0.005, primaryMat);
+      // 3-phase pilot lights (Red, Yellow, Green) at top of panel
+      const lampColors = [0xef4444, 0xf59e0b, 0x10b981];
+      lampColors.forEach((col, i) => {
+        const lamp = new THREE.Mesh(
+          new THREE.BoxGeometry(0.035, 0.035, 0.02),
+          new THREE.MeshBasicMaterial({ color: col })
+        );
+        lamp.position.set(-0.07 + i * 0.07, h - 0.16, d / 2 + 0.025);
+        group.add(lamp);
+      });
+      // Door handle
+      addBox(group, 0.03, 0.14, 0.03, w / 2 - 0.08, h * 0.52, d / 2 + 0.028, metalMat, false);
+      break;
+    }
+
+    case 'ac_server': {
+      // Sleek wall-mounted / ceiling-hung Server Room AC unit with air-flow vent louver & sky accent
+      addBox(group, w, h, d, 0, h / 2, 0, whiteMat);
+      // Top color accent strip
+      addBox(group, w + 0.008, 0.035, d + 0.008, 0, h - 0.018, 0, primaryMat);
+      // Dark air outlet vent slot along bottom front edge
+      addBox(group, 0.03, h * 0.28, d - 0.08, -w / 2 - 0.005, h * 0.25, 0, metalMat, false);
+      addBox(group, 0.03, h * 0.28, d - 0.08, w / 2 + 0.005, h * 0.25, 0, metalMat, false);
+      break;
+    }
+
+    case 'raised_floor_step': {
+      // Anti-slip +150mm raised floor entry step with steel safety nosing
+      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
+      addBox(group, w, 0.02, 0.04, 0, h - 0.01, d / 2 - 0.02, metalMat, false);
+      addBox(group, w, 0.02, 0.04, 0, h - 0.01, -d / 2 + 0.02, metalMat, false);
+      break;
+    }
+
     default: {
       addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
       break;

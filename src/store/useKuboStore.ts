@@ -9,6 +9,9 @@ import {
   type BlueprintUnderlay,
   type CableRouteElement,
   type CableRouteType,
+  type CableTrayDrop,
+  type CableTrayElement,
+  type CableTrayType,
   type CaptureSource,
   type CeilingType,
   type CeilingViewMode,
@@ -62,6 +65,7 @@ import {
 } from '../core/site/siteInfraCatalog';
 import { getDoorPreset, getWindowPreset } from '../core/architecture/architecturalCatalog';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
+import { cableTrayLengthMeters, getCableTrayPreset } from '../core/mep/cableTrayCatalog';
 import {
   ensureCustomModelLoaded,
   evictCachedCustomModel,
@@ -86,6 +90,7 @@ export type EditorTool =
   | 'furniture'
   | 'structure'
   | 'ceiling'
+  | 'cable_tray'
   | 'site_zone'
   | 'site_device'
   | 'site_cable'
@@ -103,6 +108,7 @@ export type SelectionTarget =
   | { type: 'pin'; id: string }
   | { type: 'furniture'; id: string }
   | { type: 'structure'; id: string }
+  | { type: 'cable_tray'; id: string }
   | { type: 'site_zone'; id: string }
   | { type: 'site_device'; id: string }
   | { type: 'site_cable'; id: string }
@@ -252,6 +258,7 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
       pins,
       furniture: Array.isArray(f.furniture) ? f.furniture : [],
       structures: Array.isArray(f.structures) ? f.structures : [],
+      cableTrays: Array.isArray(f.cableTrays) ? f.cableTrays : [],
       underlay: f.underlay ?? null,
     };
   });
@@ -371,11 +378,32 @@ function computeTotalFloorArea(project: KuboProject): number {
   return Math.round(total * 100) / 100;
 }
 
-function cloneProject(project: KuboProject): KuboProject {
+function cloneValue<T>(value: T): T {
   if (typeof structuredClone === 'function') {
-    return structuredClone(project);
+    return structuredClone(value);
   }
-  return JSON.parse(JSON.stringify(project)) as KuboProject;
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * Fast project snapshot cloner for Undo/Redo history:
+ * Preserves immutable `site.dxfLines` array reference (avoiding copying 16,000+ CAD segments on every click)
+ * and keeps inline base64 `dataUrl` out of history snapshots (images live in `mediaStorage`).
+ */
+function cloneProject(project: KuboProject): KuboProject {
+  const immutableDxfLines = project.site?.dxfLines;
+  const slimInput: KuboProject =
+    project.site && immutableDxfLines && immutableDxfLines.length > 0
+      ? {
+          ...project,
+          site: { ...project.site, dxfLines: undefined },
+        }
+      : project;
+  const cloned = cloneValue(slimInput);
+  if (cloned.site && immutableDxfLines && immutableDxfLines.length > 0) {
+    cloned.site.dxfLines = immutableDxfLines;
+  }
+  return cloned;
 }
 
 function updateFloorAt(
@@ -533,6 +561,7 @@ interface KuboStoreState {
     openings?: OpeningElement[];
     rooms: RoomSpace[];
     structures?: StructureElement[];
+    cableTrays?: CableTrayElement[];
     underlay?: BlueprintUnderlay | null;
     label?: string;
     targetMode?: 'replace' | 'merge' | 'new_floor';
@@ -565,7 +594,18 @@ interface KuboStoreState {
 
   updateRoom: (
     id: string,
-    patch: Partial<Pick<RoomSpace, 'name' | 'floorMaterialId' | 'ceilingType' | 'ceilingHeight' | 'ceilingColor'>>
+    patch: Partial<
+      Pick<
+        RoomSpace,
+        | 'name'
+        | 'floorMaterialId'
+        | 'ceilingType'
+        | 'ceilingHeight'
+        | 'ceilingColor'
+        | 'raisedFloorHeight'
+        | 'raisedFloorTileSize'
+      >
+    >
   ) => void;
   syncRoomWallsHeight: (roomId: string, heightMeters: number) => number;
 
@@ -589,6 +629,15 @@ interface KuboStoreState {
   rotateStructure: (id: string, deltaRad?: number) => void;
   duplicateStructure: (id: string) => StructureElement | null;
   deleteStructure: (id: string) => void;
+
+  // Indoor 3D MEP / ELV Cable Trays
+  activeCableTrayType: CableTrayType;
+  setActiveCableTrayType: (type: CableTrayType, activateTool?: boolean) => void;
+  addCableTray: (points: Point2D[], type?: CableTrayType) => CableTrayElement | null;
+  updateCableTray: (id: string, patch: Partial<CableTrayElement>, options?: { skipHistory?: boolean }) => void;
+  addCableTrayDrop: (trayId: string, position: Point2D, targetElevation?: number) => CableTrayDrop | null;
+  deleteCableTrayDrop: (trayId: string, dropId: string) => void;
+  deleteCableTray: (id: string) => void;
 
   // Blueprint Underlay (per active floor)
   setUnderlayPanelOpen: (open: boolean) => void;
@@ -744,6 +793,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     furniturePlaceRotation: 0,
     activeStructureType: 'column',
     activeStructureShape: 'rect',
+    activeCableTrayType: 'elv_mesh',
     structurePlaceRotation: 0,
     underlayPanelOpen: false,
     underlayCalibrating: false,
@@ -1171,6 +1221,32 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const activeFloor = getActiveFloor(get().project, get().activeFloorIndex);
       const itemHeight =
         presetId === 'stair_straight' ? activeFloor.defaultCeilingHeight : preset.height;
+      // Lift floor-mounted equipment onto raised floor slab if placed inside a raised-floor room
+      const raisedFloorH = (() => {
+        if (presetId === 'raised_floor_step' || preset.defaultElevationOffset !== undefined) return 0;
+        for (const r of activeFloor.rooms) {
+          if ((r.raisedFloorHeight ?? 0) <= 0.01 || r.polygon.length < 3) continue;
+          let inside = false;
+          for (let i = 0, j = r.polygon.length - 1; i < r.polygon.length; j = i++) {
+            const xi = r.polygon[i].x;
+            const yi = r.polygon[i].y;
+            const xj = r.polygon[j].x;
+            const yj = r.polygon[j].y;
+            if (
+              yi > position.y !== yj > position.y &&
+              position.x < ((xj - xi) * (position.y - yi)) / (yj - yi + 1e-9) + xi
+            ) {
+              inside = !inside;
+            }
+          }
+          if (inside) return r.raisedFloorHeight ?? 0;
+        }
+        return 0;
+      })();
+      const elevationOffset =
+        preset.defaultElevationOffset !== undefined
+          ? Math.min(activeFloor.defaultCeilingHeight - itemHeight - 0.05, preset.defaultElevationOffset)
+          : raisedFloorH;
 
       const newItem: FurnitureElement = {
         id: `furn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1178,6 +1254,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         name: preset.name,
         category: preset.category,
         position: { x: roundToMm(position.x), y: roundToMm(position.y) },
+        elevationOffset: roundToMm(Math.max(0, elevationOffset)),
         width: preset.width,
         depth: preset.depth,
         height: itemHeight,
@@ -1311,6 +1388,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         openings = [],
         rooms,
         structures = [],
+        cableTrays = [],
         underlay,
         label,
         targetMode = 'replace',
@@ -1350,6 +1428,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           pins: [],
           furniture: [],
           structures,
+          cableTrays,
           underlay: underlay ?? null,
         };
         nextProject = {
@@ -1363,6 +1442,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           const mergedWalls = [...fl.walls, ...walls];
           const mergedOpenings = [...fl.openings, ...openings];
           const mergedStructures = [...(fl.structures ?? []), ...structures];
+          const mergedTrays = [...(fl.cableTrays ?? []), ...cableTrays];
           const mergedRooms = detectClosedRooms(mergedWalls, fl.rooms);
           return {
             ...fl,
@@ -1370,6 +1450,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
             openings: mergedOpenings,
             rooms: mergedRooms,
             structures: mergedStructures,
+            cableTrays: mergedTrays,
             underlay: underlay !== undefined ? underlay : fl.underlay ?? null,
           };
         });
@@ -1386,6 +1467,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           openings,
           rooms,
           structures: structures.length > 0 ? structures : [],
+          cableTrays: cableTrays.length > 0 ? cableTrays : [],
           underlay: underlay !== undefined ? underlay : fl.underlay ?? null,
         }));
         nextProject = {
@@ -1412,7 +1494,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
       const opSuffix = openings.length > 0 ? `, ${openings.length} cửa` : '';
       const strSuffix = structures.length > 0 ? `, ${structures.length} cột/kết cấu` : '';
-      triggerToast(`Đã dựng mặt bằng (${walls.length} tường, ${rooms.length} phòng${opSuffix}${strSuffix})`);
+      const traySuffix = cableTrays.length > 0 ? `, ${cableTrays.length} tuyến máng cáp` : '';
+      triggerToast(`Đã dựng mặt bằng (${walls.length} tường, ${rooms.length} phòng${opSuffix}${strSuffix}${traySuffix})`);
     },
 
     applyImportedDxfFloorplan: (walls, rooms, label) => {
@@ -2160,6 +2243,113 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({ ...hist, project: next, isDirty: true, selection: null });
     },
 
+    // --- INDOOR 3D MEP / ELV CABLE TRAYS ---
+    setActiveCableTrayType: (type, activateTool = true) =>
+      set((s) => ({
+        activeCableTrayType: type,
+        activeTool: activateTool ? 'cable_tray' : s.activeTool,
+      })),
+
+    addCableTray: (points, type) => {
+      if (points.length < 2) return null;
+      const trayType = type ?? get().activeCableTrayType;
+      const preset = getCableTrayPreset(trayType);
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const { phase } = resolvePhaseForNewElement();
+      const cleanPts = points.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) }));
+      const len = cableTrayLengthMeters({ points: cleanPts });
+      if (len < 0.15) return null;
+
+      const hist = pushHistory();
+      const count = (floor.cableTrays ?? []).filter((t) => t.type === trayType).length + 1;
+      const defaultElev =
+        trayType === 'underfloor_duct'
+          ? preset.defaultElevation
+          : roundToMm(Math.min(Math.max(1.8, floor.defaultCeilingHeight - 0.35), preset.defaultElevation));
+
+      const newTray: CableTrayElement = {
+        id: `tray-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: trayType,
+        name: `${preset.name} #${count}`,
+        points: cleanPts,
+        width: preset.width,
+        height: preset.height,
+        elevation: defaultElev,
+        color: preset.defaultColor,
+        unitPricePerMeter: preset.defaultUnitPrice,
+        drops: [],
+        phase,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: [...(fl.cableTrays ?? []), newTray],
+      }));
+
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'cable_tray', id: newTray.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã vẽ ${preset.shortName} (${len.toFixed(2)} m, cao độ +${defaultElev.toFixed(2)}m)`);
+      return newTray;
+    },
+
+    updateCableTray: (id, patch, options) => {
+      const hist = options?.skipHistory ? {} : pushHistory(`tray:${id}`);
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: (fl.cableTrays ?? []).map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    addCableTrayDrop: (trayId, position, targetElevation = 2.05) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const tray = (floor.cableTrays ?? []).find((t) => t.id === trayId);
+      if (!tray) return null;
+      const hist = pushHistory();
+      const drop: CableTrayDrop = {
+        id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        position: { x: roundToMm(position.x), y: roundToMm(position.y) },
+        targetElevation: roundToMm(Math.max(0.05, targetElevation)),
+        label: `Xuống tủ #${(tray.drops?.length ?? 0) + 1}`,
+      };
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: (fl.cableTrays ?? []).map((t) =>
+          t.id === trayId ? { ...t, drops: [...(t.drops ?? []), drop] } : t
+        ),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+      triggerToast(`Đã thêm điểm rẽ xuống tủ vào ${tray.name}`);
+      return drop;
+    },
+
+    deleteCableTrayDrop: (trayId, dropId) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: (fl.cableTrays ?? []).map((t) =>
+          t.id === trayId
+            ? { ...t, drops: (t.drops ?? []).filter((d) => d.id !== dropId) }
+            : t
+        ),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    deleteCableTray: (id) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: (fl.cableTrays ?? []).filter((t) => t.id !== id),
+      }));
+      set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
     // --- BLUEPRINT UNDERLAY (PER ACTIVE FLOOR) ---
     setUnderlayPanelOpen: (open) =>
       set((s) => ({
@@ -2170,12 +2360,15 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
     setFloorUnderlay: (underlay) => {
       const hist = pushHistory();
+      let storedUnderlay = underlay;
       if (underlay?.dataUrl) {
         void saveMediaDataUrl(underlay.id, underlay.dataUrl);
+        // Strip inline multi-MB base64 from Zustand/Undo snapshots (served O(1) from mediaStorage)
+        storedUnderlay = { ...underlay, dataUrl: undefined };
       }
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
-        underlay,
+        underlay: storedUnderlay,
       }));
       set({ ...hist, project: next, isDirty: true, underlayCalibrating: false });
       if (underlay) {
@@ -2187,7 +2380,12 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       if (!floor.underlay) return;
       const hist = options?.skipHistory ? {} : pushHistory(`underlay:${floor.underlay.id}`);
-      const updated: BlueprintUnderlay = { ...floor.underlay, ...patch };
+      let nextPatch = patch;
+      if (patch.dataUrl) {
+        void saveMediaDataUrl(floor.underlay.id, patch.dataUrl);
+        nextPatch = { ...patch, dataUrl: undefined };
+      }
+      const updated: BlueprintUnderlay = { ...floor.underlay, ...nextPatch };
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
         underlay: updated,
@@ -2319,7 +2517,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           z.id === activeZoneId
             ? {
                 ...z,
-                floors: cloneProject(project).floors,
+                floors: cloneValue(project.floors),
                 floorCount: project.floors.length,
               }
             : z
@@ -2358,7 +2556,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       if (activeZoneId && activeZoneId !== zoneId) {
         updatedZones = updatedZones.map((z) =>
           z.id === activeZoneId
-            ? { ...z, floors: cloneProject(project).floors, floorCount: project.floors.length }
+            ? { ...z, floors: cloneValue(project.floors), floorCount: project.floors.length }
             : z
         );
       }
@@ -2366,7 +2564,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const bb = polygonBoundingSize(target.polygon);
       const targetFloors =
         target.floors && target.floors.length > 0
-          ? recalculateElevations(cloneProject({ ...project, floors: target.floors }).floors)
+          ? recalculateElevations(cloneValue(target.floors))
           : createEmptyBuildingFloors(
               target.code,
               target.name,
@@ -2451,14 +2649,17 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const hist = pushHistory();
       const { project } = get();
       const site = project.site ?? createEmptySiteMasterplan(project.name);
+      let storedUnderlay = underlay;
       if (underlay?.dataUrl) {
         void saveMediaDataUrl(underlay.id, underlay.dataUrl);
+        // Keep Zustand & Undo history light by storing the base64 in mediaStorage (O(1) memory + IndexedDB)
+        storedUnderlay = { ...underlay, dataUrl: undefined };
       }
       set({
         ...hist,
         project: {
           ...project,
-          site: { ...site, enabled: true, underlay },
+          site: { ...site, enabled: true, underlay: storedUnderlay },
           updatedAt: new Date().toISOString(),
         },
         isDirty: true,
@@ -2466,7 +2667,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         cameraFitNonce: get().cameraFitNonce + 1,
       });
       if (underlay) {
-        triggerToast(`Đã nạp ảnh Tổng mặt bằng "${underlay.name}"`);
+        triggerToast(`Đã nạp bản vẽ Tổng mặt bằng "${underlay.name}"`);
       }
     },
 
@@ -2475,13 +2676,18 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const site = project.site;
       if (!site?.underlay) return;
       const hist = options?.skipHistory ? {} : pushHistory('site-underlay');
+      let nextPatch = patch;
+      if (patch.dataUrl) {
+        void saveMediaDataUrl(site.underlay.id, patch.dataUrl);
+        nextPatch = { ...patch, dataUrl: undefined };
+      }
       set({
         ...hist,
         project: {
           ...project,
           site: {
             ...site,
-            underlay: { ...site.underlay, ...patch },
+            underlay: { ...site.underlay, ...nextPatch },
           },
           updatedAt: new Date().toISOString(),
         },
