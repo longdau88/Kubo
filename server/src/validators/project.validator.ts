@@ -5,7 +5,7 @@ const kuboProjectPayloadSchema = z
     schemaVersion: z.string().min(1),
     id: z.string().min(1),
     name: z.string().min(1),
-    floors: z.array(z.record(z.unknown())).min(1),
+    floors: z.array(z.record(z.string(), z.unknown())).min(1),
   })
   .passthrough();
 
@@ -31,10 +31,10 @@ export const updateProjectSchema = z.object({
 export const fieldInspectionPatchSchema = z.object({
   expectedVersion: z.number().int().min(1).optional(),
   floorId: z.string().min(1).optional(),
-  pins: z.array(z.record(z.unknown())).optional(),
-  steps: z.array(z.record(z.unknown())).optional(),
-  checks: z.array(z.record(z.unknown())).optional(),
-  issues: z.array(z.record(z.unknown())).optional(),
+  pins: z.array(z.record(z.string(), z.unknown())).optional(),
+  steps: z.array(z.record(z.string(), z.unknown())).optional(),
+  checks: z.array(z.record(z.string(), z.unknown())).optional(),
+  issues: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 
 export const upsertMemberSchema = z.object({

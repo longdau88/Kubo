@@ -1,9 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Express } from 'express';
 import { loadEnv } from '../server/src/config/env.js';
 import { createDatabaseClient } from '../server/src/db/database.js';
 import { runMigrationsAndSeed } from '../server/src/db/migrations.js';
 import { createApp } from '../server/src/app.js';
+
+type KuboExpressApp = ReturnType<typeof createApp>;
 
 export const config = {
   maxDuration: 30,
@@ -13,9 +14,9 @@ export const config = {
   },
 };
 
-let cachedAppPromise: Promise<Express> | null = null;
+let cachedAppPromise: Promise<KuboExpressApp> | null = null;
 
-async function getServerlessApp(): Promise<Express> {
+async function getServerlessApp(): Promise<KuboExpressApp> {
   if (!cachedAppPromise) {
     cachedAppPromise = (async () => {
       const cfg = loadEnv();
@@ -79,20 +80,23 @@ export default async function handler(
       res.once('finish', resolve);
       res.once('close', resolve);
       res.once('error', reject);
-      app(req as Parameters<Express>[0], res as Parameters<Express>[1]);
+      app(req as Parameters<KuboExpressApp>[0], res as Parameters<KuboExpressApp>[1]);
     });
   } catch (err) {
     console.error('[Kubo Vercel /api/v1 Error]', err);
     if (!res.headersSent) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const isSupabaseIpv6Issue =
+        /ENETUNREACH|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|timeout/i.test(rawMsg) &&
+        /db\.[a-z0-9]+\.supabase\.co:5432/i.test(process.env.DATABASE_URL ?? '');
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(
         JSON.stringify({
           status: 'error',
-          message:
-            err instanceof Error
-              ? `Lỗi khởi chạy Kubo Backend: ${err.message}`
-              : 'Lỗi nội bộ máy chủ Kubo Backend.',
+          message: isSupabaseIpv6Issue
+            ? 'Vercel Serverless dùng IPv4 nên không kết nối được cổng trực tiếp 5432 (IPv6) của Supabase. Hãy đổi DATABASE_URL trên Vercel sang Supabase Transaction Pooler (cổng 6543, host *.pooler.supabase.com).'
+            : `Lỗi khởi chạy Kubo Backend: ${rawMsg}`,
           data: null,
         })
       );
