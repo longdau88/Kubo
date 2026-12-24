@@ -110,9 +110,13 @@ export class AuthService {
     const stored = await this.userRepo.findRefreshTokenByHash(hash);
 
     if (!stored || stored.revoked_at || new Date(stored.expires_at).getTime() <= Date.now()) {
-      // Token reuse / invalid token -> revoke active sessions defensively
+      // Token reuse defense: only revoke all user sessions if the revoked token is replayed
+      // after a 10s concurrency grace window (avoids accidental self-logout from multi-tab F5 or StrictMode double-mount)
       if (stored?.revoked_at) {
-        await this.userRepo.revokeAllUserRefreshTokens(decoded.sub);
+        const revokedAgoMs = Date.now() - new Date(stored.revoked_at).getTime();
+        if (Number.isFinite(revokedAgoMs) && revokedAgoMs > 10_000) {
+          await this.userRepo.revokeAllUserRefreshTokens(decoded.sub);
+        }
       }
       throw new UnauthorizedError('Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.');
     }

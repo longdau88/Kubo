@@ -76,13 +76,32 @@ const API_BASE =
 
 let currentAccessToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
+let onSessionRefreshedCallback:
+  | ((session: { user: CloudUser; accessToken: string }) => void)
+  | null = null;
+let refreshInFlight: Promise<SilentRefreshResult> | null = null;
+
+export type SilentRefreshResult =
+  | { status: 'ok'; data: { user: CloudUser; accessToken: string } }
+  | { status: 'unauthorized' }
+  | { status: 'network_error' };
 
 export function setApiAccessToken(token: string | null): void {
   currentAccessToken = token;
 }
 
+export function getApiAccessToken(): string | null {
+  return currentAccessToken;
+}
+
 export function setApiUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorizedCallback = fn;
+}
+
+export function setApiSessionRefreshedHandler(
+  fn: ((session: { user: CloudUser; accessToken: string }) => void) | null
+): void {
+  onSessionRefreshedCallback = fn;
 }
 
 async function rawRequest<T>(
@@ -109,13 +128,15 @@ async function rawRequest<T>(
     throw new Error('Không kết nối được máy chủ Kubo Backend. Hãy kiểm tra server đã khởi động chưa.');
   }
 
-  if (res.status === 401 && retryOn401 && !path.startsWith('/auth/')) {
-    // Attempt silent refresh using HttpOnly cookie
-    const refreshed = await trySilentRefresh();
-    if (refreshed) {
+  if (res.status === 401 && retryOn401 && (!path.startsWith('/auth/') || path === '/auth/me')) {
+    // Attempt deduplicated silent refresh using HttpOnly cookie
+    const refreshed = await trySilentRefreshDetailed();
+    if (refreshed.status === 'ok') {
       return rawRequest<T>(path, init, false);
     }
-    onUnauthorizedCallback?.();
+    if (refreshed.status === 'unauthorized') {
+      onUnauthorizedCallback?.();
+    }
   }
 
   let json: ApiEnvelope<T>;
@@ -126,28 +147,51 @@ async function rawRequest<T>(
   }
 
   if (!res.ok || json.status === 'error') {
-    throw new Error(json.message || `Yêu cầu thất bại (HTTP ${res.status})`);
+    const err = new Error(json.message || `Yêu cầu thất bại (HTTP ${res.status})`) as Error & {
+      httpStatus?: number;
+    };
+    err.httpStatus = res.status;
+    throw err;
   }
 
   return json;
 }
 
-export async function trySilentRefresh(): Promise<{ user: CloudUser; accessToken: string } | null> {
-  try {
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as ApiEnvelope<{ user: CloudUser; accessToken: string }>;
-    if (json.status === 'success' && json.data?.accessToken) {
-      currentAccessToken = json.data.accessToken;
-      return json.data;
-    }
-    return null;
-  } catch {
-    return null;
+export async function trySilentRefreshDetailed(): Promise<SilentRefreshResult> {
+  if (refreshInFlight) {
+    return refreshInFlight;
   }
+  refreshInFlight = (async (): Promise<SilentRefreshResult> => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'unauthorized' };
+      }
+      if (!res.ok) {
+        return { status: 'network_error' };
+      }
+      const json = (await res.json()) as ApiEnvelope<{ user: CloudUser; accessToken: string }>;
+      if (json.status === 'success' && json.data?.accessToken) {
+        currentAccessToken = json.data.accessToken;
+        onSessionRefreshedCallback?.(json.data);
+        return { status: 'ok', data: json.data };
+      }
+      return { status: 'unauthorized' };
+    } catch {
+      return { status: 'network_error' };
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+export async function trySilentRefresh(): Promise<{ user: CloudUser; accessToken: string } | null> {
+  const result = await trySilentRefreshDetailed();
+  return result.status === 'ok' ? result.data : null;
 }
 
 export const kuboApi = {

@@ -140,6 +140,37 @@ export interface SavedProjectEntry {
 }
 
 const SAVED_PROJECTS_KEY = 'kubo_saved_projects_v1';
+const ACTIVE_WORKSPACE_SESSION_KEY = 'kubo_workspace_session_v1';
+
+export interface PersistedWorkspaceSession {
+  version: 1;
+  project: KuboProject;
+  activeFloorIndex: number;
+  workspaceScope: WorkspaceScope;
+  activeZoneId: string | null;
+  viewMode: ViewMode;
+  rightTab: RightPanelTab;
+  rightPanelOpen: boolean;
+  boqScope: BoqScope;
+  phaseFilter: PhaseFilter;
+  defaultDrawPhase: WallPhase;
+  activeTool: EditorTool;
+  sunlightMode: boolean;
+  ceilingViewMode: CeilingViewMode;
+  showAllFloors3D: boolean;
+  showBelowFloorGhost2D: boolean;
+  showTcvn9250Overlay: boolean;
+  orthoSnap: boolean;
+  gridSnap: boolean;
+  electricalModalOpen: boolean;
+  projectModalMode: 'new' | 'open' | null;
+  underlayPanelOpen: boolean;
+  furniturePanelOpen: boolean;
+  siteInfraPanelOpen: boolean;
+  isDirty: boolean;
+  lastSavedAt: string | null;
+  savedAt: string;
+}
 
 export function getActiveFloor(project: KuboProject, activeFloorIndex: number): FloorLevel {
   const safeIdx = Math.max(0, Math.min(project.floors.length - 1, activeFloorIndex));
@@ -321,6 +352,230 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
     floors: recalculateElevations(floors),
     site: normalizedSite,
   };
+}
+
+function stripProjectForLocalStorage(project: KuboProject): KuboProject {
+  const projectForStorage = cloneProject(project);
+  if (projectForStorage.customModels) {
+    // Keep binary files in IndexedDB rather than bloating localStorage
+    projectForStorage.customModels = projectForStorage.customModels.map(
+      ({ dataUrl: _omit, ...rest }) => rest
+    );
+  }
+  projectForStorage.floors = projectForStorage.floors.map((fl) => {
+    if (fl.underlay?.dataUrl) {
+      void saveMediaDataUrl(fl.underlay.id, fl.underlay.dataUrl);
+    }
+    const strippedPins = fl.pins.map((pin) => {
+      if (!pin.photos || pin.photos.length === 0) return pin;
+      return {
+        ...pin,
+        photos: pin.photos.map((ph) => {
+          if (ph.dataUrl) {
+            void saveMediaDataUrl(ph.id, ph.dataUrl);
+          }
+          // Keep photo blobs in IndexedDB to prevent localStorage QuotaExceededError
+          return { ...ph, dataUrl: '' };
+        }),
+      };
+    });
+    return {
+      ...fl,
+      pins: strippedPins,
+      underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
+    };
+  });
+  if (projectForStorage.site) {
+    if (projectForStorage.site.underlay?.dataUrl) {
+      void saveMediaDataUrl(
+        projectForStorage.site.underlay.id,
+        projectForStorage.site.underlay.dataUrl
+      );
+      const { dataUrl: _sOmit, ...siteUnderlayRest } = projectForStorage.site.underlay;
+      projectForStorage.site.underlay = siteUnderlayRest;
+    }
+    projectForStorage.site.pins = (projectForStorage.site.pins ?? []).map((pin) => {
+      if (!pin.photos || pin.photos.length === 0) return pin;
+      return {
+        ...pin,
+        photos: pin.photos.map((ph) => {
+          if (ph.dataUrl) void saveMediaDataUrl(ph.id, ph.dataUrl);
+          return { ...ph, dataUrl: '' };
+        }),
+      };
+    });
+  }
+  return projectForStorage;
+}
+
+function loadWorkspaceSession(): PersistedWorkspaceSession | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(ACTIVE_WORKSPACE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSession>;
+    if (
+      !parsed ||
+      parsed.version !== 1 ||
+      !parsed.project ||
+      !Array.isArray(parsed.project.floors) ||
+      parsed.project.floors.length === 0
+    ) {
+      return null;
+    }
+    const normalized = normalizeLoadedProject(sanitizeImportedProject(parsed.project));
+    const safeFloorIndex = Math.max(
+      0,
+      Math.min(
+        normalized.floors.length - 1,
+        typeof parsed.activeFloorIndex === 'number' && Number.isFinite(parsed.activeFloorIndex)
+          ? Math.floor(parsed.activeFloorIndex)
+          : 0
+      )
+    );
+    const safeScope: WorkspaceScope =
+      parsed.workspaceScope === 'site' && normalized.site?.enabled ? 'site' : 'building';
+    const safeZoneId =
+      typeof parsed.activeZoneId === 'string' &&
+      normalized.site?.zones.some((z) => z.id === parsed.activeZoneId)
+        ? parsed.activeZoneId
+        : null;
+    const defaultViewMode: ViewMode =
+      typeof window !== 'undefined' && window.innerWidth < 900 ? '2d' : 'split';
+    const safeViewMode: ViewMode =
+      parsed.viewMode === '2d' || parsed.viewMode === '3d' || parsed.viewMode === 'split'
+        ? parsed.viewMode
+        : defaultViewMode;
+    const safeRightTab: RightPanelTab =
+      parsed.rightTab === 'boq' || parsed.rightTab === 'inspector' || parsed.rightTab === 'zones'
+        ? parsed.rightTab
+        : 'boq';
+    const safeBoqScope: BoqScope =
+      parsed.boqScope === 'all_floors' ? 'all_floors' : 'active_floor';
+    const safePhaseFilter: PhaseFilter =
+      parsed.phaseFilter === 'existing' ||
+      parsed.phaseFilter === 'new' ||
+      parsed.phaseFilter === 'demolish'
+        ? parsed.phaseFilter
+        : 'all';
+    const safeDefaultDrawPhase: WallPhase =
+      parsed.defaultDrawPhase === 'existing' || parsed.defaultDrawPhase === 'demolish'
+        ? parsed.defaultDrawPhase
+        : 'new';
+    const safeCeilingViewMode: CeilingViewMode =
+      parsed.ceilingViewMode === 'show_all' || parsed.ceilingViewMode === 'hidden'
+        ? parsed.ceilingViewMode
+        : 'xray';
+    const safeProjectModalMode: 'new' | 'open' | null =
+      parsed.projectModalMode === 'new' || parsed.projectModalMode === 'open'
+        ? parsed.projectModalMode
+        : null;
+
+    return {
+      version: 1,
+      project: normalized,
+      activeFloorIndex: safeFloorIndex,
+      workspaceScope: safeScope,
+      activeZoneId: safeZoneId,
+      viewMode: safeViewMode,
+      rightTab: safeRightTab,
+      rightPanelOpen: typeof parsed.rightPanelOpen === 'boolean' ? parsed.rightPanelOpen : true,
+      boqScope: safeBoqScope,
+      phaseFilter: safePhaseFilter,
+      defaultDrawPhase: safeDefaultDrawPhase,
+      activeTool: typeof parsed.activeTool === 'string' ? (parsed.activeTool as EditorTool) : 'select',
+      sunlightMode: Boolean(parsed.sunlightMode),
+      ceilingViewMode: safeCeilingViewMode,
+      showAllFloors3D: typeof parsed.showAllFloors3D === 'boolean' ? parsed.showAllFloors3D : true,
+      showBelowFloorGhost2D:
+        typeof parsed.showBelowFloorGhost2D === 'boolean' ? parsed.showBelowFloorGhost2D : true,
+      showTcvn9250Overlay: Boolean(parsed.showTcvn9250Overlay),
+      orthoSnap: typeof parsed.orthoSnap === 'boolean' ? parsed.orthoSnap : true,
+      gridSnap: typeof parsed.gridSnap === 'boolean' ? parsed.gridSnap : true,
+      electricalModalOpen: Boolean(parsed.electricalModalOpen),
+      projectModalMode: safeProjectModalMode,
+      underlayPanelOpen: Boolean(parsed.underlayPanelOpen),
+      furniturePanelOpen: Boolean(parsed.furniturePanelOpen),
+      siteInfraPanelOpen: Boolean(parsed.siteInfraPanelOpen),
+      isDirty: Boolean(parsed.isDirty),
+      lastSavedAt: typeof parsed.lastSavedAt === 'string' ? parsed.lastSavedAt : null,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildWorkspaceSessionPayload(state: KuboStoreState): PersistedWorkspaceSession {
+  const syncedCurr: KuboProject =
+    state.activeZoneId && state.project.site
+      ? {
+          ...state.project,
+          site: {
+            ...state.project.site,
+            zones: state.project.site.zones.map((z) =>
+              z.id === state.activeZoneId
+                ? {
+                    ...z,
+                    floors: cloneProject(state.project).floors,
+                    floorCount: state.project.floors.length,
+                  }
+                : z
+            ),
+          },
+        }
+      : state.project;
+
+  return {
+    version: 1,
+    project: stripProjectForLocalStorage(syncedCurr),
+    activeFloorIndex: state.activeFloorIndex,
+    workspaceScope: state.workspaceScope,
+    activeZoneId: state.activeZoneId,
+    viewMode: state.viewMode,
+    rightTab: state.rightTab,
+    rightPanelOpen: state.rightPanelOpen,
+    boqScope: state.boqScope,
+    phaseFilter: state.phaseFilter,
+    defaultDrawPhase: state.defaultDrawPhase,
+    activeTool: state.activeTool,
+    sunlightMode: state.sunlightMode,
+    ceilingViewMode: state.ceilingViewMode,
+    showAllFloors3D: state.showAllFloors3D,
+    showBelowFloorGhost2D: state.showBelowFloorGhost2D,
+    showTcvn9250Overlay: state.showTcvn9250Overlay,
+    orthoSnap: state.orthoSnap,
+    gridSnap: state.gridSnap,
+    electricalModalOpen: state.electricalModalOpen,
+    projectModalMode: state.projectModalMode,
+    underlayPanelOpen: state.underlayPanelOpen,
+    furniturePanelOpen: state.furniturePanelOpen,
+    siteInfraPanelOpen: state.siteInfraPanelOpen,
+    isDirty: state.isDirty,
+    lastSavedAt: state.lastSavedAt,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function persistWorkspaceSession(state: KuboStoreState): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const payload = buildWorkspaceSessionPayload(state);
+    try {
+      localStorage.setItem(ACTIVE_WORKSPACE_SESSION_KEY, JSON.stringify(payload));
+      return true;
+    } catch {
+      // If huge DXF line cache exceeds localStorage quota, retry without dxfLines so project + UI state still restore
+      if (payload.project.site?.dxfLines && payload.project.site.dxfLines.length > 0) {
+        payload.project.site = { ...payload.project.site, dxfLines: [] };
+        localStorage.setItem(ACTIVE_WORKSPACE_SESSION_KEY, JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
+  } catch {
+    return false;
+  }
 }
 
 function loadSavedProjects(): SavedProjectEntry[] {
@@ -824,7 +1079,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     return { past: nextPast, future: [] as KuboProject[] };
   };
 
-  const initial = createEmptyProject();
+  const restoredSession = loadWorkspaceSession();
+  const initial = restoredSession?.project ?? createEmptyProject();
   const initialSaved = loadSavedProjects();
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -844,13 +1100,13 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
 
   return {
     project: initial,
-    activeFloorIndex: 0,
-    showAllFloors3D: true,
-    showBelowFloorGhost2D: true,
-    boqScope: 'active_floor',
-    phaseFilter: 'all',
-    defaultDrawPhase: 'new',
-    furniturePanelOpen: false,
+    activeFloorIndex: restoredSession?.activeFloorIndex ?? 0,
+    showAllFloors3D: restoredSession?.showAllFloors3D ?? true,
+    showBelowFloorGhost2D: restoredSession?.showBelowFloorGhost2D ?? true,
+    boqScope: restoredSession?.boqScope ?? 'active_floor',
+    phaseFilter: restoredSession?.phaseFilter ?? 'all',
+    defaultDrawPhase: restoredSession?.defaultDrawPhase ?? 'new',
+    furniturePanelOpen: restoredSession?.furniturePanelOpen ?? false,
     importModelModalOpen: false,
     floorplanImportModalOpen: false,
     floorplanImportFromUnderlay: false,
@@ -865,51 +1121,53 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     activeRaisedFloorTileSize: 0.6,
     activeRaisedFloorTranslucent: false,
     structurePlaceRotation: 0,
-    underlayPanelOpen: false,
+    underlayPanelOpen: restoredSession?.underlayPanelOpen ?? false,
     underlayCalibrating: false,
 
-    workspaceScope: 'building',
-    activeZoneId: null,
+    workspaceScope: restoredSession?.workspaceScope ?? 'building',
+    activeZoneId: restoredSession?.activeZoneId ?? null,
     activeSiteDeviceType: 'bullet_camera',
     activeSiteCableType: 'fiber_optic',
     activeSiteZoneGroup: 'warehouse',
     activeSiteZoneDrawMode: 'rect',
     siteDeviceRotation: 0,
-    siteInfraPanelOpen: false,
+    siteInfraPanelOpen: restoredSession?.siteInfraPanelOpen ?? false,
     siteUnderlayModalOpen: false,
     siteUnderlayCalibrating: false,
     siteShowFov: true,
     siteShowLegend: true,
 
     savedProjects: initialSaved,
-    isDirty: false,
+    isDirty: restoredSession?.isDirty ?? false,
     toastMessage: null,
-    activeTool: 'wall',
-    viewMode: typeof window !== 'undefined' && window.innerWidth < 900 ? '2d' : 'split',
-    rightTab: 'boq',
+    activeTool: restoredSession?.activeTool ?? 'wall',
+    viewMode:
+      restoredSession?.viewMode ??
+      (typeof window !== 'undefined' && window.innerWidth < 900 ? '2d' : 'split'),
+    rightTab: restoredSession?.rightTab ?? 'boq',
     selection: null,
-    sunlightMode: false,
-    orthoSnap: true,
-    gridSnap: true,
+    sunlightMode: restoredSession?.sunlightMode ?? false,
+    orthoSnap: restoredSession?.orthoSnap ?? true,
+    gridSnap: restoredSession?.gridSnap ?? true,
     defaultWallThickness: 0.15,
     defaultDrawWallHeight: null,
     activeDoorVariant: 'single',
     activeWindowVariant: 'casement_2',
     activeCeilingType: 'flat_gypsum',
     activeCeilingHeight: null,
-    ceilingViewMode: 'xray',
+    ceilingViewMode: restoredSession?.ceilingViewMode ?? 'xray',
     walkMode3D: false,
     laserPanelOpen: false,
     scanModalOpen: false,
-    electricalModalOpen: false,
-    showTcvn9250Overlay: false,
-    projectModalMode: null,
-    rightPanelOpen: true,
+    electricalModalOpen: restoredSession?.electricalModalOpen ?? false,
+    showTcvn9250Overlay: restoredSession?.showTcvn9250Overlay ?? false,
+    projectModalMode: restoredSession?.projectModalMode ?? null,
+    rightPanelOpen: restoredSession?.rightPanelOpen ?? true,
     mobileSheetOpen: false,
     past: [],
     future: [],
-    lastSavedAt: null,
-    cameraFitNonce: 0,
+    lastSavedAt: restoredSession?.lastSavedAt ?? null,
+    cameraFitNonce: restoredSession ? 1 : 0,
 
     pushHistorySnapshot: () => {
       const hist = pushHistory();
@@ -1629,54 +1887,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       };
       const totalWalls = updatedProject.floors.reduce((acc, f) => acc + f.walls.length, 0);
       const totalRooms = updatedProject.floors.reduce((acc, f) => acc + f.rooms.length, 0);
-      const projectForStorage = cloneProject(updatedProject);
-      if (projectForStorage.customModels) {
-        // Keep binary files in IndexedDB rather than bloating localStorage
-        projectForStorage.customModels = projectForStorage.customModels.map(({ dataUrl: _omit, ...rest }) => rest);
-      }
-      projectForStorage.floors = projectForStorage.floors.map((fl) => {
-        if (fl.underlay?.dataUrl) {
-          void saveMediaDataUrl(fl.underlay.id, fl.underlay.dataUrl);
-        }
-        const strippedPins = fl.pins.map((pin) => {
-          if (!pin.photos || pin.photos.length === 0) return pin;
-          return {
-            ...pin,
-            photos: pin.photos.map((ph) => {
-              if (ph.dataUrl) {
-                void saveMediaDataUrl(ph.id, ph.dataUrl);
-              }
-              // Keep photo blobs in IndexedDB to prevent localStorage QuotaExceededError
-              return { ...ph, dataUrl: '' };
-            }),
-          };
-        });
-        return {
-          ...fl,
-          pins: strippedPins,
-          underlay: fl.underlay ? (({ dataUrl: _uOmit, ...uRest }) => uRest)(fl.underlay) : null,
-        };
-      });
-      if (projectForStorage.site) {
-        if (projectForStorage.site.underlay?.dataUrl) {
-          void saveMediaDataUrl(
-            projectForStorage.site.underlay.id,
-            projectForStorage.site.underlay.dataUrl
-          );
-          const { dataUrl: _sOmit, ...siteUnderlayRest } = projectForStorage.site.underlay;
-          projectForStorage.site.underlay = siteUnderlayRest;
-        }
-        projectForStorage.site.pins = (projectForStorage.site.pins ?? []).map((pin) => {
-          if (!pin.photos || pin.photos.length === 0) return pin;
-          return {
-            ...pin,
-            photos: pin.photos.map((ph) => {
-              if (ph.dataUrl) void saveMediaDataUrl(ph.id, ph.dataUrl);
-              return { ...ph, dataUrl: '' };
-            }),
-          };
-        });
-      }
+      const projectForStorage = stripProjectForLocalStorage(updatedProject);
 
       const entry: SavedProjectEntry = {
         id: updatedProject.id,
@@ -3962,3 +4173,69 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
   };
 });
+
+// Auto-persist active workspace & screen state so pressing F5 resumes right where the user left off
+let workspacePersistTimer: ReturnType<typeof setTimeout> | null = null;
+let workspacePersistPending = false;
+
+export function flushWorkspaceSessionNow(): boolean {
+  if (workspacePersistTimer) {
+    clearTimeout(workspacePersistTimer);
+    workspacePersistTimer = null;
+  }
+  workspacePersistPending = false;
+  return persistWorkspaceSession(useKuboStore.getState());
+}
+
+if (typeof window !== 'undefined') {
+  useKuboStore.subscribe((state, prev) => {
+    const changed =
+      state.project !== prev.project ||
+      state.activeFloorIndex !== prev.activeFloorIndex ||
+      state.workspaceScope !== prev.workspaceScope ||
+      state.activeZoneId !== prev.activeZoneId ||
+      state.viewMode !== prev.viewMode ||
+      state.rightTab !== prev.rightTab ||
+      state.rightPanelOpen !== prev.rightPanelOpen ||
+      state.boqScope !== prev.boqScope ||
+      state.phaseFilter !== prev.phaseFilter ||
+      state.defaultDrawPhase !== prev.defaultDrawPhase ||
+      state.activeTool !== prev.activeTool ||
+      state.sunlightMode !== prev.sunlightMode ||
+      state.ceilingViewMode !== prev.ceilingViewMode ||
+      state.showAllFloors3D !== prev.showAllFloors3D ||
+      state.showBelowFloorGhost2D !== prev.showBelowFloorGhost2D ||
+      state.showTcvn9250Overlay !== prev.showTcvn9250Overlay ||
+      state.orthoSnap !== prev.orthoSnap ||
+      state.gridSnap !== prev.gridSnap ||
+      state.electricalModalOpen !== prev.electricalModalOpen ||
+      state.projectModalMode !== prev.projectModalMode ||
+      state.underlayPanelOpen !== prev.underlayPanelOpen ||
+      state.furniturePanelOpen !== prev.furniturePanelOpen ||
+      state.siteInfraPanelOpen !== prev.siteInfraPanelOpen ||
+      state.isDirty !== prev.isDirty ||
+      state.lastSavedAt !== prev.lastSavedAt;
+    if (!changed) return;
+
+    workspacePersistPending = true;
+    if (workspacePersistTimer) clearTimeout(workspacePersistTimer);
+    workspacePersistTimer = setTimeout(() => {
+      workspacePersistTimer = null;
+      workspacePersistPending = false;
+      persistWorkspaceSession(useKuboStore.getState());
+    }, 250);
+  });
+
+  const flushIfPending = () => {
+    if (workspacePersistPending) {
+      flushWorkspaceSessionNow();
+    }
+  };
+  window.addEventListener('beforeunload', flushIfPending);
+  window.addEventListener('pagehide', flushIfPending);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushIfPending();
+    }
+  });
+}

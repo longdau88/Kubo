@@ -32,7 +32,7 @@ import {
 } from '../models/customModelLoader';
 import { loadModelBinary, saveModelBinary } from '../models/customModelStorage';
 import { getCachedMediaDataUrl, saveMediaDataUrl } from '../models/mediaStorage';
-import { useKuboStore } from '../../store/useKuboStore';
+import { flushWorkspaceSessionNow, useKuboStore } from '../../store/useKuboStore';
 
 function makeWall(
   id: string,
@@ -810,5 +810,40 @@ describe('Regression Tests for Critical & High Fixes', () => {
     });
     expect(snapped.kind).toBe('endpoint');
     expect(snapped.point).toEqual({ x: 5, y: 0 });
+  });
+
+  it('persists active workspace project & screen view state for F5 reload without bloated inline photos', () => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+
+    useKuboStore.getState().loadBchhServerRoomProject('pa2');
+    useKuboStore.getState().setViewMode('3d');
+    useKuboStore.getState().setRightTab('inspector');
+    useKuboStore.getState().setElectricalModalOpen(true);
+
+    const saved = flushWorkspaceSessionNow();
+    expect(saved).toBe(true);
+
+    const raw = localStorage.getItem('kubo_workspace_session_v1');
+    expect(raw).toBeTruthy();
+    const parsed = JSON.parse(raw!);
+    expect(parsed.version).toBe(1);
+    expect(parsed.project.name).toContain('BCHH');
+    expect(parsed.viewMode).toBe('3d');
+    expect(parsed.rightTab).toBe('inspector');
+    expect(parsed.electricalModalOpen).toBe(true);
+    expect(parsed.project.floors[0].walls.length).toBeGreaterThan(0);
+    expect(parsed.project.floors[0].raisedFloors?.length ?? 0).toBeGreaterThan(0);
+
+    // Clean up for subsequent tests
+    localStorage.removeItem('kubo_workspace_session_v1');
+    useKuboStore.setState({
+      project: createEmptyProject(),
+      viewMode: 'split',
+      rightTab: 'boq',
+      electricalModalOpen: false,
+      past: [],
+      future: [],
+      isDirty: false,
+    });
   });
 });

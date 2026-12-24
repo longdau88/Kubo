@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import {
+  getApiAccessToken,
   kuboApi,
   setApiAccessToken,
+  setApiSessionRefreshedHandler,
   setApiUnauthorizedHandler,
-  trySilentRefresh,
+  trySilentRefreshDetailed,
   type CloudProjectSummary,
   type CloudUser,
   type ProjectRole,
@@ -16,6 +18,13 @@ export interface ActiveCloudBinding {
   version: number;
   myRole: ProjectRole;
   projectName: string;
+}
+
+interface PersistedAuthSession {
+  user: CloudUser;
+  accessToken: string;
+  activeCloudBinding: ActiveCloudBinding | null;
+  savedAt: string;
 }
 
 interface AuthStoreState {
@@ -40,9 +49,11 @@ interface AuthStoreState {
 }
 
 const SESSION_HINT_KEY = 'kubo_cloud_has_session';
+const AUTH_SESSION_STORAGE_KEY = 'kubo_auth_session_v1';
 
 function setSessionHint(active: boolean): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     if (active) localStorage.setItem(SESSION_HINT_KEY, '1');
     else localStorage.removeItem(SESSION_HINT_KEY);
   } catch {
@@ -52,44 +63,187 @@ function setSessionHint(active: boolean): void {
 
 function hasSessionHint(): boolean {
   try {
+    if (typeof localStorage === 'undefined') return false;
     return localStorage.getItem(SESSION_HINT_KEY) === '1';
   } catch {
     return false;
   }
 }
 
+function loadPersistedAuthSession(): PersistedAuthSession | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthSession>;
+    if (!parsed || !parsed.user?.id || !parsed.user?.email || typeof parsed.accessToken !== 'string') {
+      return null;
+    }
+    const binding =
+      parsed.activeCloudBinding &&
+      typeof parsed.activeCloudBinding.cloudId === 'string' &&
+      typeof parsed.activeCloudBinding.version === 'number'
+        ? parsed.activeCloudBinding
+        : null;
+    return {
+      user: parsed.user,
+      accessToken: parsed.accessToken,
+      activeCloudBinding: binding,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedAuthSession(
+  user: CloudUser | null,
+  accessToken: string | null,
+  activeCloudBinding: ActiveCloudBinding | null
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!user || !accessToken) {
+      localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      return;
+    }
+    const payload: PersistedAuthSession = {
+      user,
+      accessToken,
+      activeCloudBinding,
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const initialPersistedSession = loadPersistedAuthSession();
+if (initialPersistedSession?.accessToken) {
+  setApiAccessToken(initialPersistedSession.accessToken);
+}
+
+let hydrateInFlight: Promise<void> | null = null;
+
 export const useAuthStore = create<AuthStoreState>((set, get) => {
   setApiUnauthorizedHandler(() => {
     setApiAccessToken(null);
     setSessionHint(false);
+    savePersistedAuthSession(null, null, null);
     set({ user: null, accessToken: null, cloudProjects: [], activeCloudBinding: null });
   });
 
+  setApiSessionRefreshedHandler((session) => {
+    const binding = get().activeCloudBinding;
+    setSessionHint(true);
+    savePersistedAuthSession(session.user, session.accessToken, binding);
+    set({ user: session.user, accessToken: session.accessToken });
+  });
+
   return {
-    user: null,
-    accessToken: null,
+    user: initialPersistedSession?.user ?? null,
+    accessToken: initialPersistedSession?.accessToken ?? null,
     hydrated: false,
     authModalOpen: false,
     cloudProjects: [],
     cloudLoading: false,
-    activeCloudBinding: null,
+    activeCloudBinding: initialPersistedSession?.activeCloudBinding ?? null,
 
     setAuthModalOpen: (open) => set({ authModalOpen: open }),
-    clearActiveCloudBinding: () => set({ activeCloudBinding: null }),
+    clearActiveCloudBinding: () => {
+      const { user, accessToken } = get();
+      savePersistedAuthSession(user, accessToken, null);
+      set({ activeCloudBinding: null });
+    },
 
     hydrateSession: async () => {
-      if (!hasSessionHint()) {
-        set({ hydrated: true });
-        return;
-      }
-      const refreshed = await trySilentRefresh();
-      if (refreshed) {
-        set({ user: refreshed.user, accessToken: refreshed.accessToken, hydrated: true });
-        void get().refreshCloudProjects();
-      } else {
-        setSessionHint(false);
-        set({ hydrated: true });
-      }
+      if (get().hydrated) return;
+      if (hydrateInFlight) return hydrateInFlight;
+
+      hydrateInFlight = (async () => {
+        const cached = loadPersistedAuthSession();
+        const existingToken = get().accessToken ?? cached?.accessToken ?? null;
+
+        if (existingToken) {
+          setApiAccessToken(existingToken);
+          if (!get().user && cached?.user) {
+            set({
+              user: cached.user,
+              accessToken: existingToken,
+              activeCloudBinding: cached.activeCloudBinding,
+            });
+          }
+          try {
+            // Validates cached JWT without rotating refresh cookie; auto-refreshes if expired (401)
+            const meRes = await kuboApi.me();
+            const freshUser = meRes.data?.user ?? get().user;
+            const latestToken = getApiAccessToken() ?? existingToken;
+            if (freshUser && latestToken) {
+              setSessionHint(true);
+              savePersistedAuthSession(freshUser, latestToken, get().activeCloudBinding);
+              set({ user: freshUser, accessToken: latestToken, hydrated: true });
+              void get().refreshCloudProjects();
+              return;
+            }
+          } catch (err) {
+            const httpStatus = (err as Error & { httpStatus?: number })?.httpStatus;
+            if (httpStatus === 401 || httpStatus === 403) {
+              setApiAccessToken(null);
+              setSessionHint(false);
+              savePersistedAuthSession(null, null, null);
+              set({
+                user: null,
+                accessToken: null,
+                cloudProjects: [],
+                activeCloudBinding: null,
+                hydrated: true,
+              });
+              return;
+            }
+            // Keep cached session on transient offline / network blip
+            set({ hydrated: true });
+            return;
+          }
+        }
+
+        if (!hasSessionHint()) {
+          set({ hydrated: true });
+          return;
+        }
+
+        const refreshed = await trySilentRefreshDetailed();
+        if (refreshed.status === 'ok') {
+          setSessionHint(true);
+          savePersistedAuthSession(
+            refreshed.data.user,
+            refreshed.data.accessToken,
+            get().activeCloudBinding
+          );
+          set({
+            user: refreshed.data.user,
+            accessToken: refreshed.data.accessToken,
+            hydrated: true,
+          });
+          void get().refreshCloudProjects();
+        } else if (refreshed.status === 'unauthorized') {
+          setSessionHint(false);
+          savePersistedAuthSession(null, null, null);
+          set({
+            user: null,
+            accessToken: null,
+            cloudProjects: [],
+            activeCloudBinding: null,
+            hydrated: true,
+          });
+        } else {
+          set({ hydrated: true });
+        }
+      })().finally(() => {
+        hydrateInFlight = null;
+      });
+
+      return hydrateInFlight;
     },
 
     login: async (email, password) => {
@@ -97,9 +251,11 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       if (!res.data) throw new Error('Đăng nhập thất bại.');
       setApiAccessToken(res.data.accessToken);
       setSessionHint(true);
+      savePersistedAuthSession(res.data.user, res.data.accessToken, get().activeCloudBinding);
       set({
         user: res.data.user,
         accessToken: res.data.accessToken,
+        hydrated: true,
         authModalOpen: false,
       });
       useKuboStore.getState().showToast(`Xin chào ${res.data.user.fullName}`);
@@ -111,9 +267,11 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       if (!res.data) throw new Error('Đăng ký thất bại.');
       setApiAccessToken(res.data.accessToken);
       setSessionHint(true);
+      savePersistedAuthSession(res.data.user, res.data.accessToken, get().activeCloudBinding);
       set({
         user: res.data.user,
         accessToken: res.data.accessToken,
+        hydrated: true,
         authModalOpen: false,
       });
       useKuboStore.getState().showToast(`Đã tạo tài khoản ${res.data.user.fullName}`);
@@ -128,6 +286,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       }
       setApiAccessToken(null);
       setSessionHint(false);
+      savePersistedAuthSession(null, null, null);
       set({
         user: null,
         accessToken: null,
@@ -143,6 +302,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       try {
         const res = await kuboApi.listProjects(false);
         set({ cloudProjects: res.data?.projects ?? [] });
+      } catch {
+        // ignore transient errors during background list refresh
       } finally {
         set({ cloudLoading: false });
       }
@@ -156,14 +317,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       if (!imported.ok) {
         throw new Error(imported.error || 'Dữ liệu dự án Cloud không hợp lệ.');
       }
-      set({
-        activeCloudBinding: {
-          cloudId: detail.id,
-          version: detail.version,
-          myRole: detail.myRole,
-          projectName: detail.name,
-        },
-      });
+      const binding: ActiveCloudBinding = {
+        cloudId: detail.id,
+        version: detail.version,
+        myRole: detail.myRole,
+        projectName: detail.name,
+      };
+      savePersistedAuthSession(get().user, get().accessToken, binding);
+      set({ activeCloudBinding: binding });
       useKuboStore
         .getState()
         .showToast(`Đã mở dự án Cloud "${detail.name}" (v${detail.version} • ${detail.myRole})`);
@@ -198,6 +359,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
           myRole: updated.myRole,
           projectName: updated.name,
         };
+        savePersistedAuthSession(get().user, get().accessToken, binding);
         set({ activeCloudBinding: binding });
         useKuboStore.setState({ isDirty: false, lastSavedAt: updated.updatedAt });
         kubo.showToast(`Đã lưu dữ liệu hiện trường & nghiệm thu lên Cloud (v${updated.version})`);
@@ -221,6 +383,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
           myRole: updated.myRole,
           projectName: updated.name,
         };
+        savePersistedAuthSession(get().user, get().accessToken, binding);
         set({ activeCloudBinding: binding });
         useKuboStore.setState({ isDirty: false, lastSavedAt: updated.updatedAt });
         kubo.showToast(`Đã đồng bộ "${updated.name}" lên Cloud (v${updated.version})`);
@@ -243,6 +406,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         myRole: created.myRole,
         projectName: created.name,
       };
+      savePersistedAuthSession(get().user, get().accessToken, binding);
       set({ activeCloudBinding: binding });
       useKuboStore.setState({ isDirty: false, lastSavedAt: created.updatedAt });
       kubo.showToast(`Đã lưu dự án mới "${created.name}" lên Cloud (v1)`);
@@ -253,6 +417,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     deleteCloudProject: async (cloudId) => {
       await kuboApi.deleteProject(cloudId);
       if (get().activeCloudBinding?.cloudId === cloudId) {
+        savePersistedAuthSession(get().user, get().accessToken, null);
         set({ activeCloudBinding: null });
       }
       useKuboStore.getState().showToast('Đã chuyển dự án Cloud vào thùng rác');

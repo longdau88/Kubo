@@ -114,6 +114,7 @@ export const ProjectManagerModal: React.FC = () => {
     cloudProjects,
     cloudLoading,
     activeCloudBinding,
+    clearActiveCloudBinding,
     setAuthModalOpen,
     refreshCloudProjects,
     openCloudProject,
@@ -125,6 +126,7 @@ export const ProjectManagerModal: React.FC = () => {
       cloudProjects: s.cloudProjects,
       cloudLoading: s.cloudLoading,
       activeCloudBinding: s.activeCloudBinding,
+      clearActiveCloudBinding: s.clearActiveCloudBinding,
       setAuthModalOpen: s.setAuthModalOpen,
       refreshCloudProjects: s.refreshCloudProjects,
       openCloudProject: s.openCloudProject,
@@ -196,6 +198,7 @@ export const ProjectManagerModal: React.FC = () => {
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    clearActiveCloudBinding();
     createBlankProject({
       name: newName,
       clientName: newClient || 'Khách hàng mới',
@@ -210,7 +213,9 @@ export const ProjectManagerModal: React.FC = () => {
     const reader = new FileReader();
     reader.onload = () => {
       const res = importProjectJson(String(reader.result ?? ''));
-      if (!res.ok && res.error) {
+      if (res.ok) {
+        clearActiveCloudBinding();
+      } else if (res.error) {
         setImportError(res.error);
       }
     };
@@ -983,7 +988,10 @@ export const ProjectManagerModal: React.FC = () => {
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => openSavedProject(entry.id)}
+                              onClick={() => {
+                                clearActiveCloudBinding();
+                                openSavedProject(entry.id);
+                              }}
                               className="h-8 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
                             >
                               Mở
@@ -1035,14 +1043,20 @@ export const ProjectManagerModal: React.FC = () => {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => loadBchhServerRoomProject('pa1')}
+                      onClick={() => {
+                        clearActiveCloudBinding();
+                        loadBchhServerRoomProject('pa1');
+                      }}
                       className="h-8 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
                     >
                       Mở PA1
                     </button>
                     <button
                       type="button"
-                      onClick={() => loadBchhServerRoomProject('pa2')}
+                      onClick={() => {
+                        clearActiveCloudBinding();
+                        loadBchhServerRoomProject('pa2');
+                      }}
                       className="h-8 px-2.5 rounded-lg border border-amber-500/50 bg-amber-500/15 hover:bg-amber-600 hover:text-white text-amber-400 text-xs font-bold cursor-pointer transition-colors"
                     >
                       Mở PA2
@@ -1066,7 +1080,10 @@ export const ProjectManagerModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={loadSampleCompoundProject}
+                    onClick={() => {
+                      clearActiveCloudBinding();
+                      loadSampleCompoundProject();
+                    }}
                     className="h-8 px-3 rounded-lg border border-brand-500/40 bg-brand-500/10 hover:bg-brand-600 hover:text-white text-brand-400 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
                   >
                     Mở Phân khu
@@ -1087,7 +1104,10 @@ export const ProjectManagerModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={loadSampleProject}
+                    onClick={() => {
+                      clearActiveCloudBinding();
+                      loadSampleProject();
+                    }}
                     className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-600 hover:text-white text-emerald-500 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
                   >
                     Mở mẫu 2PN

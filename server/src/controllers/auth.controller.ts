@@ -11,14 +11,24 @@ export class AuthController {
     private readonly cfg: AppEnv
   ) {}
 
+  private getRefreshCookieBaseOptions() {
+    return {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: this.cfg.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      path: '/api/v1/auth',
+    };
+  }
+
   private setRefreshCookie(res: Response, refreshToken: string): void {
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: this.cfg.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      ...this.getRefreshCookieBaseOptions(),
       maxAge: this.cfg.JWT_REFRESH_EXPIRES_DAYS * 24 * 60 * 60 * 1000,
-      path: '/api/v1/auth',
     });
+  }
+
+  private clearRefreshCookie(res: Response): void {
+    res.clearCookie(REFRESH_COOKIE_NAME, this.getRefreshCookieBaseOptions());
   }
 
   login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -71,7 +81,7 @@ export class AuthController {
     try {
       const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
       await this.authService.logout(cookieToken);
-      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      this.clearRefreshCookie(res);
       sendSuccess(res, null, 'Đã đăng xuất');
     } catch (err) {
       next(err);
@@ -91,7 +101,7 @@ export class AuthController {
     try {
       const { currentPassword, newPassword } = req.body;
       await this.authService.changePassword(req.authUser!.sub, currentPassword, newPassword);
-      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      this.clearRefreshCookie(res);
       sendSuccess(res, null, 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.');
     } catch (err) {
       next(err);
