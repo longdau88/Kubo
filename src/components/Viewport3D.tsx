@@ -1110,6 +1110,16 @@ export const Viewport3D: React.FC = () => {
     position: THREE.Vector3;
     rotationY: number;
   } | null>(null);
+  const transformPreviewRef = useRef<{
+    startProxyMatrixInverse: THREE.Matrix4;
+    objects: Array<{ object: THREE.Object3D; worldMatrix: THREE.Matrix4 }>;
+  } | null>(null);
+  const transformCameraSnapshotRef = useRef<{
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    enableDamping: boolean;
+  } | null>(null);
+  const transformPointerCapturedRef = useRef(false);
 
   // Refs synced with latest state for WebGL DOM listeners & 60fps animation loop
   const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
@@ -1339,9 +1349,31 @@ export const Viewport3D: React.FC = () => {
     transformControls.attach(transformProxy);
     transformControls.enabled = false;
     transformControlsRef.current = transformControls;
+    const suspendOrbitForTransform = () => {
+      if (!transformCameraSnapshotRef.current) {
+        transformCameraSnapshotRef.current = {
+          position: camera.position.clone(),
+          target: controls.target.clone(),
+          enableDamping: controls.enableDamping,
+        };
+      }
+      controls.enabled = false;
+    };
+    const restoreTransformCamera = () => {
+      const snapshot = transformCameraSnapshotRef.current;
+      transformCameraSnapshotRef.current = null;
+      if (snapshot) {
+        camera.position.copy(snapshot.position);
+        controls.target.copy(snapshot.target);
+        controls.enableDamping = false;
+        controls.update();
+        controls.enableDamping = snapshot.enableDamping;
+      }
+      controls.enabled = !walkModeRef.current;
+    };
     transformControls.addEventListener('dragging-changed', (event) => {
-      controls.enabled = !event.value && !walkModeRef.current;
       if (event.value) {
+        suspendOrbitForTransform();
         const selected = latestRef.current.selection;
         if (selected) {
           transformStartRef.current = {
@@ -1349,12 +1381,35 @@ export const Viewport3D: React.FC = () => {
             position: transformProxy.position.clone(),
             rotationY: transformProxy.rotation.y,
           };
+          transformProxy.updateMatrixWorld(true);
+          modelGroup.updateMatrixWorld(true);
+          const matchesSelection = (object: THREE.Object3D) =>
+            object.userData?.kuboType === selected.type &&
+            object.userData?.kuboId === selected.id;
+          const objects: Array<{ object: THREE.Object3D; worldMatrix: THREE.Matrix4 }> = [];
+          modelGroup.traverse((object) => {
+            if (!matchesSelection(object)) return;
+            let parent = object.parent;
+            while (parent && parent !== modelGroup) {
+              if (matchesSelection(parent)) return;
+              parent = parent.parent;
+            }
+            objects.push({ object, worldMatrix: object.matrixWorld.clone() });
+          });
+          transformPreviewRef.current = {
+            startProxyMatrixInverse: transformProxy.matrixWorld.clone().invert(),
+            objects,
+          };
         }
         return;
       }
 
+      restoreTransformCamera();
+      transformPointerCapturedRef.current = false;
+
       const start = transformStartRef.current;
       transformStartRef.current = null;
+      transformPreviewRef.current = null;
       if (
         start &&
         latestRef.current.selection?.type === start.selection.type &&
@@ -1366,6 +1421,27 @@ export const Viewport3D: React.FC = () => {
           transformProxy
         );
       }
+    });
+    transformControls.addEventListener('objectChange', () => {
+      const preview = transformPreviewRef.current;
+      if (!preview) return;
+
+      transformProxy.updateMatrixWorld(true);
+      modelGroup.updateMatrixWorld(true);
+      const delta = new THREE.Matrix4().multiplyMatrices(
+        transformProxy.matrixWorld,
+        preview.startProxyMatrixInverse
+      );
+      for (const { object, worldMatrix } of preview.objects) {
+        const desiredWorld = new THREE.Matrix4().multiplyMatrices(delta, worldMatrix);
+        const parentWorldInverse = object.parent
+          ? object.parent.matrixWorld.clone().invert()
+          : new THREE.Matrix4();
+        const desiredLocal = parentWorldInverse.multiply(desiredWorld);
+        desiredLocal.decompose(object.position, object.quaternion, object.scale);
+        object.updateMatrix();
+      }
+      modelGroup.updateMatrixWorld(true);
     });
 
     // Architectural Studio Lighting (bright bounce light so undersides of ceilings & room interiors look crisp)
@@ -1622,6 +1698,8 @@ export const Viewport3D: React.FC = () => {
         setRayFromClient(e.clientX, e.clientY) &&
         raycaster.intersectObject(transformHelper, true).length > 0
       ) {
+        transformPointerCapturedRef.current = true;
+        suspendOrbitForTransform();
         pointerStartedOnCanvas = false;
         downButton = -1;
         return;
@@ -1925,6 +2003,10 @@ export const Viewport3D: React.FC = () => {
         walkDragRef.current.active = false;
         setIsDraggingCamera(false);
         return;
+      }
+      if (transformPointerCapturedRef.current) {
+        transformPointerCapturedRef.current = false;
+        if (!transformStartRef.current) restoreTransformCamera();
       }
       if (walkModeRef.current) return;
 
