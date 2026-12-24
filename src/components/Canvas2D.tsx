@@ -2017,6 +2017,7 @@ export const Canvas2D: React.FC = () => {
                 type="button"
                 title={[
                   preset.description,
+                  preset.heightRangeMm ? `Chiều cao H: ${preset.heightRangeMm} mm` : '',
                   preset.thicknessRangeMm ? `Độ dày: ${preset.thicknessRangeMm} mm` : '',
                   preset.defaultUnitPrice === 0 ? 'Chưa có đơn giá' : '',
                 ].filter(Boolean).join(' • ')}

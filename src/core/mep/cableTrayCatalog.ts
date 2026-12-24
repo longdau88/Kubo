@@ -8,6 +8,51 @@ import { distance2D } from '../geometry/geometryEngine';
 
 export type CableTrayPreset = CableTrayTypeDefinition;
 
+const STANDARD_ELV_MESH_GROUPS = [
+  {
+    minHeightMm: 30,
+    maxHeightMm: 35,
+    widthsMm: [50, 100, 150, 200, 300],
+    description:
+      'Đi trên trần giả chật hẹp, dưới sàn nâng, tuyến nhánh ra thiết bị đầu cuối ít cáp (dưới 15–20 sợi Cat6).',
+  },
+  {
+    minHeightMm: 50,
+    maxHeightMm: 55,
+    widthsMm: [50, 100, 150, 200, 250, 300, 400, 450, 500, 600],
+    description:
+      'Tuyến trục hành lang tòa nhà, nhà xưởng, hệ thống camera tập trung và cáp mạng trục tầng.',
+  },
+  {
+    minHeightMm: 100,
+    maxHeightMm: 105,
+    widthsMm: [100, 150, 200, 250, 300, 400, 500, 600],
+    description:
+      'Trục chính hội tụ về phòng server/MDF, Data Center hoặc tuyến bó cáp ELV mật độ cao.',
+  },
+] as const;
+
+const STANDARD_ELV_MESH_PRESETS: CableTrayPreset[] = STANDARD_ELV_MESH_GROUPS.flatMap(
+  (group) =>
+    group.widthsMm.map((widthMm) => {
+      const heightRangeMm = `${group.minHeightMm}–${group.maxHeightMm}`;
+      return {
+        type: `elv_mesh_${widthMm}x${group.minHeightMm}_${group.maxHeightMm}`,
+        name: `Máng lưới ELV ${widthMm}×${heightRangeMm}`,
+        shortName: 'ELV lưới',
+        specLabel: `${widthMm}×${heightRangeMm}`,
+        width: widthMm / 1000,
+        height: (group.minHeightMm + group.maxHeightMm) / 2000,
+        heightRangeMm,
+        defaultElevation: 2.38,
+        defaultColor: '#10B981',
+        defaultUnitPrice: 0,
+        isMesh: true,
+        description: group.description,
+      };
+    })
+);
+
 export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
   {
     type: 'elv_mesh',
@@ -186,6 +231,7 @@ export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
     isMesh: false,
     description: 'Trục cáp chính tải trọng lớn, nhà máy công nghiệp, trạm biến áp',
   },
+  ...STANDARD_ELV_MESH_PRESETS,
 ];
 
 export function getCableTrayCatalog(customTypes: CableTrayTypeDefinition[] = []): CableTrayPreset[] {

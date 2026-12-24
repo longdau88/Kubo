@@ -152,6 +152,45 @@ describe('custom cable-tray types', () => {
     expect(addedTypes.every((preset) => preset.defaultUnitPrice === 0)).toBe(true);
   });
 
+  it('includes all ELV mesh size groups with mesh geometry and preserved height ranges', () => {
+    const elvMeshTypes = getCableTrayCatalog().filter((preset) =>
+      preset.type.startsWith('elv_mesh_')
+    );
+
+    expect(elvMeshTypes).toHaveLength(23);
+    expect(
+      elvMeshTypes.filter((preset) => preset.heightRangeMm === '30–35').map((preset) => preset.specLabel)
+    ).toEqual(['50×30–35', '100×30–35', '150×30–35', '200×30–35', '300×30–35']);
+    expect(
+      elvMeshTypes.filter((preset) => preset.heightRangeMm === '50–55').map((preset) => preset.specLabel)
+    ).toEqual([
+      '50×50–55',
+      '100×50–55',
+      '150×50–55',
+      '200×50–55',
+      '250×50–55',
+      '300×50–55',
+      '400×50–55',
+      '450×50–55',
+      '500×50–55',
+      '600×50–55',
+    ]);
+    expect(
+      elvMeshTypes.filter((preset) => preset.heightRangeMm === '100–105').map((preset) => preset.specLabel)
+    ).toEqual([
+      '100×100–105',
+      '150×100–105',
+      '200×100–105',
+      '250×100–105',
+      '300×100–105',
+      '400×100–105',
+      '500×100–105',
+      '600×100–105',
+    ]);
+    expect(elvMeshTypes.every((preset) => preset.isMesh && preset.defaultUnitPrice === 0)).toBe(true);
+    expect(elvMeshTypes[0].height).toBeCloseTo(0.0325);
+  });
+
   it('saves a new type to the active project and the device catalog', () => {
     expect(useKuboStore.getState().addCustomCableTrayType(customType)).toBe(true);
 
@@ -205,5 +244,28 @@ describe('custom cable-tray types', () => {
     );
     expect(trayLine?.formulaNote).toContain('Chưa có đơn giá');
     expect(trayLine?.formulaNote).toContain('Độ dày 0,8–1,2 mm');
+  });
+
+  it('saves ELV mesh height range and marks it in BOQ', () => {
+    const state = useKuboStore.getState();
+    state.setActiveCableTrayType('elv_mesh_150x30_35', false);
+    const tray = useKuboStore.getState().addCableTray3D([
+      { x: 0, y: 0, z: 2.4 },
+      { x: 2, y: 0, z: 2.4 },
+    ]);
+
+    expect(tray).toMatchObject({
+      isMesh: true,
+      width: 0.15,
+      height: 0.0325,
+      heightRangeMm: '30–35',
+      unitPricePerMeter: 0,
+    });
+    const project = useKuboStore.getState().project;
+    const trayLine = calculateFloorBOQ(project.floors[0], project.materials, 'all').lineItems.find(
+      (item) => item.category === 'cable_tray'
+    );
+    expect(trayLine?.formulaNote).toContain('Chiều cao H 30–35 mm');
+    expect(trayLine?.formulaNote).toContain('Chưa có đơn giá');
   });
 });

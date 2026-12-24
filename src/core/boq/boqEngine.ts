@@ -64,6 +64,7 @@ export function calculateFloorsBOQ(
       totalCost: number;
       count: number;
       name: string;
+      heightRangeMm?: string;
       thicknessRangeMm?: string;
       hasUnpriced: boolean;
     }
@@ -225,6 +226,7 @@ export function calculateFloorsBOQ(
           totalCost: cost,
           count: 1,
           name: tray.typeName ?? preset.name,
+          heightRangeMm: tray.heightRangeMm ?? preset.heightRangeMm,
           thicknessRangeMm: tray.thicknessRangeMm ?? preset.thicknessRangeMm,
           hasUnpriced: tray.unitPricePerMeter <= 0,
         });
@@ -422,6 +424,7 @@ export function calculateFloorsBOQ(
       totalPrice: agg.totalCost,
       formulaNote: [
         agg.hasUnpriced ? 'Chưa có đơn giá' : '',
+        agg.heightRangeMm ? `Chiều cao H ${agg.heightRangeMm} mm` : '',
         agg.thicknessRangeMm ? `Độ dày ${agg.thicknessRangeMm} mm` : '',
         `Tổng chiều dài tuyến máng • ~${agg.fittings} co / điểm rẽ nhánh tủ`,
       ]
