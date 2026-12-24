@@ -328,26 +328,20 @@ function getSelectionTransformFrame(
 
 function commitSelectionTransform(
   selection: Exclude<SelectionTarget, null>,
-  start: { position: THREE.Vector3; rotationY: number },
+  startMatrix: THREE.Matrix4,
   end: THREE.Object3D
 ): void {
   const store = useKuboStore.getState();
   const floor = getActiveFloor(store.project, store.activeFloorIndex);
   const floorElevation = floor.elevation;
+  end.updateMatrixWorld(true);
   const scale = end.scale;
-  const startRotation = new THREE.Quaternion().setFromAxisAngle(
-    new THREE.Vector3(0, 1, 0),
-    start.rotationY
+  const transformMatrix = new THREE.Matrix4().multiplyMatrices(
+    end.matrixWorld,
+    startMatrix.clone().invert()
   );
-  const endRotation = new THREE.Quaternion().setFromEuler(end.rotation);
-  const transformWorld = (point: THREE.Vector3): THREE.Vector3 =>
-    point
-      .sub(start.position)
-      .applyQuaternion(startRotation.clone().invert())
-      .multiply(scale)
-      .applyQuaternion(endRotation)
-      .add(end.position);
-  const transformPlanPoint = (point: Point2D, y = start.position.y): Point2D => {
+  const transformWorld = (point: THREE.Vector3): THREE.Vector3 => point.applyMatrix4(transformMatrix);
+  const transformPlanPoint = (point: Point2D, y = floorElevation): Point2D => {
     const transformed = transformWorld(new THREE.Vector3(point.x, y, point.y));
     return { x: roundToMm(transformed.x), y: roundToMm(transformed.z) };
   };
@@ -1107,8 +1101,7 @@ export const Viewport3D: React.FC = () => {
   const walkKeysRef = useRef<Set<string>>(new Set());
   const transformStartRef = useRef<{
     selection: Exclude<SelectionTarget, null>;
-    position: THREE.Vector3;
-    rotationY: number;
+    matrix: THREE.Matrix4;
   } | null>(null);
   const transformPreviewRef = useRef<{
     startProxyMatrixInverse: THREE.Matrix4;
@@ -1371,17 +1364,27 @@ export const Viewport3D: React.FC = () => {
       }
       controls.enabled = !walkModeRef.current;
     };
+    const finishTransform = () => {
+      restoreTransformCamera();
+      transformPointerCapturedRef.current = false;
+
+      const start = transformStartRef.current;
+      transformStartRef.current = null;
+      transformPreviewRef.current = null;
+      if (start) {
+        commitSelectionTransform(start.selection, start.matrix, transformProxy);
+      }
+    };
     transformControls.addEventListener('dragging-changed', (event) => {
       if (event.value) {
         suspendOrbitForTransform();
         const selected = latestRef.current.selection;
         if (selected) {
+          transformProxy.updateMatrixWorld(true);
           transformStartRef.current = {
             selection: selected,
-            position: transformProxy.position.clone(),
-            rotationY: transformProxy.rotation.y,
+            matrix: transformProxy.matrixWorld.clone(),
           };
-          transformProxy.updateMatrixWorld(true);
           modelGroup.updateMatrixWorld(true);
           const matchesSelection = (object: THREE.Object3D) =>
             object.userData?.kuboType === selected.type &&
@@ -1404,23 +1407,7 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
-      restoreTransformCamera();
-      transformPointerCapturedRef.current = false;
-
-      const start = transformStartRef.current;
-      transformStartRef.current = null;
-      transformPreviewRef.current = null;
-      if (
-        start &&
-        latestRef.current.selection?.type === start.selection.type &&
-        latestRef.current.selection.id === start.selection.id
-      ) {
-        commitSelectionTransform(
-          start.selection,
-          { position: start.position, rotationY: start.rotationY },
-          transformProxy
-        );
-      }
+      finishTransform();
     });
     transformControls.addEventListener('objectChange', () => {
       const preview = transformPreviewRef.current;
@@ -2004,9 +1991,8 @@ export const Viewport3D: React.FC = () => {
         setIsDraggingCamera(false);
         return;
       }
-      if (transformPointerCapturedRef.current) {
-        transformPointerCapturedRef.current = false;
-        if (!transformStartRef.current) restoreTransformCamera();
+      if (transformPointerCapturedRef.current || transformStartRef.current) {
+        finishTransform();
       }
       if (walkModeRef.current) return;
 
