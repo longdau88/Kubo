@@ -22,12 +22,23 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
   const allowedOrigins = cfg.CORS_ORIGIN.split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+  const vercelOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+  const vercelProdOrigin = process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : null;
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        if (
+          !origin ||
+          allowedOrigins.includes('*') ||
+          allowedOrigins.includes(origin) ||
+          (vercelOrigin && origin === vercelOrigin) ||
+          (vercelProdOrigin && origin === vercelProdOrigin) ||
+          (Boolean(process.env.VERCEL) && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin))
+        ) {
           callback(null, true);
         } else {
           callback(null, false);

@@ -15,7 +15,7 @@ export class AuthController {
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
       httpOnly: true,
       sameSite: 'lax',
-      secure: this.cfg.NODE_ENV === 'production',
+      secure: this.cfg.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
       maxAge: this.cfg.JWT_REFRESH_EXPIRES_DAYS * 24 * 60 * 60 * 1000,
       path: '/api/v1/auth',
     });

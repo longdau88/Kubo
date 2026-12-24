@@ -5,6 +5,7 @@ import { loadEnv } from '../config/env.js';
 import { createDatabaseClient, type DbClient } from '../db/database.js';
 import { runMigrationsAndSeed } from '../db/migrations.js';
 import { createApp } from '../app.js';
+import { normalizeVercelApiUrl } from '../../../api/v1.js';
 
 const SAMPLE_PAYLOAD = {
   schemaVersion: '1.0.0',
@@ -53,7 +54,13 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
     await db.close();
   });
 
-  it('serves standardized JSON healthcheck', async () => {
+  it('serves standardized JSON healthcheck and normalizes Vercel catch-all rewrite URLs', async () => {
+    expect(normalizeVercelApiUrl('/api/v1?__kubo_path=auth/login')).toBe('/api/v1/auth/login');
+    expect(normalizeVercelApiUrl('/api/v1?__kubo_path=share/tok123&pin=2468')).toBe(
+      '/api/v1/share/tok123?pin=2468'
+    );
+    expect(normalizeVercelApiUrl('/api/v1/projects?trash=true')).toBe('/api/v1/projects?trash=true');
+
     const res = await request(app).get('/api/v1/health');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('success');
