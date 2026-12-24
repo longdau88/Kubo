@@ -277,6 +277,7 @@ export interface CableTrayTypeDefinition {
   specLabel: string;
   width: number;
   height: number;
+  thicknessRangeMm?: string;
   defaultElevation: number;
   defaultColor: string;
   defaultUnitPrice: number;
@@ -306,6 +307,8 @@ export interface CableTrayElement {
   typeName?: string;
   /** Mesh construction flag for custom tray types */
   isMesh?: boolean;
+  /** Construction thickness range from the selected type, in mm */
+  thicknessRangeMm?: string;
   /** Tray side wall depth in meters (e.g. 0.10 for 100mm height) */
   height: number;
   /** Mounting elevation Z above structural floor slab (m) — e.g. 2.35m overhead, or 0.06m under raised floor */

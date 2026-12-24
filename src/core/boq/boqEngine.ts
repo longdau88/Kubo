@@ -58,7 +58,15 @@ export function calculateFloorsBOQ(
   const floorAreaByMat = new Map<string, number>();
   const trayGroups = new Map<
     CableTrayType,
-    { length: number; fittings: number; totalCost: number; count: number; name: string }
+    {
+      length: number;
+      fittings: number;
+      totalCost: number;
+      count: number;
+      name: string;
+      thicknessRangeMm?: string;
+      hasUnpriced: boolean;
+    }
   >();
 
   for (const floor of floors) {
@@ -209,6 +217,7 @@ export function calculateFloorsBOQ(
         existing.fittings += fittings;
         existing.totalCost += cost;
         existing.count += 1;
+        existing.hasUnpriced ||= tray.unitPricePerMeter <= 0;
       } else {
         trayGroups.set(tray.type, {
           length: len,
@@ -216,6 +225,8 @@ export function calculateFloorsBOQ(
           totalCost: cost,
           count: 1,
           name: tray.typeName ?? preset.name,
+          thicknessRangeMm: tray.thicknessRangeMm ?? preset.thicknessRangeMm,
+          hasUnpriced: tray.unitPricePerMeter <= 0,
         });
       }
     }
@@ -409,7 +420,13 @@ export function calculateFloorsBOQ(
       unit: 'm',
       unitPrice: Math.round(agg.totalCost / qty),
       totalPrice: agg.totalCost,
-      formulaNote: `Tổng chiều dài tuyến máng • ~${agg.fittings} co / điểm rẽ nhánh tủ`,
+      formulaNote: [
+        agg.hasUnpriced ? 'Chưa có đơn giá' : '',
+        agg.thicknessRangeMm ? `Độ dày ${agg.thicknessRangeMm} mm` : '',
+        `Tổng chiều dài tuyến máng • ~${agg.fittings} co / điểm rẽ nhánh tủ`,
+      ]
+        .filter(Boolean)
+        .join(' • '),
     });
   }
 

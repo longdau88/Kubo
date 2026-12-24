@@ -3770,6 +3770,11 @@ export const Viewport3D: React.FC = () => {
               <button
                 key={preset.type}
                 type="button"
+                title={[
+                  preset.description,
+                  preset.thicknessRangeMm ? `Độ dày: ${preset.thicknessRangeMm} mm` : '',
+                  preset.defaultUnitPrice === 0 ? 'Chưa có đơn giá' : '',
+                ].filter(Boolean).join(' • ')}
                 onClick={() => setActiveCableTrayType(preset.type, false)}
                 className={`h-6 px-2 rounded-md text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
                   activeCableTrayType === preset.type
@@ -3778,6 +3783,7 @@ export const Viewport3D: React.FC = () => {
                 }`}
               >
                 {preset.shortName}
+                <span className="font-mono opacity-80">{preset.specLabel}</span>
               </button>
             ))}
             <CableTrayTypeManager />

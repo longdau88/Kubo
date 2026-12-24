@@ -1716,6 +1716,7 @@ export const InspectorBOQPanel: React.FC = () => {
                         type: nextType,
                         typeName: preset.name,
                         isMesh: preset.isMesh,
+                        thicknessRangeMm: preset.thicknessRangeMm,
                         width: preset.width,
                         height: preset.height,
                         color: preset.defaultColor,
@@ -1728,6 +1729,7 @@ export const InspectorBOQPanel: React.FC = () => {
                     {cableTrayPresets.map((p) => (
                       <option key={p.type} value={p.type}>
                         {p.name}
+                        {p.thicknessRangeMm ? ` • t${p.thicknessRangeMm} mm` : ''}
                       </option>
                     ))}
                   </select>

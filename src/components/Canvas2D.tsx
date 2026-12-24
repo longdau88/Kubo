@@ -2015,6 +2015,11 @@ export const Canvas2D: React.FC = () => {
               <button
                 key={preset.type}
                 type="button"
+                title={[
+                  preset.description,
+                  preset.thicknessRangeMm ? `Độ dày: ${preset.thicknessRangeMm} mm` : '',
+                  preset.defaultUnitPrice === 0 ? 'Chưa có đơn giá' : '',
+                ].filter(Boolean).join(' • ')}
                 onClick={() => setActiveCableTrayType(preset.type, true)}
                 className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                   activeCableTrayType === preset.type

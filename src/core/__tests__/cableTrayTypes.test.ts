@@ -59,6 +59,45 @@ describe('custom cable-tray types', () => {
     expect(getCableTrayPreset(customType.type, catalog)).toEqual(customType);
   });
 
+  it('includes the eight specified standard sizes with unpriced BOQ entries', () => {
+    const catalog = getCableTrayCatalog();
+    const addedTypes = catalog.filter((preset) =>
+      [
+        'signal_tray_50x50',
+        'signal_tray_100x50',
+        'branch_tray_150x75',
+        'branch_tray_200x100',
+        'main_tray_300x100',
+        'main_tray_400x100',
+        'heavy_tray_500x100',
+        'heavy_tray_600x150',
+      ].includes(preset.type)
+    );
+
+    expect(addedTypes).toHaveLength(8);
+    expect(addedTypes.map((preset) => preset.specLabel)).toEqual([
+      '50×50',
+      '100×50',
+      '150×75',
+      '200×100',
+      '300×100',
+      '400×100',
+      '500×100',
+      '600×150',
+    ]);
+    expect(addedTypes.map((preset) => preset.thicknessRangeMm)).toEqual([
+      '0,8–1,2',
+      '0,8–1,2',
+      '1,0–1,5',
+      '1,0–1,5',
+      '1,2–1,5',
+      '1,2–1,5',
+      '1,5–2,0',
+      '1,5–2,0',
+    ]);
+    expect(addedTypes.every((preset) => preset.defaultUnitPrice === 0)).toBe(true);
+  });
+
   it('saves a new type to the active project and the device catalog', () => {
     expect(useKuboStore.getState().addCustomCableTrayType(customType)).toBe(true);
 
@@ -82,6 +121,7 @@ describe('custom cable-tray types', () => {
       type: customType.type,
       typeName: customType.name,
       isMesh: customType.isMesh,
+      thicknessRangeMm: customType.thicknessRangeMm,
       width: customType.width,
       height: customType.height,
       color: customType.defaultColor,
@@ -95,5 +135,21 @@ describe('custom cable-tray types', () => {
       name: expect.stringContaining(customType.name),
       unitPrice: customType.defaultUnitPrice,
     });
+  });
+
+  it('marks a zero-priced tray as unpriced in the BOQ', () => {
+    const state = useKuboStore.getState();
+    state.setActiveCableTrayType('signal_tray_50x50', false);
+    state.addCableTray([
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+    ]);
+
+    const project = useKuboStore.getState().project;
+    const trayLine = calculateFloorBOQ(project.floors[0], project.materials, 'all').lineItems.find(
+      (item) => item.category === 'cable_tray'
+    );
+    expect(trayLine?.formulaNote).toContain('Chưa có đơn giá');
+    expect(trayLine?.formulaNote).toContain('Độ dày 0,8–1,2 mm');
   });
 });
