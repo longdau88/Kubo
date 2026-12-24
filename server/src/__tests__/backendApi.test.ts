@@ -293,4 +293,59 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
       .set('Authorization', `Bearer ${editorToken}`);
     expect(visibleAgain.status).toBe(200);
   });
+
+  it('prevents Admin from modifying or removing a Project Owner while allowing Admin to add and manage other members', async () => {
+    // 1. Non-admin user (`editor@kubo.vn`) creates their own project -> becomes primary Owner
+    const ownProjRes = await request(app)
+      .post('/api/v1/projects')
+      .set('Authorization', `Bearer ${editorToken}`)
+      .send({
+        name: 'Dự án của Kỹ sư Thiết kế',
+        clientName: 'Khách hàng A',
+        payload: SAMPLE_PAYLOAD,
+      });
+    expect(ownProjRes.status).toBe(201);
+    const ownProjId = ownProjRes.body.data.project.id as string;
+    const ownerUserId = ownProjRes.body.data.project.createdBy as string;
+
+    // 2. Admin CAN add another member (`outsider@kubo.vn`) and update/remove that member just like Owner!
+    const adminAddMember = await request(app)
+      .post(`/api/v1/projects/${ownProjId}/members`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ email: 'outsider@kubo.vn', role: 'viewer' });
+    expect(adminAddMember.status).toBe(200);
+    const outsiderRow = adminAddMember.body.data.members.find(
+      (m: { email: string }) => m.email === 'outsider@kubo.vn'
+    );
+    expect(outsiderRow?.role).toBe('viewer');
+
+    const adminUpgradeMember = await request(app)
+      .patch(`/api/v1/projects/${ownProjId}/members/${outsiderRow.user_id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ role: 'editor' });
+    expect(adminUpgradeMember.status).toBe(200);
+
+    const adminRemoveMember = await request(app)
+      .delete(`/api/v1/projects/${ownProjId}/members/${outsiderRow.user_id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminRemoveMember.status).toBe(200);
+
+    // 3. Admin CANNOT demote or remove the Project Owner (`editor@kubo.vn`) -> 403 Forbidden!
+    const adminDemoteOwnerByPatch = await request(app)
+      .patch(`/api/v1/projects/${ownProjId}/members/${ownerUserId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ role: 'editor' });
+    expect(adminDemoteOwnerByPatch.status).toBe(403);
+
+    const adminDemoteOwnerByUpsert = await request(app)
+      .post(`/api/v1/projects/${ownProjId}/members`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ email: 'editor@kubo.vn', role: 'viewer' });
+    expect(adminDemoteOwnerByUpsert.status).toBe(403);
+
+    const adminRemoveOwner = await request(app)
+      .delete(`/api/v1/projects/${ownProjId}/members/${ownerUserId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminRemoveOwner.status).toBe(403);
+  });
 });

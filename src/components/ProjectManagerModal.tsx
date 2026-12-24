@@ -13,6 +13,7 @@ import {
   Home,
   Layers,
   Link2,
+  Lock,
   RefreshCw,
   Save,
   Server,
@@ -677,72 +678,84 @@ export const ProjectManagerModal: React.FC = () => {
                                   )}
 
                                   <div className="space-y-1">
-                                    {projectMembers.map((m) => (
-                                      <div
-                                        key={m.id}
-                                        className="px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-elevated/60 flex items-center justify-between gap-2 text-xs"
-                                      >
-                                        <div className="min-w-0">
-                                          <span className="font-semibold text-ink-primary">{m.full_name}</span>{' '}
-                                          <span className="font-mono text-[10.5px] text-ink-muted">({m.email})</span>
-                                        </div>
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          {cp.myRole === 'owner' ? (
-                                            <>
-                                              <select
-                                                value={m.role}
-                                                onChange={async (e) => {
-                                                  setCloudError(null);
-                                                  try {
-                                                    const res = await kuboApi.updateMemberRole(
-                                                      cp.id,
-                                                      m.user_id,
-                                                      e.target.value as ProjectRole
-                                                    );
-                                                    setProjectMembers(res.data?.members ?? []);
-                                                  } catch (err) {
-                                                    setCloudError(
-                                                      err instanceof Error ? err.message : 'Lỗi đổi quyền.'
-                                                    );
-                                                  }
-                                                }}
-                                                className="h-7 px-1.5 rounded border border-surface-border bg-surface-panel text-[11px] font-semibold text-ink-primary cursor-pointer"
+                                    {projectMembers.map((m) => {
+                                      const isLockedOwner =
+                                        m.user_id === cp.createdBy ||
+                                        (m.role === 'owner' && user?.id !== cp.createdBy);
+                                      const canEditRow = cp.myRole === 'owner' && !isLockedOwner;
+                                      return (
+                                        <div
+                                          key={m.id}
+                                          className="px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-elevated/60 flex items-center justify-between gap-2 text-xs"
+                                        >
+                                          <div className="min-w-0">
+                                            <span className="font-semibold text-ink-primary">{m.full_name}</span>{' '}
+                                            <span className="font-mono text-[10.5px] text-ink-muted">({m.email})</span>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {canEditRow ? (
+                                              <>
+                                                <select
+                                                  value={m.role}
+                                                  onChange={async (e) => {
+                                                    setCloudError(null);
+                                                    try {
+                                                      const res = await kuboApi.updateMemberRole(
+                                                        cp.id,
+                                                        m.user_id,
+                                                        e.target.value as ProjectRole
+                                                      );
+                                                      setProjectMembers(res.data?.members ?? []);
+                                                    } catch (err) {
+                                                      setCloudError(
+                                                        err instanceof Error ? err.message : 'Lỗi đổi quyền.'
+                                                      );
+                                                    }
+                                                  }}
+                                                  className="h-7 px-1.5 rounded border border-surface-border bg-surface-panel text-[11px] font-semibold text-ink-primary cursor-pointer"
+                                                >
+                                                  <option value="viewer">Chỉ xem</option>
+                                                  <option value="field_inspector">Giám sát HT</option>
+                                                  <option value="editor">Chỉnh sửa</option>
+                                                  <option value="owner">Chủ dự án</option>
+                                                </select>
+                                                <button
+                                                  type="button"
+                                                  onClick={async () => {
+                                                    setCloudError(null);
+                                                    try {
+                                                      const res = await kuboApi.removeMember(cp.id, m.user_id);
+                                                      setProjectMembers(res.data?.members ?? []);
+                                                      void refreshCloudProjects();
+                                                    } catch (err) {
+                                                      setCloudError(
+                                                        err instanceof Error ? err.message : 'Không thể gỡ thành viên.'
+                                                      );
+                                                    }
+                                                  }}
+                                                  className="p-1 text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer"
+                                                  title="Gỡ khỏi dự án"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </>
+                                            ) : (
+                                              <span
+                                                title={
+                                                  isLockedOwner
+                                                    ? 'Quyền Chủ dự án được bảo vệ (không thể hạ quyền hay gỡ)'
+                                                    : undefined
+                                                }
+                                                className={`px-2 py-0.5 rounded border text-[10px] font-bold inline-flex items-center gap-1 ${PROJECT_ROLE_META[m.role].cls}`}
                                               >
-                                                <option value="viewer">Chỉ xem</option>
-                                                <option value="field_inspector">Giám sát HT</option>
-                                                <option value="editor">Chỉnh sửa</option>
-                                                <option value="owner">Chủ dự án</option>
-                                              </select>
-                                              <button
-                                                type="button"
-                                                onClick={async () => {
-                                                  setCloudError(null);
-                                                  try {
-                                                    const res = await kuboApi.removeMember(cp.id, m.user_id);
-                                                    setProjectMembers(res.data?.members ?? []);
-                                                    void refreshCloudProjects();
-                                                  } catch (err) {
-                                                    setCloudError(
-                                                      err instanceof Error ? err.message : 'Không thể gỡ thành viên.'
-                                                    );
-                                                  }
-                                                }}
-                                                className="p-1 text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer"
-                                                title="Gỡ khỏi dự án"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              </button>
-                                            </>
-                                          ) : (
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${PROJECT_ROLE_META[m.role].cls}`}
-                                            >
-                                              {PROJECT_ROLE_META[m.role].label}
-                                            </span>
-                                          )}
+                                                {isLockedOwner && <Lock className="w-2.5 h-2.5" />}
+                                                <span>{PROJECT_ROLE_META[m.role].label}</span>
+                                              </span>
+                                            )}
+                                          </div>
                                         </div>
-                                      </div>
-                                    ))}
+                                      );
+                                    })}
                                   </div>
                                 </div>
 

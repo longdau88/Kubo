@@ -17,6 +17,7 @@ import type { UserRepository } from '../repositories/user.repository.js';
 
 export interface ProjectDTO {
   id: string;
+  createdBy: string;
   code: string | null;
   name: string;
   clientName: string;
@@ -88,6 +89,7 @@ export class ProjectService {
 
     return rows.map((r) => ({
       id: r.id,
+      createdBy: r.created_by,
       code: r.code,
       name: r.name,
       clientName: r.client_name,
@@ -107,6 +109,7 @@ export class ProjectService {
     const members = await this.projectRepo.listMembers(project.id);
     return {
       id: project.id,
+      createdBy: project.created_by,
       code: project.code,
       name: project.name,
       clientName: project.client_name,
@@ -153,6 +156,7 @@ export class ProjectService {
 
     return {
       id: created.id,
+      createdBy: created.created_by,
       code: created.code,
       name: created.name,
       clientName: created.client_name,
@@ -213,6 +217,7 @@ export class ProjectService {
     const members = await this.projectRepo.listMembers(updated.id);
     return {
       id: updated.id,
+      createdBy: updated.created_by,
       code: updated.code,
       name: updated.name,
       clientName: updated.client_name,
@@ -298,6 +303,7 @@ export class ProjectService {
     const members = await this.projectRepo.listMembers(updated.id);
     return {
       id: updated.id,
+      createdBy: updated.created_by,
       code: updated.code,
       name: updated.name,
       clientName: updated.client_name,
@@ -343,6 +349,24 @@ export class ProjectService {
     return this.projectRepo.listMembers(projectId);
   }
 
+  private assertCanModifyMember(
+    project: { created_by: string },
+    actor: AccessTokenPayload,
+    targetUserId: string,
+    currentTargetRole: ProjectRole | null
+  ): void {
+    if (targetUserId === project.created_by) {
+      throw new ForbiddenError(
+        'Không thể sửa quyền hoặc gỡ Chủ dự án. Bạn chỉ có thể thêm và phân quyền cho các thành viên khác.'
+      );
+    }
+    if (currentTargetRole === 'owner' && actor.sub !== project.created_by) {
+      throw new ForbiddenError(
+        'Tài khoản Admin không thể sửa quyền hoặc gỡ Chủ dự án. Bạn chỉ có thể thêm và phân quyền cho các thành viên khác.'
+      );
+    }
+  }
+
   async addOrUpdateMemberByEmail(
     projectId: string,
     actor: AccessTokenPayload,
@@ -359,8 +383,12 @@ export class ProjectService {
       );
     }
 
-    // Prevent demoting the last owner
     const currentTargetRole = await this.projectRepo.getMemberRole(project.id, targetUser.id);
+    if (currentTargetRole) {
+      this.assertCanModifyMember(project, actor, targetUser.id, currentTargetRole);
+    }
+
+    // Prevent demoting the last owner
     if (currentTargetRole === 'owner' && roleToGrant !== 'owner') {
       const owners = await this.projectRepo.countOwners(project.id);
       if (owners <= 1) {
@@ -397,6 +425,8 @@ export class ProjectService {
     const currentRole = await this.projectRepo.getMemberRole(project.id, targetUserId);
     if (!currentRole) throw new NotFoundError('Thành viên chưa thuộc dự án này.');
 
+    this.assertCanModifyMember(project, actor, targetUserId, currentRole);
+
     if (currentRole === 'owner' && nextRole !== 'owner') {
       const owners = await this.projectRepo.countOwners(project.id);
       if (owners <= 1) {
@@ -431,6 +461,8 @@ export class ProjectService {
 
     const currentRole = await this.projectRepo.getMemberRole(project.id, targetUserId);
     if (!currentRole) throw new NotFoundError('Thành viên không có trong dự án.');
+
+    this.assertCanModifyMember(project, actor, targetUserId, currentRole);
 
     if (currentRole === 'owner') {
       const owners = await this.projectRepo.countOwners(project.id);
@@ -502,6 +534,7 @@ export class ProjectService {
     const members = await this.projectRepo.listMembers(project.id);
     return {
       id: updated.id,
+      createdBy: updated.created_by,
       code: updated.code,
       name: updated.name,
       clientName: updated.client_name,

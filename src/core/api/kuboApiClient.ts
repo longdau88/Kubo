@@ -14,6 +14,7 @@ export interface CloudUser {
 
 export interface CloudProjectSummary {
   id: string;
+  createdBy?: string;
   code: string | null;
   name: string;
   clientName: string;
