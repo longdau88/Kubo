@@ -123,6 +123,8 @@ export const InspectorBOQPanel: React.FC = () => {
     updateCableTray,
     deleteCableTrayDrop,
     deleteCableTray,
+    updateRaisedFloor,
+    deleteRaisedFloor,
     updateMaterialPrice,
     showToast,
   } = useKuboStore(
@@ -163,6 +165,8 @@ export const InspectorBOQPanel: React.FC = () => {
       updateCableTray: s.updateCableTray,
       deleteCableTrayDrop: s.deleteCableTrayDrop,
       deleteCableTray: s.deleteCableTray,
+      updateRaisedFloor: s.updateRaisedFloor,
+      deleteRaisedFloor: s.deleteRaisedFloor,
       updateMaterialPrice: s.updateMaterialPrice,
       showToast: s.showToast,
     }))
@@ -207,6 +211,10 @@ export const InspectorBOQPanel: React.FC = () => {
   const selectedCableTray =
     selection?.type === 'cable_tray'
       ? (floor.cableTrays ?? []).find((t) => t.id === selection.id)
+      : undefined;
+  const selectedRaisedFloor =
+    selection?.type === 'raised_floor'
+      ? (floor.raisedFloors ?? []).find((rf) => rf.id === selection.id)
       : undefined;
   const selectedCustomAsset =
     selectedFurniture?.presetId === 'custom_model' && selectedFurniture.customModelId
@@ -1828,7 +1836,156 @@ export const InspectorBOQPanel: React.FC = () => {
                   )}
                 </div>
               </div>
-            ) : selectedPin ? (
+            ) : selectedRaisedFloor ? (() => {
+              const rfArea = polygonArea(selectedRaisedFloor.polygon);
+              const rfPerim = polygonPerimeter(selectedRaisedFloor.polygon);
+              const rfPitch = Math.max(0.3, selectedRaisedFloor.tileSize || 0.6);
+              const rfTiles = Math.ceil((rfArea / (rfPitch * rfPitch)) * 1.05);
+              const rfTotal = Math.round(rfArea * Math.max(0, selectedRaisedFloor.unitPricePerM2));
+              return (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-sky-400 uppercase">Sàn nâng kỹ thuật 3D</div>
+                      <h3 className="text-sm font-bold text-ink-primary">Vùng Sàn nâng đã vẽ</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteRaisedFloor(selectedRaisedFloor.id)}
+                      className="h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Xóa
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-ink-secondary">Tên vùng sàn nâng</label>
+                    <input
+                      type="text"
+                      value={selectedRaisedFloor.name}
+                      onChange={(e) => updateRaisedFloor(selectedRaisedFloor.id, { name: e.target.value })}
+                      className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-ink-secondary">Cao độ mặt sàn (m)</label>
+                      <span className="font-mono text-xs font-bold text-sky-400">
+                        +{Math.round(selectedRaisedFloor.height * 1000)} mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[0.15, 0.2, 0.3, 0.45].map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => updateRaisedFloor(selectedRaisedFloor.id, { height: h })}
+                          className={`h-8 rounded-lg font-mono text-xs font-bold border cursor-pointer ${
+                            Math.abs(selectedRaisedFloor.height - h) < 0.01
+                              ? 'bg-sky-600 text-white border-sky-500'
+                              : 'bg-surface-elevated text-ink-secondary border-surface-border hover:border-sky-500'
+                          }`}
+                        >
+                          +{Math.round(h * 1000)}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.05}
+                      max={1.2}
+                      value={selectedRaisedFloor.height}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v) && v >= 0.05) {
+                          updateRaisedFloor(selectedRaisedFloor.id, { height: roundToMm(Math.min(1.2, v)) });
+                        }
+                      }}
+                      className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-ink-secondary">Khổ tấm mô-đun</label>
+                      <select
+                        value={selectedRaisedFloor.tileSize}
+                        onChange={(e) =>
+                          updateRaisedFloor(selectedRaisedFloor.id, { tileSize: Number(e.target.value) || 0.6 })
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary cursor-pointer"
+                      >
+                        <option value={0.6}>600 × 600 mm</option>
+                        <option value={0.5}>500 × 500 mm</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-ink-secondary">Giai đoạn</label>
+                      <select
+                        value={selectedRaisedFloor.phase}
+                        onChange={(e) =>
+                          updateRaisedFloor(selectedRaisedFloor.id, { phase: e.target.value as WallPhase })
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary cursor-pointer"
+                      >
+                        <option value="new">Xây mới</option>
+                        <option value="existing">Hiện trạng</option>
+                        <option value="demolish">Đập phá</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-sky-500/35 bg-sky-500/8 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-ink-primary">Chế độ Xuyên thấu 3D (X-Ray)</div>
+                      <div className="text-[10px] text-ink-muted">Nhìn xuyên mặt sàn thấy chân đế thép & máng cáp âm sàn</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedRaisedFloor.translucentDeck)}
+                      onChange={(e) =>
+                        updateRaisedFloor(selectedRaisedFloor.id, { translucentDeck: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-sky-500 rounded shrink-0"
+                    />
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-ink-secondary">Đơn giá hoàn thiện (VNĐ / m²)</label>
+                    <input
+                      type="number"
+                      step={50000}
+                      min={0}
+                      value={selectedRaisedFloor.unitPricePerM2}
+                      onChange={(e) =>
+                        updateRaisedFloor(selectedRaisedFloor.id, {
+                          unitPricePerM2: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-xl bg-surface-elevated p-3">
+                      <div className="text-[11px] text-ink-muted">Diện tích • Số tấm (+5%)</div>
+                      <div className="text-sm font-bold font-mono text-sky-400">
+                        {rfArea.toFixed(2)} m² • {rfTiles} tấm
+                      </div>
+                      <div className="text-[10px] font-mono text-ink-muted">Chu vi: {rfPerim.toFixed(2)} m</div>
+                    </div>
+                    <div className="rounded-xl bg-surface-elevated p-3">
+                      <div className="text-[11px] text-ink-muted">Thành tiền dự toán</div>
+                      <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
+                        {formatVND(rfTotal)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })() : selectedPin ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>

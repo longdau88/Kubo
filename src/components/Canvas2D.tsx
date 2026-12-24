@@ -129,6 +129,17 @@ export const Canvas2D: React.FC = () => {
     setActiveCableTrayType,
     addCableTray,
     addCableTrayDrop,
+    raisedFloorDrawMode,
+    setRaisedFloorDrawMode,
+    activeRaisedFloorHeight,
+    setActiveRaisedFloorHeight,
+    activeRaisedFloorTileSize,
+    setActiveRaisedFloorTileSize,
+    activeRaisedFloorTranslucent,
+    setActiveRaisedFloorTranslucent,
+    addRaisedFloorRect,
+    addRaisedFloorPolygon,
+    addRaisedFloorFromRoom,
     underlayCalibrating,
     setUnderlayCalibrating,
     updateFloorUnderlay,
@@ -199,6 +210,17 @@ export const Canvas2D: React.FC = () => {
       setActiveCableTrayType: s.setActiveCableTrayType,
       addCableTray: s.addCableTray,
       addCableTrayDrop: s.addCableTrayDrop,
+      raisedFloorDrawMode: s.raisedFloorDrawMode,
+      setRaisedFloorDrawMode: s.setRaisedFloorDrawMode,
+      activeRaisedFloorHeight: s.activeRaisedFloorHeight,
+      setActiveRaisedFloorHeight: s.setActiveRaisedFloorHeight,
+      activeRaisedFloorTileSize: s.activeRaisedFloorTileSize,
+      setActiveRaisedFloorTileSize: s.setActiveRaisedFloorTileSize,
+      activeRaisedFloorTranslucent: s.activeRaisedFloorTranslucent,
+      setActiveRaisedFloorTranslucent: s.setActiveRaisedFloorTranslucent,
+      addRaisedFloorRect: s.addRaisedFloorRect,
+      addRaisedFloorPolygon: s.addRaisedFloorPolygon,
+      addRaisedFloorFromRoom: s.addRaisedFloorFromRoom,
       underlayCalibrating: s.underlayCalibrating,
       setUnderlayCalibrating: s.setUnderlayCalibrating,
       updateFloorUnderlay: s.updateFloorUnderlay,
@@ -242,6 +264,10 @@ export const Canvas2D: React.FC = () => {
     () => (floor.cableTrays ?? []).filter((t) => phaseFilter === 'all' || t.phase === phaseFilter),
     [floor.cableTrays, phaseFilter]
   );
+  const visibleRaisedFloors = useMemo(
+    () => (floor.raisedFloors ?? []).filter((rf) => phaseFilter === 'all' || rf.phase === phaseFilter),
+    [floor.raisedFloors, phaseFilter]
+  );
   const hasServerRacks = useMemo(
     () =>
       visibleFurniture.some(
@@ -264,6 +290,8 @@ export const Canvas2D: React.FC = () => {
   // Interactive drafting states
   const [drawStart, setDrawStart] = useState<Point2D | null>(null);
   const [roomStart, setRoomStart] = useState<Point2D | null>(null);
+  const [rfRectStart, setRfRectStart] = useState<Point2D | null>(null);
+  const [rfPolyPoints, setRfPolyPoints] = useState<Point2D[]>([]);
   const [trayPoints, setTrayPoints] = useState<Point2D[]>([]);
   const [placingTrayDropForId, setPlacingTrayDropForId] = useState<string | null>(null);
   const [measurePts, setMeasurePts] = useState<{ start: Point2D; end: Point2D | null } | null>(null);
@@ -448,17 +476,21 @@ export const Canvas2D: React.FC = () => {
   useEffect(() => {
     setDrawStart(null);
     setRoomStart(null);
+    setRfRectStart(null);
+    setRfPolyPoints([]);
     setTrayPoints([]);
     setPlacingTrayDropForId(null);
     setMeasurePts(null);
     setOpeningPreview(null);
-  }, [activeTool]);
+  }, [activeTool, raisedFloorDrawMode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDrawStart(null);
         setRoomStart(null);
+        setRfRectStart(null);
+        setRfPolyPoints([]);
         setTrayPoints([]);
         setPlacingTrayDropForId(null);
         setMeasurePts(null);
@@ -466,11 +498,15 @@ export const Canvas2D: React.FC = () => {
         e.preventDefault();
         addCableTray(trayPoints);
         setTrayPoints([]);
+      } else if (e.key === 'Enter' && rfPolyPoints.length >= 3) {
+        e.preventDefault();
+        addRaisedFloorPolygon(rfPolyPoints);
+        setRfPolyPoints([]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [trayPoints, addCableTray]);
+  }, [trayPoints, addCableTray, rfPolyPoints, addRaisedFloorPolygon]);
 
   const worldToScreen = (p: Point2D): Point2D => ({
     x: viewSize.width / 2 + (p.x + pan.x) * scale,
@@ -527,6 +563,9 @@ export const Canvas2D: React.FC = () => {
     if (e.button === 2) {
       setDrawStart(null);
       setRoomStart(null);
+      setRfRectStart(null);
+      setRfPolyPoints([]);
+      setTrayPoints([]);
       setMeasurePts(null);
       return;
     }
@@ -635,6 +674,37 @@ export const Canvas2D: React.FC = () => {
       const { point } = computeSnappedWorld(raw, null);
       addCableTrayDrop(placingTrayDropForId, point, 2.05);
       setPlacingTrayDropForId(null);
+      return;
+    }
+
+    if (activeTool === 'raised_floor') {
+      if (raisedFloorDrawMode === 'rect') {
+        const { point } = computeSnappedWorld(raw, null);
+        if (!rfRectStart) {
+          setRfRectStart(point);
+        } else {
+          const created = addRaisedFloorRect(rfRectStart, point);
+          if (!created) {
+            showToast('Vùng sàn nâng quá nhỏ (tối thiểu 0.4m × 0.4m)');
+          }
+          setRfRectStart(null);
+        }
+        return;
+      }
+      if (raisedFloorDrawMode === 'polygon') {
+        const anchor = rfPolyPoints.length > 0 ? rfPolyPoints[rfPolyPoints.length - 1] : null;
+        const { point } = computeSnappedWorld(raw, anchor);
+        if (rfPolyPoints.length >= 3 && distance2D(rfPolyPoints[0], point) < 0.28) {
+          const created = addRaisedFloorPolygon(rfPolyPoints);
+          if (!created) {
+            showToast('Vùng sàn nâng đa giác quá nhỏ (tối thiểu 0.25 m²)');
+          }
+          setRfPolyPoints([]);
+          return;
+        }
+        setRfPolyPoints((prev) => [...prev, point]);
+        return;
+      }
       return;
     }
 
@@ -765,17 +835,20 @@ export const Canvas2D: React.FC = () => {
       activeTool === 'pin' ||
       activeTool === 'furniture' ||
       activeTool === 'structure' ||
+      activeTool === 'raised_floor' ||
       activeTool === 'cable_tray' ||
       Boolean(placingTrayDropForId)
     ) {
       const anchor =
         activeTool === 'wall'
           ? drawStart
-          : activeTool === 'cable_tray' && trayPoints.length > 0
-            ? trayPoints[trayPoints.length - 1]
-            : activeTool === 'measure' && measurePts && !measurePts.end
-              ? measurePts.start
-              : null;
+          : activeTool === 'raised_floor' && raisedFloorDrawMode === 'polygon' && rfPolyPoints.length > 0
+            ? rfPolyPoints[rfPolyPoints.length - 1]
+            : activeTool === 'cable_tray' && trayPoints.length > 0
+              ? trayPoints[trayPoints.length - 1]
+              : activeTool === 'measure' && measurePts && !measurePts.end
+                ? measurePts.start
+                : null;
       const { point, kind } = computeSnappedWorld(raw, anchor);
       setCursorWorld(point);
       setSnapKind(kind);
@@ -1629,7 +1702,17 @@ export const Canvas2D: React.FC = () => {
                               ? 'Chạm mặt bằng để đặt Cột / Dầm / Hộp kỹ thuật • Space xoay 90°'
                               : activeTool === 'ceiling'
                                 ? 'Chạm vào phòng để gắn trần, hoặc bấm tạo Trần/Mái tổng tầng'
-                                : activeTool === 'cable_tray'
+                                : activeTool === 'raised_floor'
+                                  ? raisedFloorDrawMode === 'rect'
+                                    ? rfRectStart
+                                      ? 'Chạm góc đối diện để dựng vùng Sàn nâng'
+                                      : 'Chạm góc 1 → góc 2 để vẽ Sàn nâng chữ nhật'
+                                    : raisedFloorDrawMode === 'polygon'
+                                      ? rfPolyPoints.length >= 3
+                                        ? 'Chạm về điểm đầu hoặc Enter để khép vùng Sàn nâng đa giác'
+                                        : 'Chạm từng góc để vẽ Sàn nâng đa giác (chừa khu cửa / tủ điện)'
+                                      : 'Chạm trực tiếp vào phòng kín để phủ Sàn nâng cả phòng'
+                                  : activeTool === 'cable_tray'
                                   ? trayPoints.length > 0
                                     ? 'Chạm tiếp các góc máng cáp • Enter hoặc bấm "Xong tuyến" để kết thúc'
                                     : 'Chạm điểm bắt đầu để đi tuyến Máng lưới ELV / Máng điện 3D'
@@ -1813,6 +1896,103 @@ export const Canvas2D: React.FC = () => {
                 title="Đổi tiết diện cột Vuông / Tròn"
               >
                 {activeStructureShape === 'round' ? '◯ Tròn' : '▢ Vuông'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {activeTool === 'raised_floor' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-xl bg-surface-panel/96 backdrop-blur-md border border-sky-500/45 shadow-md">
+            <div className="flex items-center gap-0.5 bg-surface-elevated p-0.5 rounded-lg border border-surface-border">
+              {(
+                [
+                  { id: 'rect', label: 'Chữ nhật' },
+                  { id: 'polygon', label: 'Đa giác (Khuyết góc)' },
+                  { id: 'room', label: 'Phủ cả phòng' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setRaisedFloorDrawMode(m.id)}
+                  className={`h-6 px-2 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                    raisedFloorDrawMode === m.id
+                      ? 'bg-sky-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              <span className="text-[10px] text-ink-muted font-semibold">Cos:</span>
+              {[0.15, 0.2, 0.3, 0.45].map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => setActiveRaisedFloorHeight(h)}
+                  className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                    Math.abs(activeRaisedFloorHeight - h) < 0.01
+                      ? 'bg-brand-600 text-white'
+                      : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  +{Math.round(h * 1000)}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 border-l border-surface-border pl-1.5">
+              {[0.6, 0.5].map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => setActiveRaisedFloorTileSize(sz)}
+                  className={`h-6 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                    Math.abs(activeRaisedFloorTileSize - sz) < 0.01
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {Math.round(sz * 1000)}×{Math.round(sz * 1000)}
+                </button>
+              ))}
+            </div>
+
+            <label className="flex items-center gap-1 border-l border-surface-border pl-1.5 text-[10.5px] font-semibold text-sky-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={activeRaisedFloorTranslucent}
+                onChange={(e) => setActiveRaisedFloorTranslucent(e.target.checked)}
+                className="w-3.5 h-3.5 accent-sky-500 rounded"
+              />
+              <span>Xuyên thấu 3D</span>
+            </label>
+
+            {raisedFloorDrawMode === 'polygon' && rfPolyPoints.length >= 3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  addRaisedFloorPolygon(rfPolyPoints);
+                  setRfPolyPoints([]);
+                }}
+                className="h-6 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" /> Khép vùng ({polygonArea(rfPolyPoints).toFixed(2)} m²)
+              </button>
+            )}
+            {(rfRectStart || rfPolyPoints.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRfRectStart(null);
+                  setRfPolyPoints([]);
+                }}
+                className="h-6 px-1.5 rounded-lg bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white text-[10px] font-semibold cursor-pointer"
+              >
+                Hủy
               </button>
             )}
           </div>
@@ -2091,12 +2271,23 @@ export const Canvas2D: React.FC = () => {
                     applyCeilingToRoom(room.id);
                     return;
                   }
+                  if (activeTool === 'raised_floor' && raisedFloorDrawMode === 'room') {
+                    e.stopPropagation();
+                    addRaisedFloorFromRoom(room.id);
+                    return;
+                  }
                   if (activeTool !== 'select') return;
                   e.stopPropagation();
                   setSelection({ type: 'room', id: room.id });
                   if (window.innerWidth < 1024) setMobileSheetOpen(true);
                 }}
-                className={activeTool === 'select' || activeTool === 'ceiling' ? 'cursor-pointer' : ''}
+                className={
+                  activeTool === 'select' ||
+                  activeTool === 'ceiling' ||
+                  (activeTool === 'raised_floor' && raisedFloorDrawMode === 'room')
+                    ? 'cursor-pointer'
+                    : ''
+                }
               >
                 <polygon
                   points={pts}
@@ -2177,6 +2368,118 @@ export const Canvas2D: React.FC = () => {
                     Trần {(room.ceilingHeight ?? floor.defaultCeilingHeight).toFixed(1)}m • {getCeilingPreset(room.ceilingType).shortName}
                   </text>
                 )}
+              </g>
+            );
+          })}
+        </g>
+
+        {/* User-Drawn Modular Raised Technical Floor Zones (Sàn nâng kỹ thuật 600×600) */}
+        <g>
+          {visibleRaisedFloors.map((rf) => {
+            if (rf.polygon.length < 3) return null;
+            const pts = rf.polygon
+              .map((p) => {
+                const s = worldToScreen(p);
+                return `${s.x},${s.y}`;
+              })
+              .join(' ');
+            const isSelected = selection?.type === 'raised_floor' && selection.id === rf.id;
+            const isDemolish = rf.phase === 'demolish';
+            const tilePitch = Math.max(0.3, rf.tileSize || 0.6);
+            const clipId = `drawn-rf-clip-${rf.id}`;
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (const p of rf.polygon) {
+              if (p.x < minX) minX = p.x;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.y > maxY) maxY = p.y;
+            }
+            const gridNodes: React.ReactNode[] = [];
+            for (let gx = Math.ceil(minX / tilePitch) * tilePitch; gx < maxX; gx += tilePitch) {
+              const a = worldToScreen({ x: gx, y: minY });
+              const b = worldToScreen({ x: gx, y: maxY });
+              gridNodes.push(
+                <line
+                  key={`drfv-${gx.toFixed(2)}`}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={isSelected ? '#2563EB' : isDemolish ? '#F43F5E' : '#38BDF8'}
+                  strokeOpacity={sunlightMode ? 0.58 : 0.4}
+                  strokeWidth={1.1}
+                />
+              );
+            }
+            for (let gy = Math.ceil(minY / tilePitch) * tilePitch; gy < maxY; gy += tilePitch) {
+              const a = worldToScreen({ x: minX, y: gy });
+              const b = worldToScreen({ x: maxX, y: gy });
+              gridNodes.push(
+                <line
+                  key={`drfh-${gy.toFixed(2)}`}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={isSelected ? '#2563EB' : isDemolish ? '#F43F5E' : '#38BDF8'}
+                  strokeOpacity={sunlightMode ? 0.58 : 0.4}
+                  strokeWidth={1.1}
+                />
+              );
+            }
+            const area = polygonArea(rf.polygon);
+            const tiles = Math.ceil((area / (tilePitch * tilePitch)) * 1.05);
+            const cent = worldToScreen(polygonCentroid(rf.polygon));
+            return (
+              <g
+                key={rf.id}
+                onClick={(e) => {
+                  if (activeTool !== 'select') return;
+                  e.stopPropagation();
+                  setSelection({ type: 'raised_floor', id: rf.id });
+                  if (window.innerWidth < 1024) setMobileSheetOpen(true);
+                }}
+                className={activeTool === 'select' ? 'cursor-pointer' : ''}
+              >
+                <defs>
+                  <clipPath id={clipId}>
+                    <polygon points={pts} />
+                  </clipPath>
+                </defs>
+                <polygon
+                  points={pts}
+                  fill={isDemolish ? '#F43F5E' : '#38BDF8'}
+                  fillOpacity={isSelected ? 0.34 : sunlightMode ? 0.22 : 0.16}
+                  stroke={isSelected ? '#2563EB' : isDemolish ? '#F43F5E' : '#0284C7'}
+                  strokeWidth={isSelected ? 2.6 : 1.8}
+                  strokeDasharray={isDemolish ? '6 4' : undefined}
+                />
+                <g clipPath={`url(#${clipId})`} pointerEvents="none">
+                  {gridNodes}
+                </g>
+                <g transform={`translate(${cent.x}, ${cent.y + 24})`} pointerEvents="none">
+                  <rect
+                    x={-68}
+                    y={-9}
+                    width={136}
+                    height={18}
+                    rx={6}
+                    fill={isSelected ? '#1D4ED8' : '#0369A1'}
+                    fillOpacity={0.86}
+                  />
+                  <text
+                    x={0}
+                    y={3.5}
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    className="font-mono text-[9.5px] font-bold"
+                  >
+                    Sàn +{Math.round(rf.height * 1000)} • {area.toFixed(1)}m² ({tiles} tấm)
+                  </text>
+                </g>
               </g>
             );
           })}
@@ -2703,6 +3006,106 @@ export const Canvas2D: React.FC = () => {
           </g>
         )}
 
+        {/* Live Drawn Raised Floor Preview (Rectangle or Polygon) */}
+        {activeTool === 'raised_floor' && cursorWorld && (
+          <g pointerEvents="none">
+            {raisedFloorDrawMode === 'rect' && rfRectStart && (() => {
+              const s1 = worldToScreen(rfRectStart);
+              const s2 = worldToScreen(cursorWorld);
+              const rx = Math.min(s1.x, s2.x);
+              const ry = Math.min(s1.y, s2.y);
+              const rw = Math.abs(s2.x - s1.x);
+              const rh = Math.abs(s2.y - s1.y);
+              const wM = Math.abs(cursorWorld.x - rfRectStart.x);
+              const hM = Math.abs(cursorWorld.y - rfRectStart.y);
+              const area = wM * hM;
+              const tiles = Math.ceil((area / (activeRaisedFloorTileSize * activeRaisedFloorTileSize)) * 1.05);
+              return (
+                <>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rh}
+                    fill="rgba(56, 189, 248, 0.22)"
+                    stroke="#0284C7"
+                    strokeWidth={2.2}
+                    strokeDasharray="6 4"
+                  />
+                  <g transform={`translate(${rx + rw / 2}, ${ry + rh / 2})`}>
+                    <rect x={-76} y={-20} width={152} height={40} rx={8} fill="#0C4A6E" stroke="#38BDF8" strokeWidth={1.5} />
+                    <text x={0} y={-3} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[10.5px] font-bold">
+                      {formatDimension(wM, project.displayUnit)} × {formatDimension(hM, project.displayUnit)}
+                    </text>
+                    <text x={0} y={13} textAnchor="middle" fill="#7DD3FC" className="font-mono text-[9.5px] font-semibold">
+                      Sàn +{Math.round(activeRaisedFloorHeight * 1000)} • {area.toFixed(2)}m² ({tiles} tấm)
+                    </text>
+                  </g>
+                </>
+              );
+            })()}
+
+            {raisedFloorDrawMode === 'polygon' && rfPolyPoints.length > 0 && (() => {
+              const previewPts = [...rfPolyPoints, cursorWorld];
+              const screenPts = previewPts.map(worldToScreen);
+              const polyStr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');
+              const firstS = screenPts[0];
+              const closeReady =
+                rfPolyPoints.length >= 3 && distance2D(rfPolyPoints[0], cursorWorld) < 0.28;
+              return (
+                <>
+                  {previewPts.length >= 3 && (
+                    <polygon
+                      points={polyStr}
+                      fill="rgba(56, 189, 248, 0.2)"
+                      stroke="none"
+                    />
+                  )}
+                  <polyline
+                    points={polyStr}
+                    fill="none"
+                    stroke="#0284C7"
+                    strokeWidth={2.4}
+                    strokeDasharray="6 4"
+                  />
+                  {rfPolyPoints.map((pt, idx) => {
+                    const s = worldToScreen(pt);
+                    return (
+                      <circle
+                        key={`rfp-${idx}`}
+                        cx={s.x}
+                        cy={s.y}
+                        r={idx === 0 && closeReady ? 8 : 5}
+                        fill={idx === 0 ? '#10B981' : '#38BDF8'}
+                        stroke="#FFFFFF"
+                        strokeWidth={1.8}
+                      />
+                    );
+                  })}
+                  {closeReady && (
+                    <g transform={`translate(${firstS.x}, ${firstS.y - 18})`}>
+                      <rect x={-48} y={-10} width={96} height={20} rx={6} fill="#059669" />
+                      <text x={0} y={3.5} textAnchor="middle" fill="#FFFFFF" className="font-sans text-[9.5px] font-bold">
+                        Chạm để khép vùng
+                      </text>
+                    </g>
+                  )}
+                </>
+              );
+            })()}
+
+            {(() => {
+              const c = worldToScreen(cursorWorld);
+              return (
+                <g transform={`translate(${c.x}, ${c.y})`}>
+                  <circle r={7} fill="none" stroke="#38BDF8" strokeWidth={2} />
+                  <circle r={2.5} fill="#38BDF8" />
+                </g>
+              );
+            })()}
+          </g>
+        )}
+
         {/* Live Wall / Room / Measure Rubber-Band Preview */}
         {(activeTool === 'wall' || activeTool === 'room' || activeTool === 'measure') && cursorWorld && (
           <g pointerEvents="none">
@@ -2979,12 +3382,14 @@ export const Canvas2D: React.FC = () => {
           <Maximize2 className="w-4 h-4" />
         </button>
 
-        {(drawStart || roomStart || measurePts) && (
+        {(drawStart || roomStart || rfRectStart || rfPolyPoints.length > 0 || measurePts) && (
           <button
             type="button"
             onClick={() => {
               setDrawStart(null);
               setRoomStart(null);
+              setRfRectStart(null);
+              setRfPolyPoints([]);
               setMeasurePts(null);
             }}
             title="Hủy thao tác hiện tại (Esc)"
@@ -3003,12 +3408,16 @@ export const Canvas2D: React.FC = () => {
         !floor.underlay &&
         floor.pins.length === 0 &&
         floor.rooms.length === 0 &&
+        (floor.raisedFloors?.length ?? 0) === 0 &&
         !drawStart &&
         !roomStart &&
+        !rfRectStart &&
+        rfPolyPoints.length === 0 &&
         !measurePts &&
         !dragOverFurniturePreset &&
         !dragOverCustomModelId &&
         activeTool !== 'room' &&
+        activeTool !== 'raised_floor' &&
         activeTool !== 'structure' &&
         activeTool !== 'furniture' &&
         activeTool !== 'pin' &&

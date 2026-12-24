@@ -477,12 +477,39 @@ export function createBchhCommandServerRoomProject(variant: 'pa1' | 'pa2' = 'pa1
         { x: xR, y: yB },
         { x: xL, y: yB },
       ],
-      floorMaterialId: 'mat-floor-raised',
-      raisedFloorHeight: 0.3, // +300mm per BV-03 / BV-04
-      raisedFloorTileSize: 0.6, // 600x600mm modular tiles
+      floorMaterialId: 'mat-floor-tile',
+      raisedFloorHeight: 0,
+      raisedFloorTileSize: 0.6,
       ceilingType: 'grid_600' as const,
       ceilingHeight: 2.95,
       autoDetected: false,
+    },
+  ];
+
+  // Exact BV-03 Raised Floor (+300mm, 600x600mm tiles) excluding the 1780x750mm bottom-right entry door & TĐ.PP landing!
+  const entryX = xR - 1.78; // -0.105m (1570mm from left wall)
+  const entryY = yB - 0.75; // +1.990m (750mm from bottom wall)
+  const raisedFloors = [
+    {
+      id: 'bchh-rf-main',
+      name: 'Sàn nâng kỹ thuật +300mm (Chừa khu cửa & TĐ.PP)',
+      polygon: [
+        { x: xL, y: yT },
+        { x: xN, y: yT },
+        { x: xN, y: yN },
+        { x: xR, y: yN },
+        { x: xR, y: entryY },
+        { x: entryX, y: entryY },
+        { x: entryX, y: yB },
+        { x: xL, y: yB },
+      ],
+      height: 0.3,
+      tileSize: 0.6,
+      color: '#DBEAFE',
+      unitPricePerM2: 1450000,
+      translucentDeck: true,
+      phase: 'new' as const,
+      note: 'Tấm 600×600mm cos +300mm (BV-03), khoang dưới 265mm đi máng ELV & Điện; chừa hố cửa ra vào & tủ TĐ.PP cos ±0.000',
     },
   ];
 
@@ -717,6 +744,7 @@ export function createBchhCommandServerRoomProject(variant: 'pa1' | 'pa2' = 'pa1
         furniture,
         structures,
         cableTrays,
+        raisedFloors,
         underlay: null,
       },
     ],

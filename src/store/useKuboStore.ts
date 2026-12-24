@@ -37,6 +37,7 @@ import {
   type Point2D,
   type Point3D,
   type ProjectIssueItem,
+  type RaisedFloorZone,
   type RoomSpace,
   type SiteBuildingGroup,
   type SiteDxfSegment,
@@ -99,6 +100,7 @@ export type EditorTool =
   | 'furniture'
   | 'structure'
   | 'ceiling'
+  | 'raised_floor'
   | 'cable_tray'
   | 'site_zone'
   | 'site_device'
@@ -118,6 +120,7 @@ export type SelectionTarget =
   | { type: 'furniture'; id: string }
   | { type: 'structure'; id: string }
   | { type: 'cable_tray'; id: string }
+  | { type: 'raised_floor'; id: string }
   | { type: 'site_zone'; id: string }
   | { type: 'site_device'; id: string }
   | { type: 'site_cable'; id: string }
@@ -268,6 +271,7 @@ function normalizeLoadedProject(project: KuboProject): KuboProject {
       furniture: Array.isArray(f.furniture) ? f.furniture : [],
       structures: Array.isArray(f.structures) ? f.structures : [],
       cableTrays: Array.isArray(f.cableTrays) ? f.cableTrays : [],
+      raisedFloors: Array.isArray(f.raisedFloors) ? f.raisedFloors : [],
       underlay: f.underlay ?? null,
     };
   });
@@ -427,6 +431,8 @@ function updateFloorAt(
           ...f,
           furniture: f.furniture ?? [],
           structures: f.structures ?? [],
+          cableTrays: f.cableTrays ?? [],
+          raisedFloors: f.raisedFloors ?? [],
           underlay: f.underlay ?? null,
         })
       : f
@@ -492,6 +498,10 @@ interface KuboStoreState {
   activeCeilingType: CeilingType;
   activeCeilingHeight: number | null;
   ceilingViewMode: CeilingViewMode;
+  raisedFloorDrawMode: 'rect' | 'polygon' | 'room';
+  activeRaisedFloorHeight: number;
+  activeRaisedFloorTileSize: number;
+  activeRaisedFloorTranslucent: boolean;
   walkMode3D: boolean;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
@@ -525,6 +535,15 @@ interface KuboStoreState {
   applyCeilingToRoom: (roomId: string, ceilingType?: CeilingType, heightM?: number | null, syncWalls?: boolean) => void;
   applyCeilingToAllRooms: (ceilingType?: CeilingType, heightM?: number | null) => void;
   applyFloorRoofCeiling: (ceilingType: CeilingType, heightM?: number) => void;
+  setRaisedFloorDrawMode: (mode: 'rect' | 'polygon' | 'room') => void;
+  setActiveRaisedFloorHeight: (heightM: number) => void;
+  setActiveRaisedFloorTileSize: (sizeM: number) => void;
+  setActiveRaisedFloorTranslucent: (translucent: boolean) => void;
+  addRaisedFloorRect: (a: Point2D, b: Point2D) => RaisedFloorZone | null;
+  addRaisedFloorPolygon: (polygon: Point2D[]) => RaisedFloorZone | null;
+  addRaisedFloorFromRoom: (roomId: string) => RaisedFloorZone | null;
+  updateRaisedFloor: (id: string, patch: Partial<RaisedFloorZone>, options?: { skipHistory?: boolean }) => void;
+  deleteRaisedFloor: (id: string) => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setElectricalModalOpen: (open: boolean) => void;
@@ -835,6 +854,10 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     activeStructureType: 'column',
     activeStructureShape: 'rect',
     activeCableTrayType: 'elv_mesh',
+    raisedFloorDrawMode: 'rect',
+    activeRaisedFloorHeight: 0.3,
+    activeRaisedFloorTileSize: 0.6,
+    activeRaisedFloorTranslucent: false,
     structurePlaceRotation: 0,
     underlayPanelOpen: false,
     underlayCalibrating: false,
@@ -1271,17 +1294,16 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const activeFloor = getActiveFloor(get().project, get().activeFloorIndex);
       const itemHeight =
         presetId === 'stair_straight' ? activeFloor.defaultCeilingHeight : preset.height;
-      // Lift floor-mounted equipment onto raised floor slab if placed inside a raised-floor room
+      // Lift floor-mounted equipment onto raised floor slab (drawn RaisedFloorZone or room.raisedFloorHeight)
       const raisedFloorH = (() => {
         if (presetId === 'raised_floor_step' || preset.defaultElevationOffset !== undefined) return 0;
-        for (const r of activeFloor.rooms) {
-          if ((r.raisedFloorHeight ?? 0) <= 0.01 || r.polygon.length < 3) continue;
+        const pointInPoly = (poly: Point2D[]) => {
           let inside = false;
-          for (let i = 0, j = r.polygon.length - 1; i < r.polygon.length; j = i++) {
-            const xi = r.polygon[i].x;
-            const yi = r.polygon[i].y;
-            const xj = r.polygon[j].x;
-            const yj = r.polygon[j].y;
+          for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            const xi = poly[i].x;
+            const yi = poly[i].y;
+            const xj = poly[j].x;
+            const yj = poly[j].y;
             if (
               yi > position.y !== yj > position.y &&
               position.x < ((xj - xi) * (position.y - yi)) / (yj - yi + 1e-9) + xi
@@ -1289,7 +1311,15 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
               inside = !inside;
             }
           }
-          if (inside) return r.raisedFloorHeight ?? 0;
+          return inside;
+        };
+        for (const rf of activeFloor.raisedFloors ?? []) {
+          if (rf.phase === 'demolish' || rf.height <= 0.01 || rf.polygon.length < 3) continue;
+          if (pointInPoly(rf.polygon)) return rf.height;
+        }
+        for (const r of activeFloor.rooms) {
+          if ((r.raisedFloorHeight ?? 0) <= 0.01 || r.polygon.length < 3) continue;
+          if (pointInPoly(r.polygon)) return r.raisedFloorHeight ?? 0;
         }
         return 0;
       })();
@@ -2398,6 +2428,98 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         cableTrays: (fl.cableTrays ?? []).filter((t) => t.id !== id),
       }));
       set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
+    // --- DRAWN RAISED TECHNICAL FLOOR ZONES (SÀN NÂNG KỸ THUẬT) ---
+    setRaisedFloorDrawMode: (mode) => set({ raisedFloorDrawMode: mode }),
+    setActiveRaisedFloorHeight: (heightM) =>
+      set({ activeRaisedFloorHeight: roundToMm(Math.max(0.05, Math.min(1.2, heightM))) }),
+    setActiveRaisedFloorTileSize: (sizeM) =>
+      set({ activeRaisedFloorTileSize: roundToMm(Math.max(0.3, Math.min(1.2, sizeM))) }),
+    setActiveRaisedFloorTranslucent: (translucent) =>
+      set({ activeRaisedFloorTranslucent: translucent }),
+
+    addRaisedFloorPolygon: (polygon) => {
+      if (polygon.length < 3) return null;
+      const cleanPoly = polygon.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) }));
+      const area = polygonArea(cleanPoly);
+      if (area < 0.25) return null;
+
+      const hist = pushHistory();
+      const { phase } = resolvePhaseForNewElement();
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const height = get().activeRaisedFloorHeight;
+      const tileSize = get().activeRaisedFloorTileSize;
+      const translucentDeck = get().activeRaisedFloorTranslucent;
+      const raisedMat = get().project.materials.find((m) => m.category === 'raised_floor');
+      const count = (floor.raisedFloors ?? []).length + 1;
+
+      const zone: RaisedFloorZone = {
+        id: `rf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `Sàn nâng #${count} (+${Math.round(height * 1000)}mm)`,
+        polygon: cleanPoly,
+        height,
+        tileSize,
+        color: '#DBEAFE',
+        unitPricePerM2: raisedMat?.unitPrice ?? 1450000,
+        translucentDeck,
+        phase,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        raisedFloors: [...(fl.raisedFloors ?? []), zone],
+      }));
+      const tileCount = Math.ceil((area / (tileSize * tileSize)) * 1.05);
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'raised_floor', id: zone.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã dựng ${zone.name} (${area.toFixed(2)} m² ≈ ${tileCount} tấm)`);
+      return zone;
+    },
+
+    addRaisedFloorRect: (a, b) => {
+      const minX = roundToMm(Math.min(a.x, b.x));
+      const maxX = roundToMm(Math.max(a.x, b.x));
+      const minY = roundToMm(Math.min(a.y, b.y));
+      const maxY = roundToMm(Math.max(a.y, b.y));
+      if (maxX - minX < 0.4 || maxY - minY < 0.4) return null;
+      return get().addRaisedFloorPolygon([
+        { x: minX, y: minY },
+        { x: maxX, y: minY },
+        { x: maxX, y: maxY },
+        { x: minX, y: maxY },
+      ]);
+    },
+
+    addRaisedFloorFromRoom: (roomId) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const room = floor.rooms.find((r) => r.id === roomId);
+      if (!room || room.polygon.length < 3) return null;
+      return get().addRaisedFloorPolygon(room.polygon);
+    },
+
+    updateRaisedFloor: (id, patch, options) => {
+      const hist = options?.skipHistory ? {} : pushHistory(`rf:${id}`);
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        raisedFloors: (fl.raisedFloors ?? []).map((rf) => (rf.id === id ? { ...rf, ...patch } : rf)),
+      }));
+      set({ ...hist, project: next, isDirty: true });
+    },
+
+    deleteRaisedFloor: (id) => {
+      const hist = pushHistory();
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        raisedFloors: (fl.raisedFloors ?? []).filter((rf) => rf.id !== id),
+      }));
+      set({ ...hist, project: next, isDirty: true, selection: null });
+      triggerToast('Đã xóa vùng sàn nâng');
     },
 
     // --- ELECTRICAL PANEL (TĐ.PP), PARALLEL UPS 1+1, COMMISSIONING & ISSUES ---

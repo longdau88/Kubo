@@ -184,6 +184,7 @@ export const App: React.FC = () => {
             else if (state.selection.type === 'furniture') state.deleteFurniture(state.selection.id);
             else if (state.selection.type === 'structure') state.deleteStructure(state.selection.id);
             else if (state.selection.type === 'cable_tray') state.deleteCableTray(state.selection.id);
+            else if (state.selection.type === 'raised_floor') state.deleteRaisedFloor(state.selection.id);
           }
         }
         return;
@@ -268,6 +269,7 @@ export const App: React.FC = () => {
         d: 'door',
         n: 'window',
         c: 'ceiling',
+        g: 'raised_floor',
         s: 'structure',
         t: 'cable_tray',
         m: 'measure',

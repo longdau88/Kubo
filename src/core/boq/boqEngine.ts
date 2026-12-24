@@ -49,6 +49,8 @@ export function calculateFloorsBOQ(
   let structureVolume = 0;
   let raisedFloorArea = 0;
   let raisedFloorTileCount = 0;
+  let raisedFloorCustomCost = 0;
+  let hasDrawnRaisedFloors = false;
   let cableTrayLength = 0;
   let cableTrayTotal = 0;
 
@@ -124,6 +126,8 @@ export function calculateFloorsBOQ(
           raisedFloorArea += area;
           const tilePitch = Math.max(0.3, room.raisedFloorTileSize ?? 0.6);
           raisedFloorTileCount += Math.ceil((area / (tilePitch * tilePitch)) * 1.05);
+          const rfMat = findMatByCategory('raised_floor');
+          raisedFloorCustomCost += Math.round(area * (rfMat?.unitPrice ?? 1250000));
         } else {
           const cur = floorAreaByMat.get(room.floorMaterialId) ?? 0;
           floorAreaByMat.set(room.floorMaterialId, cur + area);
@@ -136,6 +140,19 @@ export function calculateFloorsBOQ(
             hasFullHeightRoomCeiling = true;
           }
         }
+      }
+
+      // User-drawn Modular Raised Technical Floor Zones (Sàn nâng vẽ trực tiếp)
+      for (const rf of floor.raisedFloors ?? []) {
+        if (rf.phase === 'demolish') continue;
+        if (phaseFilter !== 'all' && rf.phase !== phaseFilter) continue;
+        const area = polygonArea(rf.polygon);
+        if (area <= 0.01) continue;
+        hasDrawnRaisedFloors = true;
+        raisedFloorArea += area;
+        const tilePitch = Math.max(0.3, rf.tileSize || 0.6);
+        raisedFloorTileCount += Math.ceil((area / (tilePitch * tilePitch)) * 1.05);
+        raisedFloorCustomCost += Math.round(area * Math.max(0, rf.unitPricePerM2));
       }
 
       // Overarching floor/warehouse roof ceiling (e.g., pitched metal or truss roof over outer walls)
@@ -286,11 +303,15 @@ export function calculateFloorsBOQ(
     });
   }
 
-  // 3a. Raised Technical Floor (+150mm 600x600 modular tiles)
+  // 3a. Raised Technical Floor (+150..+450mm 600x600 modular tiles)
   if (raisedFloorArea > 0.01) {
     const mat = findMatByCategory('raised_floor');
-    const unitPrice = mat?.unitPrice ?? 1250000;
     const qty = round2(raisedFloorArea);
+    const totalPrice =
+      hasDrawnRaisedFloors && raisedFloorCustomCost > 0
+        ? raisedFloorCustomCost
+        : Math.round(qty * (mat?.unitPrice ?? 1250000));
+    const effectiveUnitPrice = qty > 0 ? Math.round(totalPrice / qty) : (mat?.unitPrice ?? 1250000);
     lineItems.push({
       id: `boq-raised-floor-${mat?.id ?? 'mat-floor-raised'}`,
       code: `HM-${String(idx++).padStart(2, '0')}`,
@@ -298,8 +319,8 @@ export function calculateFloorsBOQ(
       category: 'raised_floor',
       quantity: qty,
       unit: 'm2',
-      unitPrice,
-      totalPrice: Math.round(qty * unitPrice),
+      unitPrice: effectiveUnitPrice,
+      totalPrice,
       formulaNote: `Diện tích sàn nâng • Ước tính ${raisedFloorTileCount} tấm 600×600 (+5% cắt góc)`,
     });
   }

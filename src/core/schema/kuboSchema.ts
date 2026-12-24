@@ -297,6 +297,25 @@ export interface CableTrayElement {
   note?: string;
 }
 
+export interface RaisedFloorZone {
+  id: string;
+  name: string;
+  /** Closed 2D polygon vertices (meters) — supports Rectangle or custom L/notched polygon */
+  polygon: Point2D[];
+  /** Finished top elevation above structural floor slab (m): e.g. 0.15, 0.20, 0.30, 0.45 */
+  height: number;
+  /** Modular tile pitch (m): 0.60 (600x600mm) or 0.50 */
+  tileSize: number;
+  /** Surface finish tint color */
+  color: string;
+  /** Unit price per m² (VND) */
+  unitPricePerM2: number;
+  /** Semi-transparent 3D deck to inspect steel pedestals & underfloor cable trays */
+  translucentDeck?: boolean;
+  phase: WallPhase;
+  note?: string;
+}
+
 export type MaterialCategory =
   | 'wall_paint'
   | 'wall_masonry'
@@ -335,6 +354,7 @@ export interface FloorLevel {
   furniture?: FurnitureElement[];
   structures?: StructureElement[];
   cableTrays?: CableTrayElement[];
+  raisedFloors?: RaisedFloorZone[];
   underlay?: BlueprintUnderlay | null;
 }
 

@@ -265,6 +265,28 @@ export function exportFloorToDXF(
     }
   }
 
+  // 7b. User-Drawn Modular Raised Technical Floor Zones
+  for (const rf of floor.raisedFloors ?? []) {
+    if (phaseFilter !== 'all' && rf.phase !== phaseFilter) continue;
+    if (rf.polygon.length < 3) continue;
+    for (let i = 0; i < rf.polygon.length; i++) {
+      const a = rf.polygon[i];
+      const b = rf.polygon[(i + 1) % rf.polygon.length];
+      entities.push(dxfLine('KUBO_RAISED_FLOOR', a.x * scale, a.y * scale, b.x * scale, b.y * scale));
+    }
+    const c = polygonCentroid(rf.polygon);
+    const area = polygonArea(rf.polygon);
+    entities.push(
+      dxfText(
+        'KUBO_RAISED_FLOOR',
+        c.x * scale,
+        c.y * scale,
+        0.13 * scale,
+        `${rf.name} (${area.toFixed(2)} m2)`
+      )
+    );
+  }
+
   const insUnitsCode = project.displayUnit === 'mm' ? '4' : '6';
 
   return [

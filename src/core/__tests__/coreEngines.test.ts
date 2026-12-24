@@ -17,6 +17,7 @@ import { buildFurniture3DGroup } from '../furniture/furniture3DBuilder';
 import {
   buildCableTray3DGroup,
   buildRaisedFloor3DAssembly,
+  buildRaisedFloorZone3DGroup,
 } from '../mep/cableTray3DBuilder';
 import { cableTrayLengthMeters } from '../mep/cableTrayCatalog';
 import {
@@ -2253,9 +2254,37 @@ describe('Kubo BIM-lite Core Engines', () => {
     const pa1 = createBchhCommandServerRoomProject('pa1');
     const pa2 = createBchhCommandServerRoomProject('pa2');
     expect(pa1.floors[0].walls.length).toBe(6); // L-notched room
-    expect(pa1.floors[0].rooms[0].raisedFloorHeight).toBeCloseTo(0.3, 2);
+    expect(pa1.floors[0].raisedFloors?.[0]?.height).toBeCloseTo(0.3, 2);
+    expect(pa1.floors[0].raisedFloors?.[0]?.polygon.length).toBe(8); // L-notched + doorway cutout!
     expect(pa1.floors[0].cableTrays?.some((t) => t.type === 'ups_branch_duct' && t.elevation === 0.16)).toBe(true);
     expect(pa2.floors[0].furniture?.some((f) => f.name.includes('Góc LiOA'))).toBe(true);
+
+    // 2b. User-drawn Raised Floor Tool: Rect, Polygon, Auto-lift Equipment, 3D Pedestals, BOQ & DXF
+    const store = useKuboStore.getState();
+    store.createBlankProject({ name: 'Test Sàn Nâng', ceilingHeight: 3.1 });
+    store.setActiveRaisedFloorHeight(0.3);
+    store.setActiveRaisedFloorTileSize(0.6);
+    store.setActiveRaisedFloorTranslucent(true);
+    const drawnRf = useKuboStore.getState().addRaisedFloorRect({ x: 0, y: 0 }, { x: 3.6, y: 4.8 });
+    expect(drawnRf).not.toBeNull();
+    expect(drawnRf!.height).toBeCloseTo(0.3, 2);
+
+    // Placing a Server Rack inside the drawn Raised Floor zone automatically lifts it to +0.30m!
+    const rackOnRf = useKuboStore.getState().addFurniture('server_rack_42u', { x: 1.8, y: 2.4 });
+    expect(rackOnRf.elevationOffset).toBeCloseTo(0.3, 2);
+
+    const rf3d = buildRaisedFloorZone3DGroup(drawnRf!, 0.02, false);
+    expect(rf3d).not.toBeNull();
+    expect(rf3d!.children.length).toBeGreaterThanOrEqual(4); // slab + edge wireframe + tile grid + pedestals!
+
+    const rfFloor = useKuboStore.getState().project.floors[0];
+    const rfBoq = calculateFloorBOQ(rfFloor, useKuboStore.getState().project.materials);
+    expect(rfBoq.raisedFloorArea).toBeCloseTo(3.6 * 4.8, 1);
+    expect(rfBoq.raisedFloorTileCount).toBeGreaterThan(45);
+    expect(rfBoq.lineItems.some((l) => l.category === 'raised_floor')).toBe(true);
+
+    const rfDxf = exportFloorToDXF(useKuboStore.getState().project, rfFloor);
+    expect(rfDxf).toContain('KUBO_RAISED_FLOOR');
 
     const clearances = evaluateTcvn9250Clearances(pa1.floors[0]);
     expect(clearances.length).toBe(7);

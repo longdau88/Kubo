@@ -36,6 +36,7 @@ import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
   buildCableTray3DGroup,
   buildRaisedFloor3DAssembly,
+  buildRaisedFloorZone3DGroup,
 } from '../core/mep/cableTray3DBuilder';
 import {
   CEILING_PRESETS,
@@ -288,6 +289,19 @@ function buildFloor3DGroup(
       if (rfGroup) {
         group.add(rfGroup);
       }
+    }
+  }
+
+  // 1c. User-Drawn Modular Raised Technical Floor Zones (custom rectangles / L-notched polygons + steel pedestals)
+  for (const rfZone of floor.raisedFloors ?? []) {
+    if (phaseFilter !== 'all' && rfZone.phase !== phaseFilter) continue;
+    const isSelected = isActiveFloor && selection?.type === 'raised_floor' && selection.id === rfZone.id;
+    const rfGroup = buildRaisedFloorZone3DGroup(rfZone, 0.022, isSelected, opacityOverride);
+    if (rfGroup) {
+      if (!isActiveFloor) {
+        rfGroup.userData = {};
+      }
+      group.add(rfGroup);
     }
   }
 

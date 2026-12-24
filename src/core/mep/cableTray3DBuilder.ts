@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CableTrayElement, RoomSpace } from '../schema/kuboSchema';
+import type { CableTrayElement, Point2D, RaisedFloorZone, RoomSpace } from '../schema/kuboSchema';
 import { getCableTrayPreset } from './cableTrayCatalog';
 import { distance2D } from '../geometry/geometryEngine';
 
@@ -235,27 +235,55 @@ export function buildCableTray3DGroup(
   return group;
 }
 
-/**
- * Builds a 3D Modular Raised Technical Floor assembly (+150mm with 600x600mm tile grid seams & steel pedestals)
- */
-export function buildRaisedFloor3DAssembly(
-  room: RoomSpace,
-  baseY: number,
-  isSelected: boolean,
-  opacityOverride?: number
-): THREE.Group | null {
-  const rfH = room.raisedFloorHeight ?? 0;
-  if (rfH <= 0.01 || room.polygon.length < 3) return null;
+function pointInPolygon2D(pt: Point2D, poly: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    if (yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-9) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
 
-  const tileSize = Math.max(0.3, room.raisedFloorTileSize ?? 0.6);
+function buildRaisedFloorPolygon3D(opts: {
+  polygon: Point2D[];
+  height: number;
+  tileSize: number;
+  colorHex: number | string;
+  baseY: number;
+  isSelected: boolean;
+  translucentDeck?: boolean;
+  opacityOverride?: number;
+  userData: { kuboType: string; kuboId: string };
+}): THREE.Group | null {
+  const {
+    polygon,
+    height: rfH,
+    tileSize: rawTileSize,
+    colorHex,
+    baseY,
+    isSelected,
+    translucentDeck = false,
+    opacityOverride,
+    userData,
+  } = opts;
+  if (rfH <= 0.01 || polygon.length < 3) return null;
+
+  const tileSize = Math.max(0.3, rawTileSize || 0.6);
   const group = new THREE.Group();
-  const isFaded = opacityOverride !== undefined && opacityOverride < 0.99;
+  const baseOp = opacityOverride ?? 1;
+  const deckOp = translucentDeck ? Math.min(baseOp, 0.44) : baseOp;
+  const deckTransparent = deckOp < 0.99;
 
   // Build polygon shape in 3D ground coords (x, -y) for ExtrudeGeometry rotated -PI/2 around X
   const shape = new THREE.Shape();
-  shape.moveTo(room.polygon[0].x, -room.polygon[0].y);
-  for (let i = 1; i < room.polygon.length; i++) {
-    shape.lineTo(room.polygon[i].x, -room.polygon[i].y);
+  shape.moveTo(polygon[0].x, -polygon[0].y);
+  for (let i = 1; i < polygon.length; i++) {
+    shape.lineTo(polygon[i].x, -polygon[i].y);
   }
   shape.closePath();
 
@@ -265,42 +293,69 @@ export function buildRaisedFloor3DAssembly(
     bevelEnabled: false,
   });
   const slabMat = new THREE.MeshStandardMaterial({
-    color: isSelected ? 0x3b82f6 : 0xdbeafe,
-    roughness: 0.42,
-    metalness: 0.12,
-    transparent: isFaded,
-    opacity: opacityOverride ?? 1,
+    color: isSelected ? 0x3b82f6 : new THREE.Color(colorHex),
+    roughness: translucentDeck ? 0.25 : 0.42,
+    metalness: 0.14,
+    transparent: deckTransparent,
+    opacity: deckOp,
+    depthWrite: !translucentDeck,
   });
   const slabMesh = new THREE.Mesh(slabGeo, slabMat);
   slabMesh.rotation.x = -Math.PI / 2;
   slabMesh.position.y = baseY + rfH - panelThickness;
-  slabMesh.receiveShadow = !isFaded;
-  slabMesh.userData = { kuboType: 'room', kuboId: room.id };
+  slabMesh.receiveShadow = !deckTransparent;
+  slabMesh.userData = userData;
   group.add(slabMesh);
 
-  // Dark steel side skirt under perimeter of raised floor
-  const skirtGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: Math.max(0.02, rfH - panelThickness),
-    bevelEnabled: false,
-  });
-  const skirtMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.75,
-    metalness: 0.4,
-    transparent: true,
-    opacity: (opacityOverride ?? 1) * 0.55,
-  });
-  const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
-  skirtMesh.rotation.x = -Math.PI / 2;
-  skirtMesh.position.y = baseY;
-  group.add(skirtMesh);
+  // Perimeter dark steel fascia skirt (visible as thin edge trim in translucent mode, solid cavity skirt otherwise)
+  const cavityH = Math.max(0.02, rfH - panelThickness);
+  if (!translucentDeck) {
+    const skirtGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: cavityH,
+      bevelEnabled: false,
+    });
+    const skirtMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.75,
+      metalness: 0.4,
+      transparent: true,
+      opacity: baseOp * 0.52,
+    });
+    const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+    skirtMesh.rotation.x = -Math.PI / 2;
+    skirtMesh.position.y = baseY;
+    skirtMesh.userData = userData;
+    group.add(skirtMesh);
+  } else {
+    // Perimeter outline wireframe around deck edge so cutout shape reads crisply in X-Ray mode
+    const edgePts: number[] = [];
+    const topY = baseY + rfH + 0.004;
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
+      edgePts.push(a.x, topY, a.y, b.x, topY, b.y);
+      edgePts.push(a.x, baseY, a.y, a.x, topY, a.y);
+    }
+    const edgeGeo = new THREE.BufferGeometry();
+    edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePts, 3));
+    group.add(
+      new THREE.LineSegments(
+        edgeGeo,
+        new THREE.LineBasicMaterial({
+          color: isSelected ? 0x2563eb : 0x38bdf8,
+          transparent: true,
+          opacity: baseOp * 0.85,
+        })
+      )
+    );
+  }
 
-  // 600x600mm modular tile seam lines clipped to room polygon
+  // Compute bounding box for modular tile seam lines & galvanized steel pedestals
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const p of room.polygon) {
+  for (const p of polygon) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
@@ -310,13 +365,11 @@ export function buildRaisedFloor3DAssembly(
   const linePositions: number[] = [];
   const seamY = baseY + rfH + 0.004;
 
-  // Clip vertical & horizontal grid lines against polygon via ray-segment intersections
-  const poly = room.polygon;
   const clipHoriz = (gy: number) => {
     const xs: number[] = [];
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i];
-      const b = poly[(i + 1) % poly.length];
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
       if ((a.y <= gy && b.y > gy) || (b.y <= gy && a.y > gy)) {
         const t = (gy - a.y) / (b.y - a.y);
         xs.push(a.x + t * (b.x - a.x));
@@ -329,9 +382,9 @@ export function buildRaisedFloor3DAssembly(
   };
   const clipVert = (gx: number) => {
     const ys: number[] = [];
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i];
-      const b = poly[(i + 1) % poly.length];
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
       if ((a.x <= gx && b.x > gx) || (b.x <= gx && a.x > gx)) {
         const t = (gx - a.x) / (b.x - a.x);
         ys.push(a.y + t * (b.y - a.y));
@@ -343,10 +396,14 @@ export function buildRaisedFloor3DAssembly(
     }
   };
 
+  const xsGrid: number[] = [];
+  const ysGrid: number[] = [];
   for (let gx = Math.ceil(minX / tileSize) * tileSize; gx < maxX; gx += tileSize) {
+    xsGrid.push(gx);
     clipVert(gx);
   }
   for (let gy = Math.ceil(minY / tileSize) * tileSize; gy < maxY; gy += tileSize) {
+    ysGrid.push(gy);
     clipHoriz(gy);
   }
 
@@ -356,10 +413,96 @@ export function buildRaisedFloor3DAssembly(
     const lineMat = new THREE.LineBasicMaterial({
       color: isSelected ? 0x1d4ed8 : 0x64748b,
       transparent: true,
-      opacity: (opacityOverride ?? 1) * 0.52,
+      opacity: baseOp * (translucentDeck ? 0.65 : 0.52),
     });
     group.add(new THREE.LineSegments(lineGeo, lineMat));
   }
 
+  // Galvanized steel support pedestals at interior grid intersections (InstancedMesh for crisp 60fps performance)
+  if (cavityH >= 0.05 && xsGrid.length > 0 && ysGrid.length > 0) {
+    const pedCoords: Point2D[] = [];
+    for (const gx of xsGrid) {
+      for (const gy of ysGrid) {
+        if (pointInPolygon2D({ x: gx, y: gy }, polygon)) {
+          pedCoords.push({ x: gx, y: gy });
+        }
+      }
+    }
+    if (pedCoords.length > 0 && pedCoords.length <= 400) {
+      const pedMat = new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.35,
+        metalness: 0.78,
+        transparent: baseOp < 0.99,
+        opacity: baseOp * 0.9,
+      });
+      const postGeo = new THREE.CylinderGeometry(0.012, 0.014, cavityH, 6);
+      const posts = new THREE.InstancedMesh(postGeo, pedMat, pedCoords.length);
+      const baseGeo = new THREE.BoxGeometry(0.075, 0.008, 0.075);
+      const bases = new THREE.InstancedMesh(baseGeo, pedMat, pedCoords.length);
+      const dummy = new THREE.Object3D();
+      pedCoords.forEach((pt, idx) => {
+        dummy.position.set(pt.x, baseY + cavityH / 2, pt.y);
+        dummy.updateMatrix();
+        posts.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(pt.x, baseY + 0.004, pt.y);
+        dummy.updateMatrix();
+        bases.setMatrixAt(idx, dummy.matrix);
+      });
+      posts.instanceMatrix.needsUpdate = true;
+      bases.instanceMatrix.needsUpdate = true;
+      group.add(posts);
+      group.add(bases);
+    }
+  }
+
+  group.userData = userData;
   return group;
+}
+
+/**
+ * Builds a 3D Modular Raised Technical Floor assembly (+150..+450mm with 600x600mm tile seams & steel pedestals)
+ * for a RoomSpace that has raisedFloorHeight enabled.
+ */
+export function buildRaisedFloor3DAssembly(
+  room: RoomSpace,
+  baseY: number,
+  isSelected: boolean,
+  opacityOverride?: number
+): THREE.Group | null {
+  return buildRaisedFloorPolygon3D({
+    polygon: room.polygon,
+    height: room.raisedFloorHeight ?? 0,
+    tileSize: room.raisedFloorTileSize ?? 0.6,
+    colorHex: 0xdbeafe,
+    baseY,
+    isSelected,
+    translucentDeck: false,
+    opacityOverride,
+    userData: { kuboType: 'room', kuboId: room.id },
+  });
+}
+
+/**
+ * Builds a 3D Modular Raised Floor assembly for a user-drawn RaisedFloorZone
+ * (supports custom L-notched / doorway-cutout polygons, steel pedestals & translucent X-Ray deck).
+ */
+export function buildRaisedFloorZone3DGroup(
+  zone: RaisedFloorZone,
+  baseY: number,
+  isSelected: boolean,
+  opacityOverride?: number
+): THREE.Group | null {
+  return buildRaisedFloorPolygon3D({
+    polygon: zone.polygon,
+    height: zone.height,
+    tileSize: zone.tileSize,
+    colorHex: zone.color || '#DBEAFE',
+    baseY,
+    isSelected,
+    translucentDeck: Boolean(zone.translucentDeck),
+    opacityOverride: zone.phase === 'demolish' ? Math.min(opacityOverride ?? 1, 0.4) : opacityOverride,
+    userData: { kuboType: 'raised_floor', kuboId: zone.id },
+  });
 }
