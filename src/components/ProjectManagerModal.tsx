@@ -19,6 +19,7 @@ import {
   Server,
   Shield,
   Trash2,
+  TrendingUp,
   Upload,
   UserPlus,
   Users,
@@ -116,6 +117,7 @@ export const ProjectManagerModal: React.FC = () => {
     activeCloudBinding,
     clearActiveCloudBinding,
     setAuthModalOpen,
+    openTrackingModal,
     refreshCloudProjects,
     openCloudProject,
     saveCurrentProjectToCloud,
@@ -128,6 +130,7 @@ export const ProjectManagerModal: React.FC = () => {
       activeCloudBinding: s.activeCloudBinding,
       clearActiveCloudBinding: s.clearActiveCloudBinding,
       setAuthModalOpen: s.setAuthModalOpen,
+      openTrackingModal: s.openTrackingModal,
       refreshCloudProjects: s.refreshCloudProjects,
       openCloudProject: s.openCloudProject,
       saveCurrentProjectToCloud: s.saveCurrentProjectToCloud,
@@ -550,10 +553,15 @@ export const ProjectManagerModal: React.FC = () => {
                                     <Clock className="w-3 h-3" />
                                     {formatSavedTime(cp.updatedAt)}
                                   </span>
+                                  {cp.progressPercent !== null && cp.progressPercent !== undefined && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-bold">
+                                      Tiến độ: {cp.progressPercent}%
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
                                   disabled={cloudBusy}
@@ -574,6 +582,23 @@ export const ProjectManagerModal: React.FC = () => {
                                   className="h-8 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
                                 >
                                   Mở
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProjectModalMode(null);
+                                    openTrackingModal({
+                                      projectId: cp.id,
+                                      projectName: cp.name,
+                                      myRole: cp.myRole,
+                                      initialTab: 'drawings',
+                                    });
+                                  }}
+                                  title="Bản vẽ Hiện trạng / Dự tính / Hoàn công & Cập nhật tiến độ thi công"
+                                  className="h-8 px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-600 text-emerald-400 hover:text-white text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                                >
+                                  <TrendingUp className="w-3.5 h-3.5" />
+                                  <span>Bản vẽ & Tiến độ</span>
                                 </button>
                                 <button
                                   type="button"

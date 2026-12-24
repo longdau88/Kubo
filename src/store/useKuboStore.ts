@@ -767,6 +767,7 @@ interface KuboStoreState {
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
   electricalModalOpen: boolean;
+  materialTakeoffModalOpen: boolean;
   showTcvn9250Overlay: boolean;
   projectModalMode: 'new' | 'open' | null;
   rightPanelOpen: boolean;
@@ -808,6 +809,7 @@ interface KuboStoreState {
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
   setElectricalModalOpen: (open: boolean) => void;
+  setMaterialTakeoffModalOpen: (open: boolean) => void;
   toggleTcvn9250Overlay: () => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
   setRightPanelOpen: (open: boolean) => void;
@@ -1160,6 +1162,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     laserPanelOpen: false,
     scanModalOpen: false,
     electricalModalOpen: restoredSession?.electricalModalOpen ?? false,
+    materialTakeoffModalOpen: false,
     showTcvn9250Overlay: restoredSession?.showTcvn9250Overlay ?? false,
     projectModalMode: restoredSession?.projectModalMode ?? null,
     rightPanelOpen: restoredSession?.rightPanelOpen ?? true,
@@ -1304,6 +1307,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       }
       set({ electricalModalOpen: open });
     },
+    setMaterialTakeoffModalOpen: (open) => set({ materialTakeoffModalOpen: open }),
     toggleTcvn9250Overlay: () => set((s) => ({ showTcvn9250Overlay: !s.showTcvn9250Overlay })),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
     setRightPanelOpen: (open) => set({ rightPanelOpen: open }),

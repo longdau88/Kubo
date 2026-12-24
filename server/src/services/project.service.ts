@@ -14,6 +14,20 @@ import type {
   ShareLinkRow,
 } from '../repositories/project.repository.js';
 import type { UserRepository } from '../repositories/user.repository.js';
+import type {
+  DrawingDetailRow,
+  DrawingKind,
+  DrawingSummaryRow,
+  ProgressRow,
+  ProgressWorkItem,
+  TrackingRepository,
+} from '../repositories/tracking.repository.js';
+
+const DRAWING_KIND_LABELS: Record<DrawingKind, string> = {
+  as_is: 'Bản vẽ hiện trạng ban đầu',
+  design: 'Bản vẽ thiết kế dự kiến sau sửa chữa',
+  as_built: 'Bản vẽ hoàn công / thực tế thi công',
+};
 
 export interface ProjectDTO {
   id: string;
@@ -26,6 +40,7 @@ export interface ProjectDTO {
   version: number;
   myRole: ProjectRole;
   memberCount: number;
+  progressPercent: number | null;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -42,8 +57,13 @@ const ROLE_CAN_MANAGE_ACCESS: ProjectRole[] = ['owner'];
 export class ProjectService {
   constructor(
     private readonly projectRepo: ProjectRepository,
-    private readonly userRepo: UserRepository
+    private readonly userRepo: UserRepository,
+    private readonly trackingRepo?: TrackingRepository
   ) {}
+
+  private async latestPercent(projectId: string): Promise<number | null> {
+    return this.trackingRepo ? this.trackingRepo.getLatestPercent(projectId) : null;
+  }
 
   private isAdmin(actor: AccessTokenPayload): boolean {
     return actor.systemRole === 'super_admin' || actor.systemRole === 'org_admin';
@@ -98,6 +118,10 @@ export class ProjectService {
       version: Number(r.version),
       myRole: (r.member_role ?? (this.isAdmin(actor) ? 'owner' : 'viewer')) as ProjectRole,
       memberCount: Number(r.member_count ?? 1),
+      progressPercent:
+        r.progress_percent === null || r.progress_percent === undefined
+          ? null
+          : Number(r.progress_percent),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       deletedAt: r.deleted_at,
@@ -118,6 +142,7 @@ export class ProjectService {
       version: Number(project.version),
       myRole: role,
       memberCount: members.length,
+      progressPercent: await this.latestPercent(project.id),
       createdAt: project.created_at,
       updatedAt: project.updated_at,
       deletedAt: project.deleted_at,
@@ -165,6 +190,7 @@ export class ProjectService {
       version: Number(created.version),
       myRole: 'owner',
       memberCount: 1,
+      progressPercent: null,
       createdAt: created.created_at,
       updatedAt: created.updated_at,
       deletedAt: created.deleted_at,
@@ -226,6 +252,7 @@ export class ProjectService {
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,
+      progressPercent: await this.latestPercent(updated.id),
       createdAt: updated.created_at,
       updatedAt: updated.updated_at,
       deletedAt: updated.deleted_at,
@@ -312,6 +339,7 @@ export class ProjectService {
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,
+      progressPercent: await this.latestPercent(updated.id),
       createdAt: updated.created_at,
       updatedAt: updated.updated_at,
       deletedAt: updated.deleted_at,
@@ -543,6 +571,7 @@ export class ProjectService {
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,
+      progressPercent: await this.latestPercent(updated.id),
       createdAt: updated.created_at,
       updatedAt: updated.updated_at,
       deletedAt: updated.deleted_at,
@@ -634,5 +663,161 @@ export class ProjectService {
   async listAuditLogs(projectId: string, actor: AccessTokenPayload): Promise<AuditLogRow[]> {
     await this.resolveEffectiveRole(projectId, actor);
     return this.projectRepo.listAuditLogs(projectId, 50);
+  }
+
+  // --- PROJECT DRAWINGS (Hiện trạng / Thiết kế dự kiến / Hoàn công) ---
+  private requireTracking(): TrackingRepository {
+    if (!this.trackingRepo) {
+      throw new BadRequestError('Chưa bật mô-đun hồ sơ bản vẽ & tiến độ.');
+    }
+    return this.trackingRepo;
+  }
+
+  async listDrawings(
+    projectId: string,
+    actor: AccessTokenPayload
+  ): Promise<{ drawings: DrawingSummaryRow[]; myRole: ProjectRole }> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    const drawings = await this.requireTracking().listDrawings(project.id);
+    return { drawings, myRole: role };
+  }
+
+  async getDrawing(
+    projectId: string,
+    actor: AccessTokenPayload,
+    drawingId: string
+  ): Promise<DrawingDetailRow> {
+    const { project } = await this.resolveEffectiveRole(projectId, actor);
+    const drawing = await this.requireTracking().findDrawing(project.id, drawingId);
+    if (!drawing) throw new NotFoundError('Không tìm thấy bản vẽ.');
+    return drawing;
+  }
+
+  async createDrawing(
+    projectId: string,
+    actor: AccessTokenPayload,
+    input: {
+      kind: DrawingKind;
+      title: string;
+      description?: string;
+      fileName?: string;
+      mimeType?: string;
+      dataUrl?: string;
+      modelSnapshot?: Record<string, unknown>;
+    }
+  ): Promise<DrawingSummaryRow> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    if (input.kind === 'as_built') {
+      this.assertRole(role, ROLE_CAN_INSPECT_FIELD, 'tải bản vẽ hoàn công / thực tế thi công');
+    } else {
+      this.assertRole(role, ROLE_CAN_EDIT_MODEL, `tải ${DRAWING_KIND_LABELS[input.kind].toLowerCase()}`);
+    }
+    if (!input.dataUrl && !input.modelSnapshot) {
+      throw new BadRequestError('Cần đính kèm tệp bản vẽ (ảnh/PDF) hoặc mô hình Kubo.');
+    }
+    const created = await this.requireTracking().createDrawing({
+      projectId: project.id,
+      kind: input.kind,
+      title: input.title,
+      description: input.description ?? '',
+      fileName: input.fileName ?? null,
+      mimeType: input.dataUrl ? (input.mimeType ?? null) : null,
+      dataUrl: input.dataUrl ?? null,
+      modelSnapshot: input.modelSnapshot ?? null,
+      createdBy: actor.sub,
+    });
+    await this.projectRepo.recordAuditLog({
+      projectId: project.id,
+      actorId: actor.sub,
+      action: 'drawing.create',
+      diffMeta: { drawingId: created.id, kind: input.kind, title: input.title },
+    });
+    return created;
+  }
+
+  async deleteDrawing(projectId: string, actor: AccessTokenPayload, drawingId: string): Promise<void> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    const repo = this.requireTracking();
+    const drawing = await repo.findDrawing(project.id, drawingId);
+    if (!drawing) throw new NotFoundError('Không tìm thấy bản vẽ.');
+    const isCreator = drawing.created_by === actor.sub;
+    if (role !== 'owner' && !(isCreator && role !== 'viewer')) {
+      throw new ForbiddenError('Chỉ Chủ dự án hoặc người tải lên mới được xóa bản vẽ này.');
+    }
+    await repo.deleteDrawing(project.id, drawingId);
+    await this.projectRepo.recordAuditLog({
+      projectId: project.id,
+      actorId: actor.sub,
+      action: 'drawing.delete',
+      diffMeta: { drawingId, kind: drawing.kind, title: drawing.title },
+    });
+  }
+
+  // --- CONSTRUCTION PROGRESS (Nhật ký tiến độ thi công) ---
+  async listProgress(
+    projectId: string,
+    actor: AccessTokenPayload
+  ): Promise<{ updates: ProgressRow[]; myRole: ProjectRole; progressPercent: number | null }> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    const updates = await this.requireTracking().listProgress(project.id);
+    return { updates, myRole: role, progressPercent: updates[0]?.percent ?? null };
+  }
+
+  async createProgress(
+    projectId: string,
+    actor: AccessTokenPayload,
+    input: {
+      title: string;
+      note?: string;
+      percent: number;
+      workItems?: ProgressWorkItem[];
+      photos?: string[];
+      drawingId?: string;
+    }
+  ): Promise<ProgressRow> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    this.assertRole(role, ROLE_CAN_INSPECT_FIELD, 'cập nhật tiến độ thi công');
+    const repo = this.requireTracking();
+    if (input.drawingId) {
+      const drawing = await repo.findDrawing(project.id, input.drawingId);
+      if (!drawing) throw new BadRequestError('Bản vẽ đính kèm không thuộc dự án này.');
+    }
+    const created = await repo.createProgress({
+      projectId: project.id,
+      title: input.title,
+      note: input.note ?? '',
+      percent: Math.max(0, Math.min(100, input.percent)),
+      workItems: (input.workItems ?? []).map((w) => ({
+        name: w.name,
+        percent: Math.max(0, Math.min(100, Math.round(w.percent))),
+      })),
+      photos: input.photos ?? [],
+      drawingId: input.drawingId ?? null,
+      createdBy: actor.sub,
+    });
+    await this.projectRepo.recordAuditLog({
+      projectId: project.id,
+      actorId: actor.sub,
+      action: 'progress.create',
+      diffMeta: { progressId: created.id, percent: created.percent, title: created.title },
+    });
+    return created;
+  }
+
+  async deleteProgress(projectId: string, actor: AccessTokenPayload, progressId: string): Promise<void> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    const repo = this.requireTracking();
+    const entry = await repo.findProgress(project.id, progressId);
+    if (!entry) throw new NotFoundError('Không tìm thấy bản cập nhật tiến độ.');
+    if (role !== 'owner' && entry.created_by !== actor.sub) {
+      throw new ForbiddenError('Chỉ Chủ dự án hoặc người cập nhật mới được xóa mục tiến độ này.');
+    }
+    await repo.deleteProgress(project.id, progressId);
+    await this.projectRepo.recordAuditLog({
+      projectId: project.id,
+      actorId: actor.sub,
+      action: 'progress.delete',
+      diffMeta: { progressId, percent: entry.percent, title: entry.title },
+    });
   }
 }

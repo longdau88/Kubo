@@ -91,6 +91,34 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_audit_proj ON audit_logs(project_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS project_drawings (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      file_name TEXT,
+      mime_type TEXT,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      data_url TEXT,
+      model_snapshot ${jsonType},
+      created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_drawings_proj ON project_drawings(project_id, kind, created_at)`,
+    `CREATE TABLE IF NOT EXISTS project_progress (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      percent INTEGER NOT NULL DEFAULT 0,
+      work_items ${jsonType},
+      photos ${jsonType},
+      drawing_id TEXT,
+      created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_progress_proj ON project_progress(project_id, created_at)`,
   ];
 
   for (const stmt of ddlStatements) {

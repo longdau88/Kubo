@@ -23,6 +23,7 @@ export interface ProjectRow {
 export interface ProjectSummaryRow extends Omit<ProjectRow, 'payload'> {
   member_role: ProjectRole | null;
   member_count?: number;
+  progress_percent?: number | string | null;
 }
 
 export interface ProjectMemberRow {
@@ -92,7 +93,8 @@ export class ProjectRepository {
         `SELECT p.id, p.org_id, p.created_by, p.code, p.name, p.client_name, p.address,
                 p.status, p.version, p.created_at, p.updated_at, p.deleted_at,
                 pm.role AS member_role,
-                (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count
+                (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count,
+                (SELECT pr.percent FROM project_progress pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS progress_percent
          FROM projects p
          LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
          WHERE p.org_id = $2 AND ${delFilter}
@@ -105,7 +107,8 @@ export class ProjectRepository {
       `SELECT p.id, p.org_id, p.created_by, p.code, p.name, p.client_name, p.address,
               p.status, p.version, p.created_at, p.updated_at, p.deleted_at,
               pm.role AS member_role,
-              (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count
+              (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count,
+              (SELECT pr.percent FROM project_progress pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS progress_percent
        FROM projects p
        INNER JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
        WHERE p.org_id = $2 AND ${delFilter}

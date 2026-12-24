@@ -17,6 +17,7 @@ import {
   Lock,
   MapPin,
   Maximize2,
+  Package,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -126,6 +127,7 @@ export const InspectorBOQPanel: React.FC = () => {
     updateRaisedFloor,
     deleteRaisedFloor,
     updateMaterialPrice,
+    setMaterialTakeoffModalOpen,
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
@@ -168,6 +170,7 @@ export const InspectorBOQPanel: React.FC = () => {
       updateRaisedFloor: s.updateRaisedFloor,
       deleteRaisedFloor: s.deleteRaisedFloor,
       updateMaterialPrice: s.updateMaterialPrice,
+      setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
       showToast: s.showToast,
     }))
   );
@@ -343,6 +346,28 @@ export const InspectorBOQPanel: React.FC = () => {
                 <span className="font-mono font-semibold">{boq.lineItems.length} hạng mục</span>
               </div>
             </div>
+
+            {/* Detailed Material Takeoff & Statistics Export CTA */}
+            <button
+              type="button"
+              onClick={() => setMaterialTakeoffModalOpen(true)}
+              className="w-full p-3 rounded-xl border border-emerald-500/45 bg-emerald-500/12 hover:bg-emerald-600 text-emerald-400 hover:text-white transition-all flex items-center justify-between gap-2 cursor-pointer group"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 text-left">
+                <Package className="w-4 h-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">
+                    Tính khối lượng Vật tư & Xuất thống kê
+                  </div>
+                  <div className="text-[10px] opacity-80 truncate">
+                    Gạch, xi măng, sơn, cáp... • Xuất Excel, CSV, PDF, JSON
+                  </div>
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 group-hover:bg-white/20 text-[10px] font-bold shrink-0">
+                Mở BOM
+              </span>
+            </button>
 
             {/* 4 Key Architectural Takeoff KPIs */}
             <div className="grid grid-cols-2 gap-2">

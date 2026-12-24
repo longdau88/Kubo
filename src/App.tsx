@@ -51,6 +51,15 @@ const ElectricalPanelModal = lazy(() =>
 const AuthModal = lazy(() =>
   import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
 );
+const AdminConsoleModal = lazy(() =>
+  import('./components/AdminConsoleModal').then((m) => ({ default: m.AdminConsoleModal }))
+);
+const ProjectTrackingModal = lazy(() =>
+  import('./components/ProjectTrackingModal').then((m) => ({ default: m.ProjectTrackingModal }))
+);
+const MaterialTakeoffModal = lazy(() =>
+  import('./components/MaterialTakeoffModal').then((m) => ({ default: m.MaterialTakeoffModal }))
+);
 
 export const App: React.FC = () => {
   const {
@@ -63,6 +72,7 @@ export const App: React.FC = () => {
     importModelModalOpen,
     floorplanImportModalOpen,
     electricalModalOpen,
+    materialTakeoffModalOpen,
     underlayPanelOpen,
     siteUnderlayModalOpen,
     undo,
@@ -80,6 +90,7 @@ export const App: React.FC = () => {
       importModelModalOpen: s.importModelModalOpen,
       floorplanImportModalOpen: s.floorplanImportModalOpen,
       electricalModalOpen: s.electricalModalOpen,
+      materialTakeoffModalOpen: s.materialTakeoffModalOpen,
       underlayPanelOpen: s.underlayPanelOpen,
       siteUnderlayModalOpen: s.siteUnderlayModalOpen,
       undo: s.undo,
@@ -89,8 +100,14 @@ export const App: React.FC = () => {
     }))
   );
 
-  const authModalOpen = useAuthStore((s) => s.authModalOpen);
-  const hydrateSession = useAuthStore((s) => s.hydrateSession);
+  const { authModalOpen, adminModalOpen, trackingTarget, hydrateSession } = useAuthStore(
+    useShallow((s) => ({
+      authModalOpen: s.authModalOpen,
+      adminModalOpen: s.adminModalOpen,
+      trackingTarget: s.trackingTarget,
+      hydrateSession: s.hydrateSession,
+    }))
+  );
 
   useEffect(() => {
     void hydrateSession();
@@ -130,7 +147,10 @@ export const App: React.FC = () => {
         modalState.importModelModalOpen ||
         modalState.floorplanImportModalOpen ||
         modalState.electricalModalOpen ||
+        modalState.materialTakeoffModalOpen ||
         useAuthStore.getState().authModalOpen ||
+        useAuthStore.getState().adminModalOpen ||
+        Boolean(useAuthStore.getState().trackingTarget) ||
         Boolean(document.querySelector('[role="dialog"]'));
       if (hasOpenModal) {
         return;
@@ -372,7 +392,10 @@ export const App: React.FC = () => {
           {importModelModalOpen && <ImportModelModal />}
           {floorplanImportModalOpen && <FloorplanImportModal />}
           {electricalModalOpen && <ElectricalPanelModal />}
+          {materialTakeoffModalOpen && <MaterialTakeoffModal />}
           {authModalOpen && <AuthModal />}
+          {adminModalOpen && <AdminConsoleModal />}
+          {trackingTarget && <ProjectTrackingModal />}
           {underlayPanelOpen && <BlueprintUnderlayPanel />}
           {siteUnderlayModalOpen && <SiteUnderlayModal />}
         </Suspense>

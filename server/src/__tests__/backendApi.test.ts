@@ -348,4 +348,194 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
       .set('Authorization', `Bearer ${adminToken}`);
     expect(adminRemoveOwner.status).toBe(403);
   });
+
+  it('supports project drawings (as_is / design / as_built) and construction progress tracking with RBAC', async () => {
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+    // Editor can upload as_is and design drawings
+    const asIsRes = await request(app)
+      .post(`/api/v1/projects/${projectId}/drawings`)
+      .set('Authorization', `Bearer ${editorToken}`)
+      .send({
+        kind: 'as_is',
+        title: 'Bản vẽ hiện trạng tầng 1',
+        description: 'Khảo sát trước thi công',
+        fileName: 'hien-trang.png',
+        mimeType: 'image/png',
+        dataUrl: tinyPngDataUrl,
+      });
+    expect(asIsRes.status).toBe(201);
+    const asIsId = asIsRes.body.data.drawing.id as string;
+
+    const designRes = await request(app)
+      .post(`/api/v1/projects/${projectId}/drawings`)
+      .set('Authorization', `Bearer ${editorToken}`)
+      .send({
+        kind: 'design',
+        title: 'Bản vẽ thiết kế dự tính PA1',
+        modelSnapshot: SAMPLE_PAYLOAD,
+      });
+    expect(designRes.status).toBe(201);
+
+    // Field inspector cannot upload design drawing, but CAN upload as_built & progress updates
+    const inspectorDesignFail = await request(app)
+      .post(`/api/v1/projects/${projectId}/drawings`)
+      .set('Authorization', `Bearer ${inspectorToken}`)
+      .send({
+        kind: 'design',
+        title: 'Không được phép',
+        fileName: 'x.png',
+        mimeType: 'image/png',
+        dataUrl: tinyPngDataUrl,
+      });
+    expect(inspectorDesignFail.status).toBe(403);
+
+    const inspectorAsBuiltOk = await request(app)
+      .post(`/api/v1/projects/${projectId}/drawings`)
+      .set('Authorization', `Bearer ${inspectorToken}`)
+      .send({
+        kind: 'as_built',
+        title: 'Bản vẽ hoàn công đợt 1',
+        fileName: 'hoan-cong.png',
+        mimeType: 'image/png',
+        dataUrl: tinyPngDataUrl,
+      });
+    expect(inspectorAsBuiltOk.status).toBe(201);
+
+    // Viewer cannot upload drawings or post progress, but CAN view both
+    const viewerProgFail = await request(app)
+      .post(`/api/v1/projects/${projectId}/progress`)
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ title: 'Viewer spam', percent: 50 });
+    expect(viewerProgFail.status).toBe(403);
+
+    const progCreate = await request(app)
+      .post(`/api/v1/projects/${projectId}/progress`)
+      .set('Authorization', `Bearer ${inspectorToken}`)
+      .send({
+        title: 'Thi công xong phần xây trát & đi ống MEP',
+        note: 'Đạt tiến độ tuần 1',
+        percent: 45,
+        workItems: [
+          { name: 'Xây trát tường', percent: 80 },
+          { name: 'Điện nước MEP', percent: 30 },
+        ],
+        photos: [tinyPngDataUrl],
+        drawingId: asIsId,
+      });
+    expect(progCreate.status).toBe(201);
+
+    const viewerListDrawings = await request(app)
+      .get(`/api/v1/projects/${projectId}/drawings`)
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(viewerListDrawings.status).toBe(200);
+    expect(viewerListDrawings.body.data.drawings.length).toBeGreaterThanOrEqual(3);
+
+    const viewerListProg = await request(app)
+      .get(`/api/v1/projects/${projectId}/progress`)
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(viewerListProg.status).toBe(200);
+    expect(viewerListProg.body.data.progressPercent).toBe(45);
+    expect(viewerListProg.body.data.updates[0].work_items.length).toBe(2);
+  });
+
+  it('supports logged-in user password change and Admin governance endpoints', async () => {
+    // Non-admin blocked from /admin/*
+    const nonAdminStats = await request(app)
+      .get('/api/v1/admin/stats')
+      .set('Authorization', `Bearer ${editorToken}`);
+    expect(nonAdminStats.status).toBe(403);
+
+    // Admin dashboard stats, projects list, audit logs
+    const statsRes = await request(app)
+      .get('/api/v1/admin/stats')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.body.data.stats.users.total).toBeGreaterThanOrEqual(4);
+    expect(statsRes.body.data.stats.drawings).toBeGreaterThanOrEqual(3);
+    expect(statsRes.body.data.stats.progressUpdates).toBeGreaterThanOrEqual(1);
+
+    const adminProjs = await request(app)
+      .get('/api/v1/admin/projects?includeDeleted=true')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminProjs.status).toBe(200);
+    expect(adminProjs.body.data.projects.length).toBeGreaterThanOrEqual(1);
+
+    const adminLogs = await request(app)
+      .get('/api/v1/admin/audit-logs?limit=50')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminLogs.status).toBe(200);
+    expect(adminLogs.body.data.logs.length).toBeGreaterThanOrEqual(1);
+
+    // Admin permanent delete requires soft-delete first
+    const tempProjRes = await request(app)
+      .post('/api/v1/projects')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Dự án tạm để xóa vĩnh viễn', payload: SAMPLE_PAYLOAD });
+    const tempProjId = tempProjRes.body.data.project.id as string;
+
+    const purgeActiveFail = await request(app)
+      .delete(`/api/v1/admin/projects/${tempProjId}/permanent`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(purgeActiveFail.status).toBe(400);
+
+    await request(app)
+      .delete(`/api/v1/projects/${tempProjId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    const purgeTrashedOk = await request(app)
+      .delete(`/api/v1/admin/projects/${tempProjId}/permanent`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(purgeTrashedOk.status).toBe(200);
+
+    // Logged-in user changes their own password
+    const wrongOldPw = await request(app)
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ currentPassword: 'WrongPassword1', newPassword: 'NewViewer@2026' });
+    expect(wrongOldPw.status).toBe(400);
+
+    const changePwOk = await request(app)
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ currentPassword: 'Password123', newPassword: 'NewViewer@2026' });
+    expect(changePwOk.status).toBe(200);
+
+    const oldLoginFail = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'viewer@kubo.vn', password: 'Password123' });
+    expect(oldLoginFail.status).toBe(401);
+
+    const newLoginOk = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'viewer@kubo.vn', password: 'NewViewer@2026' });
+    expect(newLoginOk.status).toBe(200);
+
+    // Self-registered user appears immediately in Admin registered accounts list (/admin/users) with session & audit info
+    const selfRegRes = await request(app).post('/api/v1/auth/register').send({
+      email: 'newguest@kubo.vn',
+      password: 'GuestPassword123',
+      fullName: 'Khách Đăng Ký Mới',
+    });
+    expect(selfRegRes.status).toBe(201);
+
+    const adminUsersRes = await request(app)
+      .get('/api/v1/admin/users')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminUsersRes.status).toBe(200);
+    const regRow = adminUsersRes.body.data.users.find(
+      (u: { email: string }) => u.email === 'newguest@kubo.vn'
+    );
+    expect(regRow).toBeDefined();
+    expect(regRow.fullName).toBe('Khách Đăng Ký Mới');
+    expect(regRow.activeSessionCount).toBeGreaterThanOrEqual(1);
+    expect(regRow.lastLoginAt).toBeTruthy();
+
+    // Non-admin blocked from /admin/users
+    const nonAdminUsers = await request(app)
+      .get('/api/v1/admin/users')
+      .set('Authorization', `Bearer ${editorToken}`);
+    expect(nonAdminUsers.status).toBe(403);
+  });
 });

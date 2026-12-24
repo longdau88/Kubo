@@ -2,12 +2,16 @@ import { Router, type RequestHandler } from 'express';
 import type { ProjectController } from '../controllers/project.controller.js';
 import { validateBody, validateParams } from '../middlewares/validate.middleware.js';
 import {
+  createDrawingSchema,
+  createProgressSchema,
   createProjectSchema,
   createRevisionSchema,
   createShareLinkSchema,
   fieldInspectionPatchSchema,
+  projectDrawingParamSchema,
   projectIdParamSchema,
   projectMemberParamSchema,
+  projectProgressParamSchema,
   projectRevisionParamSchema,
   updateMemberRoleSchema,
   updateProjectSchema,
@@ -86,6 +90,39 @@ export function createProjectRouter(
 
   // Audit Logs
   router.get('/:id/audit-logs', validateParams(projectIdParamSchema), controller.listAuditLogs);
+
+  // Drawing dossier (Hiện trạng / Thiết kế dự kiến / Hoàn công)
+  router.get('/:id/drawings', validateParams(projectIdParamSchema), controller.listDrawings);
+  router.post(
+    '/:id/drawings',
+    validateParams(projectIdParamSchema),
+    validateBody(createDrawingSchema),
+    controller.createDrawing
+  );
+  router.get(
+    '/:id/drawings/:drawingId',
+    validateParams(projectDrawingParamSchema),
+    controller.getDrawing
+  );
+  router.delete(
+    '/:id/drawings/:drawingId',
+    validateParams(projectDrawingParamSchema),
+    controller.deleteDrawing
+  );
+
+  // Construction progress timeline (Nhật ký tiến độ thi công)
+  router.get('/:id/progress', validateParams(projectIdParamSchema), controller.listProgress);
+  router.post(
+    '/:id/progress',
+    validateParams(projectIdParamSchema),
+    validateBody(createProgressSchema),
+    controller.createProgress
+  );
+  router.delete(
+    '/:id/progress/:progressId',
+    validateParams(projectProgressParamSchema),
+    controller.deleteProgress
+  );
 
   return router;
 }

@@ -27,17 +27,30 @@ interface PersistedAuthSession {
   savedAt: string;
 }
 
+export interface TrackingModalTarget {
+  projectId: string;
+  projectName: string;
+  myRole: ProjectRole;
+  initialTab?: 'drawings' | 'progress';
+}
+
 interface AuthStoreState {
   user: CloudUser | null;
   accessToken: string | null;
   hydrated: boolean;
   authModalOpen: boolean;
+  adminModalOpen: boolean;
+  trackingTarget: TrackingModalTarget | null;
   cloudProjects: CloudProjectSummary[];
   cloudLoading: boolean;
   activeCloudBinding: ActiveCloudBinding | null;
 
   setAuthModalOpen: (open: boolean) => void;
+  setAdminModalOpen: (open: boolean) => void;
+  openTrackingModal: (target: TrackingModalTarget) => void;
+  closeTrackingModal: () => void;
   clearActiveCloudBinding: () => void;
+  clearSessionAfterPasswordChange: () => void;
   hydrateSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, fullName: string) => Promise<void>;
@@ -146,15 +159,33 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     accessToken: initialPersistedSession?.accessToken ?? null,
     hydrated: false,
     authModalOpen: false,
+    adminModalOpen: false,
+    trackingTarget: null,
     cloudProjects: [],
     cloudLoading: false,
     activeCloudBinding: initialPersistedSession?.activeCloudBinding ?? null,
 
     setAuthModalOpen: (open) => set({ authModalOpen: open }),
+    setAdminModalOpen: (open) => set({ adminModalOpen: open }),
+    openTrackingModal: (target) => set({ trackingTarget: target }),
+    closeTrackingModal: () => set({ trackingTarget: null }),
     clearActiveCloudBinding: () => {
       const { user, accessToken } = get();
       savePersistedAuthSession(user, accessToken, null);
       set({ activeCloudBinding: null });
+    },
+    clearSessionAfterPasswordChange: () => {
+      setApiAccessToken(null);
+      setSessionHint(false);
+      savePersistedAuthSession(null, null, null);
+      set({
+        user: null,
+        accessToken: null,
+        cloudProjects: [],
+        activeCloudBinding: null,
+        adminModalOpen: false,
+        trackingTarget: null,
+      });
     },
 
     hydrateSession: async () => {
@@ -292,6 +323,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         accessToken: null,
         cloudProjects: [],
         activeCloudBinding: null,
+        adminModalOpen: false,
+        trackingTarget: null,
       });
       useKuboStore.getState().showToast('Đã đăng xuất khỏi tài khoản Cloud');
     },

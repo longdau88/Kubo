@@ -223,4 +223,87 @@ export class ProjectController {
       next(err);
     }
   };
+
+  listDrawings = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await this.projectService.listDrawings(String(req.params.id), req.authUser!);
+      sendSuccess(res, result, 'Danh sách hồ sơ bản vẽ dự án');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  getDrawing = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const drawing = await this.projectService.getDrawing(
+        String(req.params.id),
+        req.authUser!,
+        String(req.params.drawingId)
+      );
+      sendSuccess(res, { drawing }, 'Tải bản vẽ thành công');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  createDrawing = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const drawing = await this.projectService.createDrawing(
+        String(req.params.id),
+        req.authUser!,
+        req.body
+      );
+      sendSuccess(res, { drawing }, 'Đã thêm bản vẽ vào hồ sơ dự án', 201);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  deleteDrawing = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      await this.projectService.deleteDrawing(
+        String(req.params.id),
+        req.authUser!,
+        String(req.params.drawingId)
+      );
+      sendSuccess(res, null, 'Đã xóa bản vẽ khỏi hồ sơ dự án');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  listProgress = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await this.projectService.listProgress(String(req.params.id), req.authUser!);
+      sendSuccess(res, result, 'Nhật ký tiến độ thi công');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  createProgress = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const update = await this.projectService.createProgress(
+        String(req.params.id),
+        req.authUser!,
+        req.body
+      );
+      sendSuccess(res, { update }, 'Đã cập nhật tiến độ thi công', 201);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  deleteProgress = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      await this.projectService.deleteProgress(
+        String(req.params.id),
+        req.authUser!,
+        String(req.params.progressId)
+      );
+      sendSuccess(res, null, 'Đã xóa mục cập nhật tiến độ');
+    } catch (err) {
+      next(err);
+    }
+  };
 }

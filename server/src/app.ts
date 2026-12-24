@@ -6,14 +6,19 @@ import type { AppEnv } from './config/env.js';
 import type { DbClient } from './db/database.js';
 import { UserRepository } from './repositories/user.repository.js';
 import { ProjectRepository } from './repositories/project.repository.js';
+import { TrackingRepository } from './repositories/tracking.repository.js';
+import { AdminRepository } from './repositories/admin.repository.js';
 import { AuthService } from './services/auth.service.js';
 import { ProjectService } from './services/project.service.js';
+import { AdminService } from './services/admin.service.js';
 import { AuthController } from './controllers/auth.controller.js';
 import { ProjectController } from './controllers/project.controller.js';
+import { AdminController } from './controllers/admin.controller.js';
 import { createRequireAuth } from './middlewares/auth.middleware.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 import { createAuthRouter, createUsersRouter } from './routers/auth.router.js';
 import { createProjectRouter, createPublicShareRouter } from './routers/project.router.js';
+import { createAdminRouter } from './routers/admin.router.js';
 import { sendSuccess } from './utils/apiResponse.js';
 
 export function createApp(db: DbClient, cfg: AppEnv): Express {
@@ -74,15 +79,20 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
   // Dependency Injection (Repositories -> Services -> Controllers -> Routers)
   const userRepo = new UserRepository(db);
   const projectRepo = new ProjectRepository(db);
+  const trackingRepo = new TrackingRepository(db);
+  const adminRepo = new AdminRepository(db);
   const authService = new AuthService(userRepo, cfg);
-  const projectService = new ProjectService(projectRepo, userRepo);
+  const projectService = new ProjectService(projectRepo, userRepo, trackingRepo);
+  const adminService = new AdminService(adminRepo, userRepo);
   const authController = new AuthController(authService, cfg);
   const projectController = new ProjectController(projectService);
+  const adminController = new AdminController(adminService);
   const requireAuth = createRequireAuth(cfg);
 
   app.use('/api/v1/auth', createAuthRouter(authController, requireAuth));
   app.use('/api/v1/users', createUsersRouter(authController, requireAuth));
   app.use('/api/v1/projects', createProjectRouter(projectController, requireAuth));
+  app.use('/api/v1/admin', createAdminRouter(adminController, requireAuth));
   app.use('/api/v1/share', createPublicShareRouter(projectController));
 
   // Centralized 404 & Error Handler

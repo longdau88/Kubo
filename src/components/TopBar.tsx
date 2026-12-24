@@ -11,15 +11,18 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FolderOpen,
+  LayoutDashboard,
   LayoutGrid,
   LogIn,
   Map as MapIcon,
   Moon,
+  Package,
   PanelRightClose,
   PanelRightOpen,
   Redo2,
   Save,
   Sun,
+  TrendingUp,
   Undo2,
   Upload,
   User as UserIcon,
@@ -64,6 +67,7 @@ export const TopBar: React.FC = () => {
     setProjectModalMode,
     setImportModelModalOpen,
     setFloorplanImportModalOpen,
+    setMaterialTakeoffModalOpen,
     rightPanelOpen,
     toggleRightPanel,
     setMobileSheetOpen,
@@ -92,6 +96,7 @@ export const TopBar: React.FC = () => {
       setProjectModalMode: s.setProjectModalMode,
       setImportModelModalOpen: s.setImportModelModalOpen,
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
+      setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
       setMobileSheetOpen: s.setMobileSheetOpen,
@@ -102,13 +107,17 @@ export const TopBar: React.FC = () => {
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
-  const { user, activeCloudBinding, setAuthModalOpen } = useAuthStore(
-    useShallow((s) => ({
-      user: s.user,
-      activeCloudBinding: s.activeCloudBinding,
-      setAuthModalOpen: s.setAuthModalOpen,
-    }))
-  );
+  const { user, activeCloudBinding, setAuthModalOpen, setAdminModalOpen, openTrackingModal } =
+    useAuthStore(
+      useShallow((s) => ({
+        user: s.user,
+        activeCloudBinding: s.activeCloudBinding,
+        setAuthModalOpen: s.setAuthModalOpen,
+        setAdminModalOpen: s.setAdminModalOpen,
+        openTrackingModal: s.openTrackingModal,
+      }))
+    );
+  const isAdmin = user?.systemRole === 'org_admin' || user?.systemRole === 'super_admin';
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const slug =
@@ -291,8 +300,22 @@ export const TopBar: React.FC = () => {
 
                 <div className="h-px bg-surface-border my-1" />
                 <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
-                  Xuất hồ sơ kỹ thuật
+                  Xuất hồ sơ kỹ thuật & Thống kê
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setMaterialTakeoffModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold text-emerald-400 hover:bg-emerald-500/12 cursor-pointer text-left"
+                >
+                  <Package className="w-4 h-4 text-emerald-400" />
+                  <div>
+                    <div>Tính toán Khối lượng Vật tư (BOM)</div>
+                    <div className="text-[10px] text-ink-muted">Định mức, hao hụt & Xuất Excel / CSV / PDF / JSON</div>
+                  </div>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportDXF}
@@ -420,29 +443,59 @@ export const TopBar: React.FC = () => {
       {/* RIGHT ZONE: Cloud Account + Unit + Sunlight Mode (sm+) + Desktop Right Panel Toggle + Mobile BOQ */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {activeCloudBinding && (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                openTrackingModal({
+                  projectId: activeCloudBinding.cloudId,
+                  projectName: activeCloudBinding.projectName,
+                  myRole: activeCloudBinding.myRole,
+                  initialTab: 'progress',
+                })
+              }
+              title="Hồ sơ bản vẽ Hiện trạng / Dự tính / Hoàn công & Cập nhật tiến độ thi công"
+              className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-emerald-500/45 bg-emerald-500/12 hover:bg-emerald-600 text-emerald-400 hover:text-white text-xs font-semibold cursor-pointer transition-all"
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Bản vẽ & Tiến độ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProjectModalMode('open')}
+              title={`Dự án Cloud v${activeCloudBinding.version} — Vai trò: ${activeCloudBinding.myRole}`}
+              className={`hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                activeCloudBinding.myRole === 'viewer'
+                  ? 'border-slate-500/40 bg-slate-500/15 text-slate-300'
+                  : activeCloudBinding.myRole === 'field_inspector'
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>
+                v{activeCloudBinding.version} •{' '}
+                {activeCloudBinding.myRole === 'owner'
+                  ? 'Chủ dự án'
+                  : activeCloudBinding.myRole === 'editor'
+                    ? 'Chỉnh sửa'
+                    : activeCloudBinding.myRole === 'field_inspector'
+                      ? 'Giám sát'
+                      : 'Chỉ xem'}
+              </span>
+            </button>
+          </>
+        )}
+
+        {isAdmin && (
           <button
             type="button"
-            onClick={() => setProjectModalMode('open')}
-            title={`Dự án Cloud v${activeCloudBinding.version} — Vai trò: ${activeCloudBinding.myRole}`}
-            className={`hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-              activeCloudBinding.myRole === 'viewer'
-                ? 'border-slate-500/40 bg-slate-500/15 text-slate-300'
-                : activeCloudBinding.myRole === 'field_inspector'
-                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
-                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-            }`}
+            onClick={() => setAdminModalOpen(true)}
+            title="Mở Bảng Quản trị Admin (Nhân sự, Dự án, Audit Logs)"
+            className="h-8 px-2.5 rounded-lg border border-amber-500/45 bg-amber-500/12 text-amber-400 hover:bg-amber-600 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
           >
-            <Cloud className="w-3.5 h-3.5" />
-            <span>
-              v{activeCloudBinding.version} •{' '}
-              {activeCloudBinding.myRole === 'owner'
-                ? 'Chủ dự án'
-                : activeCloudBinding.myRole === 'editor'
-                  ? 'Chỉnh sửa'
-                  : activeCloudBinding.myRole === 'field_inspector'
-                    ? 'Giám sát'
-                    : 'Chỉ xem'}
-            </span>
+            <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Admin</span>
           </button>
         )}
 

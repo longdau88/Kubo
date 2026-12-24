@@ -98,6 +98,10 @@ export class AuthService {
       fullName: input.fullName,
       systemRole: 'member',
     });
+    await this.userRepo.recordAuthAudit(created.id, 'auth.register', {
+      email: created.email,
+      fullName: created.full_name,
+    });
     return this.issueSession(created);
   }
 

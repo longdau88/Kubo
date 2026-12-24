@@ -173,4 +173,18 @@ export class UserRepository {
       [new Date().toISOString(), userId]
     );
   }
+
+  async recordAuthAudit(actorId: string, action: string, diffMeta?: Record<string, unknown>): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO audit_logs (id, project_id, actor_id, action, diff_meta, created_at)
+       VALUES ($1, NULL, $2, $3, $4, $5)`,
+      [
+        crypto.randomUUID(),
+        actorId,
+        action,
+        diffMeta ? JSON.stringify(diffMeta) : null,
+        new Date().toISOString(),
+      ]
+    );
+  }
 }

@@ -23,6 +23,7 @@ export interface CloudProjectSummary {
   version: number;
   myRole: ProjectRole;
   memberCount: number;
+  progressPercent?: number | null;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -59,6 +60,109 @@ export interface CloudShareLink {
   token: string;
   pin_hash: string | null;
   expires_at: string | null;
+  created_at: string;
+}
+
+export type CloudDrawingKind = 'as_is' | 'design' | 'as_built';
+
+export interface CloudDrawingSummary {
+  id: string;
+  project_id: string;
+  kind: CloudDrawingKind;
+  title: string;
+  description: string;
+  file_name: string | null;
+  mime_type: string | null;
+  file_size: number;
+  has_file: boolean;
+  has_model: boolean;
+  created_by: string;
+  created_at: string;
+  author_name?: string | null;
+}
+
+export interface CloudDrawingDetail extends CloudDrawingSummary {
+  data_url: string | null;
+  model_snapshot: Record<string, unknown> | null;
+}
+
+export interface CloudProgressWorkItem {
+  name: string;
+  percent: number;
+}
+
+export interface CloudProgressUpdate {
+  id: string;
+  project_id: string;
+  title: string;
+  note: string;
+  percent: number;
+  work_items: CloudProgressWorkItem[];
+  photos: string[];
+  drawing_id: string | null;
+  created_by: string;
+  created_at: string;
+  author_name?: string | null;
+  author_email?: string | null;
+}
+
+export interface AdminStats {
+  users: { total: number; active: number; locked: number; admins: number };
+  projects: {
+    active: number;
+    trashed: number;
+    byStatus: Record<string, number>;
+    avgProgress: number | null;
+  };
+  drawings: number;
+  progressUpdates: number;
+  activeSessions: number;
+}
+
+export interface AdminUserRow {
+  id: string;
+  orgId: string;
+  orgName: string;
+  email: string;
+  fullName: string;
+  systemRole: SystemRole;
+  isActive: boolean;
+  ownedProjectCount: number;
+  memberProjectCount: number;
+  activeSessionCount: number;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminProjectRow {
+  id: string;
+  code: string | null;
+  name: string;
+  client_name: string;
+  address: string;
+  status: string;
+  version: number;
+  created_by: string;
+  owner_name: string | null;
+  owner_email: string | null;
+  member_count: number;
+  drawing_count: number;
+  progress_count: number;
+  progress_percent: number | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface OrgAuditLog {
+  id: string;
+  project_id: string | null;
+  project_name: string | null;
+  actor_id: string;
+  actor_name: string | null;
+  actor_email: string | null;
+  action: string;
+  diff_meta: Record<string, unknown> | null;
   created_at: string;
 }
 
@@ -215,6 +319,13 @@ export const kuboApi = {
 
   me: () => rawRequest<{ user: CloudUser }>('/auth/me', { method: 'GET' }),
 
+  changePassword: (currentPassword: string, newPassword: string) =>
+    rawRequest<null>(
+      '/auth/change-password',
+      { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) },
+      false
+    ),
+
   listUsers: () => rawRequest<{ users: CloudUser[] }>('/users', { method: 'GET' }),
 
   createUser: (payload: {
@@ -348,4 +459,84 @@ export const kuboApi = {
 
   revokeShareLink: (projectId: string, linkId: string) =>
     rawRequest<null>(`/projects/${projectId}/share-links/${linkId}`, { method: 'DELETE' }),
+
+  // Drawings dossier (Hiện trạng / Thiết kế dự kiến / Hoàn công)
+  listDrawings: (projectId: string) =>
+    rawRequest<{ drawings: CloudDrawingSummary[]; myRole: ProjectRole }>(
+      `/projects/${projectId}/drawings`,
+      { method: 'GET' }
+    ),
+
+  getDrawing: (projectId: string, drawingId: string) =>
+    rawRequest<{ drawing: CloudDrawingDetail }>(
+      `/projects/${projectId}/drawings/${drawingId}`,
+      { method: 'GET' }
+    ),
+
+  createDrawing: (
+    projectId: string,
+    body: {
+      kind: CloudDrawingKind;
+      title: string;
+      description?: string;
+      fileName?: string;
+      mimeType?: string;
+      dataUrl?: string;
+      modelSnapshot?: Record<string, unknown>;
+    }
+  ) =>
+    rawRequest<{ drawing: CloudDrawingSummary }>(`/projects/${projectId}/drawings`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteDrawing: (projectId: string, drawingId: string) =>
+    rawRequest<null>(`/projects/${projectId}/drawings/${drawingId}`, { method: 'DELETE' }),
+
+  // Construction Progress Updates (Nhật ký tiến độ thi công)
+  listProgress: (projectId: string) =>
+    rawRequest<{
+      updates: CloudProgressUpdate[];
+      myRole: ProjectRole;
+      progressPercent: number | null;
+    }>(`/projects/${projectId}/progress`, { method: 'GET' }),
+
+  createProgress: (
+    projectId: string,
+    body: {
+      title: string;
+      note?: string;
+      percent: number;
+      workItems?: CloudProgressWorkItem[];
+      photos?: string[];
+      drawingId?: string;
+    }
+  ) =>
+    rawRequest<{ update: CloudProgressUpdate }>(`/projects/${projectId}/progress`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteProgress: (projectId: string, progressId: string) =>
+    rawRequest<null>(`/projects/${projectId}/progress/${progressId}`, { method: 'DELETE' }),
+
+  // Admin Governance Suite
+  adminStats: () => rawRequest<{ stats: AdminStats }>('/admin/stats', { method: 'GET' }),
+
+  adminUsers: () => rawRequest<{ users: AdminUserRow[] }>('/admin/users', { method: 'GET' }),
+
+  adminProjects: (includeDeleted = true) =>
+    rawRequest<{ projects: AdminProjectRow[] }>(
+      `/admin/projects?includeDeleted=${includeDeleted ? 'true' : 'false'}`,
+      { method: 'GET' }
+    ),
+
+  adminAuditLogs: (limit = 100) =>
+    rawRequest<{ logs: OrgAuditLog[] }>(`/admin/audit-logs?limit=${limit}`, { method: 'GET' }),
+
+  adminRevokeUserSessions: (userId: string) =>
+    rawRequest<null>(`/admin/users/${userId}/revoke-sessions`, { method: 'POST' }),
+
+  adminPurgeProject: (projectId: string) =>
+    rawRequest<null>(`/admin/projects/${projectId}/permanent`, { method: 'DELETE' }),
 };
