@@ -32,6 +32,12 @@ import {
   wallLength,
   type OpeningSnapPreview,
 } from '../core/geometry/geometryEngine';
+import {
+  WALKER_EYE_HEIGHT,
+  findWalkSpawnPoint,
+  getWalkSurfaceElevation,
+  isWalkPositionBlocked,
+} from '../core/geometry/walkCollision';
 import { buildFurniture3DGroup } from '../core/furniture/furniture3DBuilder';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
@@ -175,19 +181,6 @@ function createWalkAvatar(): WalkAvatarRig {
   }
   root.visible = false;
   return { root, leftArm, rightArm, leftLeg, rightLeg };
-}
-
-function isPointInsidePolygon(point: Point2D, polygon: Point2D[]): boolean {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const a = polygon[i];
-    const b = polygon[j];
-    if ((a.y > point.y) !== (b.y > point.y) &&
-      point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x) {
-      inside = !inside;
-    }
-  }
-  return inside;
 }
 
 function updateWalkDoorAnimations(root: THREE.Object3D, openDoorIds: Set<string>, deltaSeconds: number): void {
@@ -1087,7 +1080,6 @@ export const Viewport3D: React.FC = () => {
   walkStartPickingRef.current = walkStartPicking;
   const walkAvatarRef = useRef<WalkAvatarRig | null>(null);
   const walkPositionRef = useRef({ x: 0, z: 0, floorY: floorElevation });
-  const walkCameraDistanceRef = useRef(4.2);
   const openWalkDoorIdsRef = useRef(new Set<string>());
   const walkMoveRef = useRef<(dx: number, dz: number) => void>(() => {});
   const walkInteractRef = useRef<() => void>(() => {});
@@ -1514,6 +1506,13 @@ export const Viewport3D: React.FC = () => {
       const intersected = raycaster.ray.intersectPlane(plane, hitVec);
       if (!intersected) return null;
       if (Math.hypot(hitVec.x, hitVec.z) > 120) return null;
+      return { x: hitVec.x, y: hitVec.z };
+    };
+
+    const raycastWalkGround = (clientX: number, clientY: number): Point2D | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -latestRef.current.floorElevation);
+      if (!raycaster.ray.intersectPlane(plane, hitVec)) return null;
       return { x: hitVec.x, y: hitVec.z };
     };
 
@@ -2042,9 +2041,9 @@ export const Viewport3D: React.FC = () => {
           return;
         }
         if (button !== 0 || moved > 6) return;
-        const point = raycastGround(e.clientX, e.clientY);
+        const point = raycastWalkGround(e.clientX, e.clientY);
         if (point) startWalkAtRef.current(point);
-        else state.showToast('Hãy chọn điểm xuất phát trên mặt sàn 3D.');
+        else state.showToast('Không thể xác định điểm xuất phát trên mặt sàn 3D.');
         return;
       }
 
@@ -2307,27 +2306,19 @@ export const Viewport3D: React.FC = () => {
         const walkPosition = walkPositionRef.current;
         const avatar = walkAvatarRef.current;
         if (avatar) {
-          avatar.root.visible = true;
+          avatar.root.visible = false;
           avatar.root.position.set(walkPosition.x, walkPosition.floorY, walkPosition.z);
-          avatar.root.rotation.y = yaw;
-          const stride = fwd || strafe ? Math.sin(nowMs * 0.013) * 0.52 : 0;
-          avatar.leftLeg.rotation.x = stride;
-          avatar.rightLeg.rotation.x = -stride;
-          avatar.leftArm.rotation.x = -stride * 0.72;
-          avatar.rightArm.rotation.x = stride * 0.72;
         }
 
         updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
-        const backDistance = walkCameraDistanceRef.current;
-        camera.position.set(
-          walkPosition.x + Math.sin(yaw) * backDistance,
-          walkPosition.floorY + 2.25 + Math.max(-0.75, Math.min(0.75, Math.tan(walkEulerRef.current.pitch) * 0.8)),
-          walkPosition.z + Math.cos(yaw) * backDistance
-        );
+        const pitch = walkEulerRef.current.pitch;
+        const eyeY = walkPosition.floorY + WALKER_EYE_HEIGHT;
+        const pitchCos = Math.cos(pitch);
+        camera.position.set(walkPosition.x, eyeY, walkPosition.z);
         camera.lookAt(
-          walkPosition.x - Math.sin(yaw) * 0.7,
-          walkPosition.floorY + 1.35 + Math.max(-1.5, Math.min(1.5, Math.tan(walkEulerRef.current.pitch) * 2.2)),
-          walkPosition.z - Math.cos(yaw) * 0.7
+          walkPosition.x - Math.sin(yaw) * pitchCos,
+          eyeY + Math.sin(pitch),
+          walkPosition.z - Math.cos(yaw) * pitchCos
         );
       } else {
         controls.update();
@@ -3298,42 +3289,33 @@ export const Viewport3D: React.FC = () => {
 
   const teleportWalkToPoint = useCallback(
     (point: Point2D) => {
-      const room = floor.rooms.find((item) => isPointInsidePolygon(point, item.polygon));
-      if (floor.rooms.length > 0 && !room) {
-        useKuboStore.getState().showToast('Chọn điểm nằm bên trong một phòng.');
+      const spawn = findWalkSpawnPoint(
+        floor,
+        floorElevation,
+        point,
+        openWalkDoorIdsRef.current
+      );
+      if (!spawn) {
+        useKuboStore.getState().showToast('Không tìm thấy vị trí đi bộ thông thoáng gần điểm đã chọn.');
         return;
       }
-      const floorY = floorElevation + (room?.raisedFloorHeight ?? 0);
-      if (room) {
-        const xs = room.polygon.map((vertex) => vertex.x);
-        const ys = room.polygon.map((vertex) => vertex.y);
-        walkCameraDistanceRef.current = Math.max(
-          2,
-          Math.min(4.2, Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) * 0.75)
-        );
-      } else {
-        walkCameraDistanceRef.current = 4.2;
-      }
-      walkPositionRef.current = { x: point.x, z: point.y, floorY };
-      walkEulerRef.current = { yaw: 0, pitch: 0.06 };
+      walkPositionRef.current = spawn;
+      walkEulerRef.current = { yaw: 0, pitch: 0 };
       setWalkDoorNotice('Nhấn E khi đứng gần cửa để mở hoặc đóng.');
       setWalkStartPicking(false);
       setWalkMode3D(true);
       const avatar = walkAvatarRef.current;
       if (avatar) {
-        avatar.root.visible = true;
-        avatar.root.position.set(point.x, floorY, point.y);
+        avatar.root.visible = false;
+        avatar.root.position.set(spawn.x, spawn.floorY, spawn.z);
       }
       const camera = cameraRef.current;
       if (camera) {
-        camera.position.set(
-          point.x,
-          floorY + 2.25,
-          point.y + walkCameraDistanceRef.current
-        );
+        camera.position.set(spawn.x, spawn.floorY + WALKER_EYE_HEIGHT, spawn.z);
+        camera.lookAt(spawn.x, spawn.floorY + WALKER_EYE_HEIGHT, spawn.z - 1);
       }
     },
-    [floor.rooms, floorElevation, setWalkMode3D]
+    [floor, floorElevation, setWalkMode3D]
   );
   startWalkAtRef.current = teleportWalkToPoint;
 
@@ -3359,48 +3341,31 @@ export const Viewport3D: React.FC = () => {
   const tryMoveWalk = useCallback(
     (dx: number, dz: number) => {
       const position = walkPositionRef.current;
-      const radius = 0.23;
-      const isBlocked = (x: number, z: number) => {
-        for (const wall of floor.walls) {
-          if (wall.phase === 'demolish' || wall.height < 1.75) continue;
-          const vx = wall.end.x - wall.start.x;
-          const vz = wall.end.y - wall.start.y;
-          const lengthSquared = vx * vx + vz * vz;
-          if (lengthSquared < 1e-8) continue;
-          const t = Math.max(
-            0,
-            Math.min(1, ((x - wall.start.x) * vx + (z - wall.start.y) * vz) / lengthSquared)
-          );
-          const nearestX = wall.start.x + t * vx;
-          const nearestZ = wall.start.y + t * vz;
-          if (Math.hypot(x - nearestX, z - nearestZ) >= radius + wall.thickness / 2) continue;
-          const offset = t * Math.sqrt(lengthSquared);
-          const passable = floor.openings.some((opening) => {
-            if (opening.wallId !== wall.id) return false;
-            const withinOpening = Math.abs(offset - opening.offsetFromStart) <= opening.width / 2 - radius;
-            return (
-              withinOpening &&
-              (opening.type === 'arch' ||
-                opening.variant === 'arch' ||
-                (opening.type === 'door' && openWalkDoorIdsRef.current.has(opening.id)))
-            );
-          });
-          if (!passable) return true;
-        }
-        return false;
+      const isBlocked = (x: number, z: number) =>
+        isWalkPositionBlocked(
+          floor,
+          floorElevation,
+          x,
+          z,
+          position.floorY,
+          openWalkDoorIdsRef.current
+        );
+      const moveTo = (x: number, z: number) => {
+        position.x = x;
+        position.z = z;
+        position.floorY = getWalkSurfaceElevation(floor, floorElevation, x, z);
       };
 
       const nextX = position.x + dx;
       const nextZ = position.z + dz;
       if (!isBlocked(nextX, nextZ)) {
-        position.x = nextX;
-        position.z = nextZ;
+        moveTo(nextX, nextZ);
       } else {
-        if (!isBlocked(nextX, position.z)) position.x = nextX;
-        if (!isBlocked(position.x, nextZ)) position.z = nextZ;
+        if (!isBlocked(nextX, position.z)) moveTo(nextX, position.z);
+        if (!isBlocked(position.x, nextZ)) moveTo(position.x, nextZ);
       }
     },
-    [floor.walls, floor.openings]
+    [floor, floorElevation]
   );
   walkMoveRef.current = tryMoveWalk;
 
@@ -3450,9 +3415,9 @@ export const Viewport3D: React.FC = () => {
   }, [cameraFitNonce, setCameraPreset]);
 
   const statusText = walkMode3D
-    ? 'Đi bộ góc nhìn thứ ba • WASD để di chuyển, kéo chuột để đổi hướng • E để mở/đóng cửa'
+    ? 'Đi bộ góc nhìn thứ nhất • WASD để di chuyển, kéo chuột để đổi hướng • E để mở/đóng cửa'
     : walkStartPicking
-      ? 'Chọn vị trí xuất phát trên mặt sàn trong phòng 3D hoặc chọn nhanh một phòng'
+      ? 'Chọn bất kỳ vị trí nào trên mặt sàn 3D hoặc chọn nhanh một phòng'
     : activeTool === 'wall'
       ? drawStart
         ? 'Chạm điểm tiếp theo trên sàn 3D để nối tường (Esc / chuột phải để dừng)'
@@ -3896,7 +3861,7 @@ export const Viewport3D: React.FC = () => {
 
       {walkStartPicking && !walkMode3D && (
         <div className="absolute bottom-16 md:bottom-18 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-2xl bg-slate-950/92 backdrop-blur-md border border-emerald-500/60 text-white shadow-kubo-float">
-          <span className="text-xs font-semibold">Chọn điểm xuất phát trên sàn 3D:</span>
+          <span className="text-xs font-semibold">Chọn điểm bất kỳ trên mặt sàn 3D:</span>
           {floor.rooms.map((room) => (
             <button
               key={room.id}
@@ -3962,7 +3927,7 @@ export const Viewport3D: React.FC = () => {
               E · Cửa
             </button>
             <span className="text-[10px] font-mono text-emerald-300 px-1 hidden sm:inline">
-              Người mẫu 3D
+              Góc nhìn thứ nhất
             </span>
           </div>
           {walkDoorNotice && <span className="text-[10px] text-emerald-200">{walkDoorNotice}</span>}
