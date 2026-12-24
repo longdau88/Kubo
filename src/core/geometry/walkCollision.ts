@@ -4,7 +4,7 @@ import { getCableTrayPath3D } from '../mep/cableTrayCatalog';
 export const WALKER_RADIUS = 0.23;
 export const WALKER_HEIGHT = 1.72;
 export const WALKER_EYE_HEIGHT = 1.62;
-export const MAX_WALK_STEP_HEIGHT = 0.5;
+export const MAX_WALK_STEP_HEIGHT = 1.2;
 
 export interface WalkSpawnPoint {
   x: number;
@@ -108,10 +108,11 @@ export function isWalkPositionBlocked(
 ): boolean {
   const surfaceY = getWalkSurfaceElevation(floor, floorElevation, x, z);
   if (Math.abs(surfaceY - floorY) > MAX_WALK_STEP_HEIGHT) return true;
+  const collisionFloorY = surfaceY;
 
   for (const wall of floor.walls) {
     if (wall.phase === 'demolish') continue;
-    if (floorElevation + wall.height <= floorY + 0.04) continue;
+    if (floorElevation + wall.height <= collisionFloorY + 0.04) continue;
 
     const vx = wall.end.x - wall.start.x;
     const vz = wall.end.y - wall.start.y;
@@ -131,8 +132,8 @@ export function isWalkPositionBlocked(
       const withinOpening =
         Math.abs(offset - opening.offsetFromStart) <= opening.width / 2 - WALKER_RADIUS;
       const fullHeight =
-        opening.sillHeight <= floorY - floorElevation + 0.04 &&
-        opening.sillHeight + opening.height >= floorY - floorElevation + WALKER_HEIGHT;
+        opening.sillHeight <= collisionFloorY - floorElevation + 0.04 &&
+        opening.sillHeight + opening.height >= collisionFloorY - floorElevation + WALKER_HEIGHT;
       return (
         withinOpening &&
         fullHeight &&
@@ -147,7 +148,7 @@ export function isWalkPositionBlocked(
   for (const item of floor.furniture ?? []) {
     if (item.phase === 'demolish') continue;
     const bottom = floorElevation + (item.elevationOffset ?? 0);
-    if (!isVerticalOverlap(bottom, bottom + item.height, floorY)) continue;
+    if (!isVerticalOverlap(bottom, bottom + item.height, collisionFloorY)) continue;
     if (
       circleOverlapsRectangle(
         x,
@@ -167,7 +168,7 @@ export function isWalkPositionBlocked(
   for (const item of floor.structures ?? []) {
     if (item.phase === 'demolish') continue;
     const bottom = floorElevation + item.elevationOffset;
-    if (!isVerticalOverlap(bottom, bottom + item.height, floorY)) continue;
+    if (!isVerticalOverlap(bottom, bottom + item.height, collisionFloorY)) continue;
     const overlaps =
       item.shape === 'round'
         ? Math.hypot(x - item.position.x, z - item.position.y) <
@@ -195,14 +196,14 @@ export function isWalkPositionBlocked(
       if (nearest.distance >= WALKER_RADIUS + tray.width / 2) continue;
       const lower = floorElevation + start.z + (end.z - start.z) * nearest.t;
       const upper = floorElevation + Math.max(start.z, end.z) + tray.height;
-      if (isVerticalOverlap(lower, upper, floorY)) return true;
+      if (isVerticalOverlap(lower, upper, collisionFloorY)) return true;
     }
 
     for (const drop of tray.drops ?? []) {
       const lower = floorElevation + Math.min(tray.elevation, drop.targetElevation);
       const upper = floorElevation + Math.max(tray.elevation, drop.targetElevation) + tray.height;
       if (
-        isVerticalOverlap(lower, upper, floorY) &&
+        isVerticalOverlap(lower, upper, collisionFloorY) &&
         Math.hypot(x - drop.position.x, z - drop.position.y) < WALKER_RADIUS + tray.width / 2
       ) {
         return true;

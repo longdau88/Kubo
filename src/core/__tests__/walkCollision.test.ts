@@ -101,7 +101,7 @@ describe('walk collision', () => {
     expect(isWalkPositionBlocked(floor, 0, 0, 0.1, 0, new Set(['door']))).toBe(false);
   });
 
-  it('allows stepping onto raised floors but blocks an excessive height change', () => {
+  it('allows stepping up and down onto raised floors within the configured maximum', () => {
     const floor = makeFloor();
     floor.raisedFloors = [
       {
@@ -125,7 +125,49 @@ describe('walk collision', () => {
     expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(false);
     expect(isWalkPositionBlocked(floor, 0, 0, 0, 0.45, new Set())).toBe(false);
 
-    floor.raisedFloors[0].height = 0.55;
+    floor.raisedFloors[0].height = 1.2;
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(false);
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 1.2, new Set())).toBe(false);
+    expect(isWalkPositionBlocked(floor, 0, 2, 0, 1.2, new Set())).toBe(false);
+
+    floor.raisedFloors[0].height = 1.21;
     expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(true);
+  });
+
+  it('checks obstacles against the raised surface when stepping onto it', () => {
+    const floor = makeFloor();
+    floor.raisedFloors = [
+      {
+        id: 'raised-zone',
+        name: 'Raised floor',
+        polygon: [
+          { x: -1, y: -1 },
+          { x: 1, y: -1 },
+          { x: 1, y: 1 },
+          { x: -1, y: 1 },
+        ],
+        height: 0.45,
+        tileSize: 0.6,
+        color: '#999999',
+        unitPricePerM2: 0,
+        phase: 'existing',
+      },
+    ];
+    floor.cableTrays = [
+      {
+        id: 'underfloor-tray',
+        type: 'underfloor_duct',
+        name: 'Underfloor tray',
+        points: [{ x: -1, y: 0 }, { x: 1, y: 0 }],
+        width: 0.2,
+        height: 0.1,
+        elevation: 0.05,
+        color: '#f59e0b',
+        unitPricePerMeter: 0,
+        phase: 'existing',
+      },
+    ];
+
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(false);
   });
 });
