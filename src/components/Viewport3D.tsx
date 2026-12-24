@@ -3604,7 +3604,9 @@ export const Viewport3D: React.FC = () => {
         item.presetId === 'electrical_panel' ||
         item.presetId === 'ups_cabinet' ||
         item.presetId === 'battery_cabinet' ||
-        item.presetId === 'plc_fire_panel';
+        item.presetId === 'plc_fire_panel' ||
+        item.presetId === 'tdk_control_panel' ||
+        item.presetId === 'network_rack_10u';
       if (!hasFrontDoor) continue;
 
       const sides: Array<{ id: string; label: string; side: 1 | -1 }> = isRack
@@ -4049,7 +4051,9 @@ export const Viewport3D: React.FC = () => {
                       furn.presetId === 'ups_cabinet' ||
                       furn.presetId === 'electrical_panel' ||
                       furn.presetId === 'battery_cabinet' ||
-                      furn.presetId === 'plc_fire_panel'
+                      furn.presetId === 'plc_fire_panel' ||
+                      furn.presetId === 'tdk_control_panel' ||
+                      furn.presetId === 'network_rack_10u'
                     ) {
                       operableDoorIds.push(`furniture:${furn.id}:front`);
                     }

@@ -587,6 +587,127 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
       break;
     }
 
+    case 'tdk_control_panel':
+    case 'network_rack_10u': {
+      const shellMat = makeMat('#475569', { roughness: 0.38, metalness: 0.5, isSelected, isGhost, isDemolish, opacityOverride });
+      addCabinetShell(group, w, h, d, shellMat, darkInteriorMat);
+      // PLC / Switch DIN rail inside
+      addBox(group, w * 0.72, h * 0.22, d * 0.35, 0, h * 0.62, -d * 0.1, metalMat, false);
+      addBox(group, w * 0.72, h * 0.16, d * 0.3, 0, h * 0.3, -d * 0.1, metalMat, false);
+      const door = addWalkCabinetDoor(
+        group,
+        `furniture:${item.id}:front`,
+        w,
+        h,
+        d,
+        primaryMat,
+        metalMat,
+        isActiveFloor
+      );
+      if (item.presetId === 'tdk_control_panel') {
+        // Siemens HMI Smart 700 screen on door
+        addBox(door, w * 0.52, h * 0.28, 0.02, (w - 0.04) / 2, h * 0.14, 0.022, new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }), false);
+        addBox(door, 0.03, 0.03, 0.02, (w - 0.04) / 2 - 0.06, -h * 0.18, 0.024, new THREE.MeshBasicMaterial({ color: 0x22c55e }), false);
+        addBox(door, 0.03, 0.03, 0.02, (w - 0.04) / 2 + 0.06, -h * 0.18, 0.024, new THREE.MeshBasicMaterial({ color: 0xef4444 }), false);
+      } else {
+        // Tempered glass window on 10U rack door
+        addBox(door, w * 0.72, h * 0.72, 0.014, (w - 0.04) / 2, 0, 0.018, glassMat, false);
+      }
+      break;
+    }
+
+    case 'env_sensor_hts401':
+    case 'gas_sensor_prosense': {
+      addBox(group, w, h * 0.72, d, 0, h * 0.64, 0, primaryMat);
+      // Lower sensor probe cylinder
+      const probe = new THREE.Mesh(
+        new THREE.CylinderGeometry(Math.min(w, d) * 0.24, Math.min(w, d) * 0.24, h * 0.36, 12),
+        metalMat
+      );
+      probe.position.set(0, h * 0.18, 0);
+      group.add(probe);
+      addBox(group, w * 0.5, h * 0.2, 0.012, 0, h * 0.72, d / 2 + 0.005, new THREE.MeshBasicMaterial({ color: 0x0f172a }), false);
+      break;
+    }
+
+    case 'fire_panel_yunyang': {
+      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
+      addBox(group, w * 0.78, h * 0.28, 0.015, 0, h * 0.68, d / 2 + 0.006, whiteMat, false);
+      for (let i = 0; i < 4; i++) {
+        addBox(group, 0.024, 0.024, 0.016, -w * 0.24 + i * (w * 0.16), h * 0.34, d / 2 + 0.008, new THREE.MeshBasicMaterial({ color: i === 0 ? 0x22c55e : 0xf59e0b }), false);
+      }
+      break;
+    }
+
+    case 'solar_inverter': {
+      addBox(group, w, h, d, 0, h / 2, 0, whiteMat);
+      addBox(group, w * 0.96, h * 0.18, d + 0.01, 0, h * 0.88, 0, primaryMat, false);
+      addBox(group, w * 0.4, h * 0.12, 0.015, 0, h * 0.45, d / 2 + 0.008, new THREE.MeshBasicMaterial({ color: 0x10b981 }), false);
+      break;
+    }
+
+    case 'video_wall_65': {
+      const bezelMat = makeMat('#0f172a', { roughness: 0.3, metalness: 0.6, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w, h, d, 0, h / 2, 0, bezelMat);
+      const screenMat = new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.35,
+        roughness: 0.2,
+      });
+      // 2x3 grid of 65" displays
+      const cols = 3;
+      const rows = 2;
+      const cellW = (w - 0.08) / cols;
+      const cellH = (h - 0.06) / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          addBox(
+            group,
+            cellW - 0.018,
+            cellH - 0.018,
+            0.015,
+            -w / 2 + 0.04 + cellW * (c + 0.5),
+            0.03 + cellH * (r + 0.5),
+            d / 2 + 0.008,
+            screenMat,
+            false
+          );
+        }
+      }
+      break;
+    }
+
+    case 'ptz_keyboard': {
+      addBox(group, w, h * 0.55, d, 0, h * 0.28, 0, primaryMat);
+      addBox(group, w * 0.42, 0.016, d * 0.48, -w * 0.2, h * 0.58, -d * 0.08, new THREE.MeshBasicMaterial({ color: 0x38bdf8 }), false);
+      // 4D Joystick
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.018, h * 0.55, 10), metalMat);
+      stick.position.set(w * 0.24, h * 0.72, 0);
+      group.add(stick);
+      break;
+    }
+
+    case 'nvr_128ch': {
+      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
+      for (let r = 0; r < 2; r++) {
+        for (let c = 0; c < 6; c++) {
+          addBox(
+            group,
+            (w - 0.08) / 6 - 0.01,
+            h * 0.34,
+            0.014,
+            -w / 2 + 0.04 + ((w - 0.08) / 6) * (c + 0.5),
+            h * (0.28 + r * 0.42),
+            d / 2 + 0.006,
+            metalMat,
+            false
+          );
+        }
+      }
+      break;
+    }
+
     default: {
       addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
       break;

@@ -23,6 +23,7 @@ import {
   type DoorVariant,
   type ElectricalCircuitItem,
   type ElectricalSystemData,
+  type EnterpriseOperationsData,
   type FloorLevel,
   type FurnitureElement,
   type FurniturePresetId,
@@ -54,6 +55,12 @@ import {
   type WallPhase,
   type WindowVariant,
 } from '../core/schema/kuboSchema';
+import {
+  createDefaultEnterpriseData,
+  syncEnterpriseFromProject,
+  transferToolBetweenCrews,
+  type ImportedAssetPatch,
+} from '../core/enterprise/enterpriseEngine';
 import {
   detectClosedRooms,
   distance2D,
@@ -777,6 +784,16 @@ interface KuboStoreState {
   scanModalOpen: boolean;
   electricalModalOpen: boolean;
   materialTakeoffModalOpen: boolean;
+  enterpriseModalOpen: boolean;
+  enterpriseActiveTab:
+    | 'assets'
+    | 'rack'
+    | 'fiber_odf'
+    | 'inspection'
+    | 'gantt'
+    | 'tools'
+    | 'handover'
+    | 'multisite';
   showTcvn9250Overlay: boolean;
   projectModalMode: 'new' | 'open' | null;
   rightPanelOpen: boolean;
@@ -820,6 +837,31 @@ interface KuboStoreState {
   setScanModalOpen: (open: boolean) => void;
   setElectricalModalOpen: (open: boolean) => void;
   setMaterialTakeoffModalOpen: (open: boolean) => void;
+  setEnterpriseModalOpen: (
+    open: boolean,
+    tab?:
+      | 'assets'
+      | 'rack'
+      | 'fiber_odf'
+      | 'inspection'
+      | 'gantt'
+      | 'tools'
+      | 'handover'
+      | 'multisite'
+  ) => void;
+  ensureEnterpriseData: () => EnterpriseOperationsData;
+  updateEnterpriseData: (
+    updater: (prev: EnterpriseOperationsData) => EnterpriseOperationsData
+  ) => void;
+  syncEnterpriseFromCanvas: () => void;
+  applyImportedAssets: (patches: ImportedAssetPatch[]) => number;
+  transferSiteTool: (payload: {
+    itemId: string;
+    quantity: number;
+    toCrew: string;
+    receiver: string;
+    note?: string;
+  }) => boolean;
   toggleTcvn9250Overlay: () => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
   setRightPanelOpen: (open: boolean) => void;
@@ -1183,6 +1225,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     scanModalOpen: false,
     electricalModalOpen: restoredSession?.electricalModalOpen ?? false,
     materialTakeoffModalOpen: false,
+    enterpriseModalOpen: false,
+    enterpriseActiveTab: 'assets',
     showTcvn9250Overlay: restoredSession?.showTcvn9250Overlay ?? false,
     projectModalMode: restoredSession?.projectModalMode ?? null,
     rightPanelOpen: false,
@@ -1329,6 +1373,236 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       set({ electricalModalOpen: open });
     },
     setMaterialTakeoffModalOpen: (open) => set({ materialTakeoffModalOpen: open }),
+    setEnterpriseModalOpen: (open, tab) =>
+      set((s) => {
+        if (!open) return { enterpriseModalOpen: false };
+        const ensured = s.project.enterprise ?? createDefaultEnterpriseData(s.project);
+        const synced = syncEnterpriseFromProject(s.project, ensured);
+        return {
+          enterpriseModalOpen: true,
+          enterpriseActiveTab: tab ?? s.enterpriseActiveTab,
+          project: s.project.enterprise
+            ? { ...s.project, enterprise: synced }
+            : { ...s.project, enterprise: synced },
+        };
+      }),
+
+    ensureEnterpriseData: () => {
+      const current = get().project;
+      if (current.enterprise) return current.enterprise;
+      const created = createDefaultEnterpriseData(current);
+      set({
+        project: {
+          ...current,
+          enterprise: created,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      return created;
+    },
+
+    updateEnterpriseData: (updater) => {
+      const state = get();
+      const base = state.project.enterprise ?? createDefaultEnterpriseData(state.project);
+      const next = updater(base);
+      const hist = pushHistory();
+      set({
+        ...hist,
+        project: {
+          ...state.project,
+          enterprise: next,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    syncEnterpriseFromCanvas: () => {
+      const state = get();
+      const base = state.project.enterprise ?? createDefaultEnterpriseData(state.project);
+      const synced = syncEnterpriseFromProject(state.project, base);
+      set({
+        project: {
+          ...state.project,
+          enterprise: synced,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast('Đã đồng bộ tuyến cáp quang, camera & nhãn ODF từ bản vẽ 2D/3D.');
+    },
+
+    applyImportedAssets: (patches) => {
+      if (patches.length === 0) return 0;
+      const state = get();
+      const proj = state.project;
+      const hist = pushHistory();
+      let updatedCount = 0;
+
+      const matchPatch = (
+        existingCode: string,
+        existingName: string,
+        existingDep: { serialNumber?: string; macAddress?: string; ipAddress?: string; poleCode?: string } | undefined,
+        pool: ImportedAssetPatch[]
+      ): ImportedAssetPatch | undefined => {
+        const idx = pool.findIndex((p) => {
+          if (p.serialNumber && existingDep?.serialNumber && p.serialNumber === existingDep.serialNumber) return true;
+          if (p.macAddress && existingDep?.macAddress && p.macAddress.toLowerCase() === existingDep.macAddress.toLowerCase()) return true;
+          if (p.ipAddress && existingDep?.ipAddress && p.ipAddress === existingDep.ipAddress) return true;
+          if (p.code && existingCode && p.code.toLowerCase() === existingCode.toLowerCase()) return true;
+          if (p.poleCode && existingDep?.poleCode && p.poleCode === existingDep.poleCode) return true;
+          if (p.name && existingName && p.name.toLowerCase() === existingName.toLowerCase()) return true;
+          return false;
+        });
+        if (idx >= 0) return pool.splice(idx, 1)[0];
+        return undefined;
+      };
+
+      const remaining = [...patches];
+      const nextSite = proj.site
+        ? {
+            ...proj.site,
+            devices: proj.site.devices.map((dev) => {
+              const matched = matchPatch(dev.code, dev.name, dev.deployment, remaining);
+              if (!matched) return dev;
+              updatedCount += 1;
+              return {
+                ...dev,
+                deployment: {
+                  ...dev.deployment,
+                  ...(matched.code ? { assetCode: matched.code } : {}),
+                  ...(matched.manufacturer ? { manufacturer: matched.manufacturer } : {}),
+                  ...(matched.model ? { model: matched.model } : {}),
+                  ...(matched.serialNumber ? { serialNumber: matched.serialNumber } : {}),
+                  ...(matched.macAddress ? { macAddress: matched.macAddress } : {}),
+                  ...(matched.ipAddress ? { ipAddress: matched.ipAddress } : {}),
+                  ...(matched.poleCode ? { poleCode: matched.poleCode } : {}),
+                  ...(matched.locationLabel ? { locationLabel: matched.locationLabel } : {}),
+                  ...(matched.installStatus ? { installStatus: matched.installStatus } : {}),
+                  ...(matched.installedAt ? { installedAt: matched.installedAt } : {}),
+                },
+              };
+            }),
+          }
+        : undefined;
+
+      const nextFloors = proj.floors.map((fl) => ({
+        ...fl,
+        furniture: (fl.furniture ?? []).map((furn) => {
+          const matched = matchPatch(furn.deployment?.assetCode ?? '', furn.name, furn.deployment, remaining);
+          if (!matched) return furn;
+          updatedCount += 1;
+          return {
+            ...furn,
+            deployment: {
+              ...furn.deployment,
+              ...(matched.code ? { assetCode: matched.code } : {}),
+              ...(matched.manufacturer ? { manufacturer: matched.manufacturer } : {}),
+              ...(matched.model ? { model: matched.model } : {}),
+              ...(matched.serialNumber ? { serialNumber: matched.serialNumber } : {}),
+              ...(matched.macAddress ? { macAddress: matched.macAddress } : {}),
+              ...(matched.ipAddress ? { ipAddress: matched.ipAddress } : {}),
+              ...(matched.locationLabel ? { locationLabel: matched.locationLabel } : {}),
+              ...(matched.installStatus ? { installStatus: matched.installStatus } : {}),
+              ...(matched.installedAt ? { installedAt: matched.installedAt } : {}),
+            },
+          };
+        }),
+      }));
+
+      // Any unmatched imported devices with IP/Pole/Name are appended to site devices so nothing is lost
+      if (remaining.length > 0 && nextSite) {
+        const baseCount = nextSite.devices.length;
+        for (let i = 0; i < remaining.length; i++) {
+          const p = remaining[i];
+          const label = `${p.name ?? ''} ${p.model ?? ''}`.toLowerCase();
+          const type: InfraDeviceType = label.includes('anpr') || label.includes('biển số')
+            ? 'anpr_camera'
+            : label.includes('barie')
+              ? 'barrier_gate'
+              : label.includes('switch') || label.includes('rack') || label.includes('đầu ghi') || label.includes('nvr')
+                ? 'network_rack'
+                : label.includes('solar') || label.includes('mặt trời')
+                  ? 'solar_array'
+                  : label.includes('nhiệt') || label.includes('ẩm')
+                    ? 'temp_humidity_sensor'
+                    : label.includes('khí') || label.includes('gas')
+                      ? 'gas_sensor'
+                      : label.includes('dome') || label.includes('bán cầu')
+                        ? 'dome_camera'
+                        : 'bullet_camera';
+          nextSite.devices.push({
+            id: `dev-imp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+            type,
+            code: p.code || `TB-${String(baseCount + i + 1).padStart(2, '0')}`,
+            name: p.name || p.model || `Thiết bị #${baseCount + i + 1}`,
+            position: { x: (i % 10) * 6, y: Math.floor(i / 10) * 6 },
+            elevationOffset: 3.5,
+            rotation: 0,
+            unitPrice: 0,
+            phase: 'new',
+            deployment: {
+              assetCode: p.code,
+              manufacturer: p.manufacturer,
+              model: p.model,
+              serialNumber: p.serialNumber,
+              macAddress: p.macAddress,
+              ipAddress: p.ipAddress,
+              poleCode: p.poleCode,
+              locationLabel: p.locationLabel,
+              installStatus: p.installStatus ?? 'in_stock',
+              installedAt: p.installedAt,
+            },
+          });
+          updatedCount += 1;
+        }
+      }
+
+      const nextProject: KuboProject = {
+        ...proj,
+        floors: nextFloors,
+        ...(nextSite ? { site: nextSite } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      const syncedEnt = syncEnterpriseFromProject(
+        nextProject,
+        nextProject.enterprise ?? createDefaultEnterpriseData(nextProject)
+      );
+      set({
+        ...hist,
+        project: { ...nextProject, enterprise: syncedEnt },
+        isDirty: true,
+      });
+      triggerToast(`Đã đồng bộ ${updatedCount} thiết bị từ file dữ liệu.`);
+      return updatedCount;
+    },
+
+    transferSiteTool: (payload) => {
+      const state = get();
+      const base = state.project.enterprise ?? createDefaultEnterpriseData(state.project);
+      const res = transferToolBetweenCrews(base.toolInventory, base.toolTransfers, payload);
+      if (!res.ok) {
+        triggerToast(res.error || 'Không thể luân chuyển dụng cụ.');
+        return false;
+      }
+      const hist = pushHistory();
+      set({
+        ...hist,
+        project: {
+          ...state.project,
+          enterprise: {
+            ...base,
+            toolInventory: res.inventory,
+            toolTransfers: res.transfers,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã lập phiếu luân chuyển sang ${payload.toCrew}.`);
+      return true;
+    },
     toggleTcvn9250Overlay: () => set((s) => ({ showTcvn9250Overlay: !s.showTcvn9250Overlay })),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
     setRightPanelOpen: (open) => set({ rightPanelOpen: open }),

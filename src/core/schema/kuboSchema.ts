@@ -109,7 +109,44 @@ export type FurniturePresetId =
   | 'plc_fire_panel'
   | 'floor_grommet'
   | 'raised_floor_step'
+  | 'tdk_control_panel'
+  | 'env_sensor_hts401'
+  | 'gas_sensor_prosense'
+  | 'fire_panel_yunyang'
+  | 'solar_inverter'
+  | 'video_wall_65'
+  | 'ptz_keyboard'
+  | 'nvr_128ch'
+  | 'network_rack_10u'
   | 'custom_model';
+
+export type DeviceInstallStatus =
+  | 'in_stock'
+  | 'delivered'
+  | 'installed'
+  | 'tested'
+  | 'commissioned'
+  | 'fault';
+
+export interface DeviceDeploymentInfo {
+  assetCode?: string;
+  manufacturer?: string;
+  model?: string;
+  serialNumber?: string;
+  macAddress?: string;
+  ipAddress?: string;
+  vlanId?: number;
+  poleCode?: string;
+  odfNumber?: number;
+  odfPort?: number;
+  cameraRole?: 'TT' | 'CD' | 'TC' | 'ANPR' | 'DOME' | 'OTHER';
+  installStatus?: DeviceInstallStatus;
+  installedAt?: string;
+  groundingResistanceOhm?: number;
+  locationLabel?: string;
+  categoryItem?: string;
+  note?: string;
+}
 
 export interface FurnitureElement {
   id: string;
@@ -128,6 +165,8 @@ export interface FurnitureElement {
   color: string;
   unitPrice: number; // VND per piece
   phase: WallPhase;
+  /** Optional field deployment metadata (Serial, MAC, IP, status, model) */
+  deployment?: DeviceDeploymentInfo;
 }
 
 export interface WallElement {
@@ -421,11 +460,18 @@ export type InfraDeviceType =
   | 'central_cabinet'
   | 'dome_camera'
   | 'bullet_camera'
+  | 'camera_pole_5m'
+  | 'camera_pole_10m'
+  | 'anpr_camera'
+  | 'barrier_gate'
+  | 'guard_booth'
   | 'temp_humidity_sensor'
   | 'gas_sensor'
   | 'rfid_reader'
   | 'rfid_antenna'
-  | 'manhole';
+  | 'manhole'
+  | 'grounding_pit'
+  | 'solar_array';
 
 export interface InfraDeviceElement {
   id: string;
@@ -448,6 +494,8 @@ export interface InfraDeviceElement {
   unitPrice: number;
   phase: WallPhase;
   note?: string;
+  /** Optional field deployment metadata (Serial, MAC, IP, ODF port, status) */
+  deployment?: DeviceDeploymentInfo;
 }
 
 export type CableRouteType =
@@ -592,6 +640,239 @@ export interface ElectricalSystemData {
   issues: ProjectIssueItem[];
 }
 
+export interface VlanPlanRow {
+  id: string;
+  unitCode: string;
+  purpose: string;
+  vlanId: number;
+  subnetCidr: string;
+  gateway: string;
+  note?: string;
+}
+
+export interface RackSlotItem {
+  id: string;
+  uStart: number; // 1..totalU (from bottom)
+  uHeight: number; // 1..12
+  hostname: string;
+  deviceName: string;
+  model?: string;
+  serial?: string;
+  ip?: string;
+  category: 'odf' | 'switch' | 'nvr' | 'server' | 'ups' | 'pdu' | 'patch' | 'other';
+}
+
+export interface RackElevationPlan {
+  id: string;
+  name: string;
+  location: string;
+  totalU: 10 | 27 | 32 | 42;
+  linkedDeviceId?: string;
+  slots: RackSlotItem[];
+}
+
+export interface FiberSegmentRecord {
+  id: string;
+  siteLabel: string;
+  segmentName: string;
+  fiberType: '96FO' | '48FO' | '24FO' | '12FO' | '8FO' | '4FO';
+  designMeters: number;
+  deliveredMeters: number;
+  usedCores: number;
+  totalCores: number;
+  linkedRouteId?: string;
+  note?: string;
+}
+
+export interface OdfLabelRecord {
+  id: string;
+  label: string;
+  poleCode: string;
+  cameraRole: 'TT' | 'CD' | 'TC' | 'ANPR' | 'DOME' | 'OTHER';
+  ipLastOctet: string;
+  fullIp: string;
+  odfNumber: number;
+  portNumber: number;
+  cameraName: string;
+  cameraTypeLabel: string;
+  linkedDeviceId?: string;
+  note?: string;
+}
+
+export interface InspectionSubComponent {
+  id: string;
+  name: string;
+  model: string;
+  manufacturer: string;
+  origin: string;
+  unit: string;
+  actualQty: number;
+  coNumber: string;
+  coDate: string;
+  cqStatus: 'ok' | 'missing' | 'pending';
+}
+
+export interface InspectionEquipmentRecord {
+  id: string;
+  contractItem: string; // e.g. 1.6, 3.2, 3.3, 3.4
+  sectionTitle: string;
+  equipmentName: string;
+  model: string;
+  manufacturer: string;
+  origin: string;
+  unit: string;
+  contractQty: number;
+  actualQty: number;
+  allocation: string;
+  coNumber: string;
+  coDate: string;
+  cqStatus: 'ok' | 'missing' | 'pending';
+  catalogStatus: 'ok' | 'missing';
+  serialsText: string;
+  testSheetCode: string;
+  status: 'passed' | 'incomplete' | 'pending';
+  subComponents: InspectionSubComponent[];
+  note?: string;
+}
+
+export interface InspectionCommentRecord {
+  id: string;
+  source: string; // e.g. BTL86 / Chủ đầu tư / TVGS
+  refCode: string;
+  comment: string;
+  resolution: string;
+  owner: string;
+  dueDate: string;
+  status: 'open' | 'in_progress' | 'resolved';
+}
+
+export interface GanttTaskRecord {
+  id: string;
+  phaseGroup: string;
+  name: string;
+  crewLocation: string;
+  startWeek: number;
+  endWeek: number;
+  workers: number;
+  progressPercent: number;
+  isMilestone?: boolean;
+  note?: string;
+}
+
+export interface SitePersonnelRecord {
+  id: string;
+  fullName: string;
+  role: string;
+  crewLocation: string;
+  idCardNumber: string;
+  phone: string;
+  vehiclePlate?: string;
+  passExpiryDate?: string;
+  safetyTrained: boolean;
+  status: 'active' | 'pending' | 'expired';
+}
+
+export interface FieldPhotoLogRecord {
+  id: string;
+  dateIso: string; // YYYY-MM-DD
+  weekLabel: string;
+  crewLocation: string;
+  workCategory: string;
+  poleOrZone: string;
+  caption: string;
+  dataUrl: string;
+  createdAt: string;
+}
+
+export interface ToolInventoryItem {
+  id: string;
+  category: 'Máy móc & Thiết bị' | 'Dụng cụ cầm tay' | 'Vật tư phụ & Bảo hộ';
+  name: string;
+  spec: string;
+  quantity: number;
+  unit: string;
+  condition: 'normal' | 'missing_parts' | 'check_needed' | 'broken';
+  crewLocation: string;
+  note?: string;
+}
+
+export interface ToolTransferRecord {
+  id: string;
+  dateIso: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  fromCrew: string;
+  toCrew: string;
+  receiver: string;
+  note?: string;
+}
+
+export interface SoftwareLicenseRecord {
+  id: string;
+  productName: string;
+  sku: string;
+  channelCount: number;
+  licenseKey: string;
+  activatedAt?: string;
+  expiresAt?: string;
+  unitLocation: string;
+  note?: string;
+}
+
+export interface KeyHandoverRecord {
+  id: string;
+  cabinetCode: string;
+  location: string;
+  keyCount: number;
+  handedOverTo: string;
+  handedOverAt?: string;
+  status: 'pending' | 'handed_over';
+}
+
+export interface SystemCredentialRecord {
+  id: string;
+  systemName: string; // DigiCam, HikCentral, NVR, Switch, PLC
+  ipOrUrl: string;
+  username: string;
+  password: string;
+  roleNote: string;
+}
+
+export interface VehiclePassRecord {
+  id: string;
+  plateNumber: string;
+  ownerName: string;
+  unitDepartment: string;
+  vehicleType: 'Ô tô' | 'Xe máy' | 'Xe chuyên dụng';
+  cardCode: string;
+  status: 'active' | 'revoked';
+}
+
+export interface EnterpriseOperationsData {
+  programName: string;
+  contractCode: string;
+  contractorName: string;
+  siteUnitCode: string;
+  totalWeeks: number;
+  contractStartDate: string;
+  vlanPlans: VlanPlanRow[];
+  rackLayouts: RackElevationPlan[];
+  fiberSegments: FiberSegmentRecord[];
+  odfLabels: OdfLabelRecord[];
+  inspectionItems: InspectionEquipmentRecord[];
+  inspectionComments: InspectionCommentRecord[];
+  ganttTasks: GanttTaskRecord[];
+  personnel: SitePersonnelRecord[];
+  fieldLogs: FieldPhotoLogRecord[];
+  toolInventory: ToolInventoryItem[];
+  toolTransfers: ToolTransferRecord[];
+  licenses: SoftwareLicenseRecord[];
+  keyHandovers: KeyHandoverRecord[];
+  systemCredentials: SystemCredentialRecord[];
+  vehiclePasses: VehiclePassRecord[];
+}
+
 export interface KuboProject {
   schemaVersion: '1.0.0';
   id: string;
@@ -610,6 +891,8 @@ export interface KuboProject {
   site?: SiteMasterplan;
   /** Optional Electrical Distribution Panel (TĐ.PP), Parallel UPS 1+1, Cable Schedule & Commissioning tracker */
   electrical?: ElectricalSystemData;
+  /** Optional Enterprise Lifecycle Operations (Assets/IP, Rack 42U, Fiber/ODF, ANAT CO/CQ, Gantt, Tools, Handover) */
+  enterprise?: EnterpriseOperationsData;
   createdAt: string;
   updatedAt: string;
 }

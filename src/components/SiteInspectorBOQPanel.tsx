@@ -899,6 +899,143 @@ export const SiteInspectorBOQPanel: React.FC = () => {
                     className="w-full h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-bold text-emerald-400"
                   />
                 </div>
+
+                {/* Field Deployment Metadata (IP / Serial / MAC / Pole / Status) */}
+                <div className="p-2.5 rounded-xl border border-sky-500/35 bg-sky-500/8 space-y-2">
+                  <div className="text-[10.5px] font-bold text-sky-400">
+                    Thông tin Triển khai & Vận hành
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">Trạng thái</label>
+                      <select
+                        value={selectedDevice.deployment?.installStatus ?? 'in_stock'}
+                        onChange={(e) =>
+                          updateSiteDevice(selectedDevice.id, {
+                            deployment: {
+                              ...selectedDevice.deployment,
+                              installStatus: e.target.value as
+                                | 'in_stock'
+                                | 'delivered'
+                                | 'installed'
+                                | 'tested'
+                                | 'commissioned'
+                                | 'fault',
+                            },
+                          })
+                        }
+                        className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel text-[11px] font-semibold text-ink-primary"
+                      >
+                        <option value="in_stock">Trong kho</option>
+                        <option value="delivered">Đã tập kết</option>
+                        <option value="installed">Đã lắp đặt</option>
+                        <option value="tested">Đã đo kiểm</option>
+                        <option value="commissioned">Đã nghiệm thu</option>
+                        <option value="fault">Lỗi / Tồn đọng</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">Địa chỉ IP</label>
+                      <input
+                        value={selectedDevice.deployment?.ipAddress ?? ''}
+                        placeholder="192.168.22.11"
+                        onChange={(e) =>
+                          updateSiteDevice(selectedDevice.id, {
+                            deployment: {
+                              ...selectedDevice.deployment,
+                              ipAddress: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">Serial Number</label>
+                      <input
+                        value={selectedDevice.deployment?.serialNumber ?? ''}
+                        placeholder="SN..."
+                        onChange={(e) =>
+                          updateSiteDevice(selectedDevice.id, {
+                            deployment: {
+                              ...selectedDevice.deployment,
+                              serialNumber: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">MAC Address</label>
+                      <input
+                        value={selectedDevice.deployment?.macAddress ?? ''}
+                        placeholder="AA:BB:CC..."
+                        onChange={(e) =>
+                          updateSiteDevice(selectedDevice.id, {
+                            deployment: {
+                              ...selectedDevice.deployment,
+                              macAddress: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">Mã cột / ODF Port</label>
+                      <input
+                        value={selectedDevice.deployment?.poleCode ?? ''}
+                        placeholder="C1"
+                        onChange={(e) =>
+                          updateSiteDevice(selectedDevice.id, {
+                            deployment: {
+                              ...selectedDevice.deployment,
+                              poleCode: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9.5px] text-ink-muted">
+                        {selectedDevice.type === 'grounding_pit' ? 'Điện trở R (Ω)' : 'Model'}
+                      </label>
+                      {selectedDevice.type === 'grounding_pit' ? (
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={selectedDevice.deployment?.groundingResistanceOhm ?? ''}
+                          placeholder="≤ 4.0 Ω"
+                          onChange={(e) =>
+                            updateSiteDevice(selectedDevice.id, {
+                              deployment: {
+                                ...selectedDevice.deployment,
+                                groundingResistanceOhm: Number(e.target.value) || undefined,
+                              },
+                            })
+                          }
+                          className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                        />
+                      ) : (
+                        <input
+                          value={selectedDevice.deployment?.model ?? ''}
+                          placeholder="Model..."
+                          onChange={(e) =>
+                            updateSiteDevice(selectedDevice.id, {
+                              deployment: {
+                                ...selectedDevice.deployment,
+                                model: e.target.value,
+                              },
+                            })
+                          }
+                          className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-panel font-mono text-[11px]"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
             ) : selectedCable ? (
               <div className="space-y-3">

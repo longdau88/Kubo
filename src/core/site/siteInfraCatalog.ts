@@ -145,6 +145,92 @@ export const INFRA_DEVICE_CATALOG: InfraDeviceSpec[] = [
     defaultPriceVnd: 6500000,
     description: 'Hố ga kỹ thuật kéo & đấu nối rẽ nhánh tuyến cáp quang ngầm',
   },
+  {
+    id: 'camera_pole_5m',
+    name: 'Cột Camera thép mạ kẽm 5m + Tay gá TG-01',
+    shortName: 'Cột Cam 5m',
+    codePrefix: 'C5',
+    category: 'camera',
+    color: '#EF4444',
+    defaultElevation: 5.0,
+    defaultPriceVnd: 18500000,
+    hasFov: true,
+    defaultFovDeg: 75,
+    defaultFovRange: 34,
+    description: 'Cột thép mạ kẽm cao 5m, móng bê tông, tủ kỹ thuật cột và tay gá L1500',
+  },
+  {
+    id: 'camera_pole_10m',
+    name: 'Cột Camera PTZ tầm cao 10m (TC)',
+    shortName: 'Cột PTZ 10m',
+    codePrefix: 'C10',
+    category: 'camera',
+    color: '#B91C1C',
+    defaultElevation: 10.0,
+    defaultPriceVnd: 34500000,
+    hasFov: true,
+    defaultFovDeg: 95,
+    defaultFovRange: 65,
+    description: 'Cột bát giác mạ kẽm cao 10m lắp PTZ tầm cao quan sát toàn khu',
+  },
+  {
+    id: 'anpr_camera',
+    name: 'Camera ANPR nhận diện biển số (Cổng ra vào)',
+    shortName: 'Cam ANPR',
+    codePrefix: 'ANPR',
+    category: 'camera',
+    color: '#2563EB',
+    defaultElevation: 2.2,
+    defaultPriceVnd: 22000000,
+    hasFov: true,
+    defaultFovDeg: 42,
+    defaultFovRange: 18,
+    description: 'Camera chuyên dụng đọc biển số xe ra vào kết nối phần mềm SPM/HikCentral',
+  },
+  {
+    id: 'barrier_gate',
+    name: 'Barie tự động kiểm soát xe ra vào',
+    shortName: 'Barie xe',
+    codePrefix: 'BAR',
+    category: 'civil',
+    color: '#F97316',
+    defaultElevation: 0,
+    defaultPriceVnd: 28500000,
+    description: 'Thanh chắn barie tự động cần 4–6m tích hợp vòng từ & cảm biến an toàn',
+  },
+  {
+    id: 'guard_booth',
+    name: 'Bốt gác bảo vệ / Trực kiểm soát cổng',
+    shortName: 'Bốt gác',
+    codePrefix: 'BG',
+    category: 'civil',
+    color: '#0D9488',
+    defaultElevation: 0,
+    defaultPriceVnd: 42000000,
+    description: 'Bốt trực vệ binh kiểm soát ra vào (máy tính trực cổng, đèn LED, đầu đọc thẻ)',
+  },
+  {
+    id: 'grounding_pit',
+    name: 'Hố kiểm tra & Cọc tiếp địa chống sét',
+    shortName: 'Tiếp địa',
+    codePrefix: 'TD',
+    category: 'civil',
+    color: '#16A34A',
+    defaultElevation: 0,
+    defaultPriceVnd: 7800000,
+    description: 'Hệ thống cọc tiếp địa đồng + hộp kiểm tra điện trở nối đất (R ≤ 4Ω)',
+  },
+  {
+    id: 'solar_array',
+    name: 'Giàn pin Năng lượng Mặt trời (Longi + Inverter)',
+    shortName: 'Giàn Solar',
+    codePrefix: 'SOL',
+    category: 'civil',
+    color: '#1D4ED8',
+    defaultElevation: 0.8,
+    defaultPriceVnd: 125000000,
+    description: 'Hệ thống điện năng lượng mặt trời cấp nguồn dự phòng phòng máy chủ / vận hành',
+  },
 ];
 
 export interface CableRouteSpec {
@@ -738,20 +824,64 @@ export function buildInfraDevice3DMesh(
   const group = new THREE.Group();
   const baseColor = isSelected ? 0x3b82f6 : new THREE.Color(spec.color).getHex();
 
-  if (device.type === 'manhole') {
-    // Cyan concrete/steel cable manhole box flush with ground
+  if (device.type === 'manhole' || device.type === 'grounding_pit') {
+    const isGround = device.type === 'grounding_pit';
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 0.35, 2.2),
-      new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.45, metalness: 0.25 })
+      new THREE.BoxGeometry(isGround ? 1.5 : 2.2, 0.35, isGround ? 1.5 : 2.2),
+      new THREE.MeshStandardMaterial({ color: isGround ? 0x16a34a : 0x06b6d4, roughness: 0.45, metalness: 0.25 })
     );
     base.position.y = 0.175;
     group.add(base);
     const lid = new THREE.Mesh(
-      new THREE.BoxGeometry(1.7, 0.1, 1.7),
-      new THREE.MeshStandardMaterial({ color: isSelected ? 0x3b82f6 : 0xe0f2fe, roughness: 0.35 })
+      new THREE.BoxGeometry(isGround ? 1.1 : 1.7, 0.1, isGround ? 1.1 : 1.7),
+      new THREE.MeshStandardMaterial({ color: isSelected ? 0x3b82f6 : isGround ? 0xbbf7d0 : 0xe0f2fe, roughness: 0.35 })
     );
     lid.position.y = 0.38;
     group.add(lid);
+  } else if (device.type === 'barrier_gate') {
+    const pillar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 1.8, 0.9),
+      new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.4, metalness: 0.4 })
+    );
+    pillar.position.y = 0.9;
+    group.add(pillar);
+    const boom = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.22, 5.2),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.35 })
+    );
+    boom.position.set(0, 1.35, 2.7);
+    group.add(boom);
+  } else if (device.type === 'guard_booth') {
+    const booth = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 2.8, 2.6),
+      new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.45, metalness: 0.2 })
+    );
+    booth.position.y = 1.4;
+    booth.castShadow = true;
+    group.add(booth);
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.22, 3.2),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 })
+    );
+    roof.position.y = 2.9;
+    group.add(roof);
+  } else if (device.type === 'solar_array') {
+    const frame = new THREE.Mesh(
+      new THREE.BoxGeometry(5.4, 0.18, 3.2),
+      new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.25, metalness: 0.65 })
+    );
+    frame.position.y = 1.3;
+    frame.rotation.x = 0.26;
+    frame.castShadow = true;
+    group.add(frame);
+    for (const sx of [-2.0, 2.0]) {
+      const leg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.1, 0.12, 1.3, 8),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 })
+      );
+      leg.position.set(sx, 0.65, 0);
+      group.add(leg);
+    }
   } else if (
     device.type === 'network_rack' ||
     device.type === 'env_cabinet' ||
@@ -777,29 +907,51 @@ export function buildInfraDevice3DMesh(
     );
     ledStrip.position.set(0, h * 0.78, d / 2 + 0.03);
     group.add(ledStrip);
-  } else if (device.type === 'bullet_camera' || device.type === 'dome_camera') {
+  } else if (
+    device.type === 'bullet_camera' ||
+    device.type === 'dome_camera' ||
+    device.type === 'camera_pole_5m' ||
+    device.type === 'camera_pole_10m' ||
+    device.type === 'anpr_camera'
+  ) {
     const mountY = Math.max(2.0, device.elevationOffset || spec.defaultElevation);
     // Mounting pole up to elevation
     const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.18, mountY, 10),
+      new THREE.CylinderGeometry(0.14, 0.2, mountY, 10),
       new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.5, metalness: 0.6 })
     );
     pole.position.y = mountY / 2;
     group.add(pole);
 
-    if (device.type === 'bullet_camera') {
+    if (device.type === 'camera_pole_5m' || device.type === 'camera_pole_10m') {
+      // Pole-mounted electrical/ODF junction cabinet + L1500 bracket arm
+      const poleBox = new THREE.Mesh(
+        new THREE.BoxGeometry(0.65, 0.9, 0.45),
+        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.5 })
+      );
+      poleBox.position.set(0, 1.8, 0.32);
+      group.add(poleBox);
+      const arm = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.16, 1.5),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 })
+      );
+      arm.position.set(0, mountY - 0.1, 0.75);
+      group.add(arm);
+    }
+
+    if (device.type !== 'dome_camera') {
       const camBody = new THREE.Mesh(
         new THREE.BoxGeometry(0.85, 0.75, 1.8),
         new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.35, metalness: 0.3 })
       );
-      camBody.position.set(0, mountY, 0.4);
+      camBody.position.set(0, mountY, device.type === 'camera_pole_5m' || device.type === 'camera_pole_10m' ? 1.3 : 0.4);
       group.add(camBody);
       const lens = new THREE.Mesh(
         new THREE.CylinderGeometry(0.28, 0.28, 0.35, 14),
         new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.85 })
       );
       lens.rotation.x = Math.PI / 2;
-      lens.position.set(0, mountY, 1.35);
+      lens.position.set(0, mountY, device.type === 'camera_pole_5m' || device.type === 'camera_pole_10m' ? 2.25 : 1.35);
       group.add(lens);
     } else {
       const dome = new THREE.Mesh(
@@ -859,6 +1011,28 @@ export function buildInfraDevice3DMesh(
     );
     head.position.y = mountY;
     group.add(head);
+  }
+
+  // Deployment install status ring on ground when status is tracked
+  const statusColorMap: Record<string, number> = {
+    in_stock: 0x94a3b8,
+    delivered: 0x38bdf8,
+    installed: 0xf59e0b,
+    tested: 0x10b981,
+    commissioned: 0x22c55e,
+    fault: 0xef4444,
+  };
+  const statusHex = device.deployment?.installStatus
+    ? statusColorMap[device.deployment.installStatus]
+    : undefined;
+  if (statusHex !== undefined && !isSelected) {
+    const statusRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.35, 1.75, 24),
+      new THREE.MeshBasicMaterial({ color: statusHex, side: THREE.DoubleSide })
+    );
+    statusRing.rotation.x = -Math.PI / 2;
+    statusRing.position.y = 0.24;
+    group.add(statusRing);
   }
 
   if (isSelected) {

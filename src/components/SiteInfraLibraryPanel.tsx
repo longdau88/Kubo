@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Cable, Cpu, RotateCw, Search, X } from 'lucide-react';
 import { useKuboStore } from '../store/useKuboStore';
@@ -39,6 +39,11 @@ export const SiteInfraLibraryPanel: React.FC = () => {
     activeTool === 'site_cable' ? 'cables' : 'devices'
   );
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (activeTool === 'site_cable') setTab('cables');
+    else if (activeTool === 'site_device') setTab('devices');
+  }, [activeTool]);
 
   if (workspaceScope !== 'site' || !siteInfraPanelOpen) return null;
 

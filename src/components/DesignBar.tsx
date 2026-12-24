@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowLeft,
+  Briefcase,
   Building2,
   Copy,
   Cpu,
@@ -88,6 +89,8 @@ export const DesignBar: React.FC = () => {
     setFloorplanImportModalOpen,
     electricalModalOpen,
     setElectricalModalOpen,
+    enterpriseModalOpen,
+    setEnterpriseModalOpen,
     activeTool,
     setActiveTool,
     undo,
@@ -122,6 +125,8 @@ export const DesignBar: React.FC = () => {
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       electricalModalOpen: s.electricalModalOpen,
       setElectricalModalOpen: s.setElectricalModalOpen,
+      enterpriseModalOpen: s.enterpriseModalOpen,
+      setEnterpriseModalOpen: s.setEnterpriseModalOpen,
       activeTool: s.activeTool,
       setActiveTool: s.setActiveTool,
       undo: s.undo,
@@ -267,6 +272,20 @@ export const DesignBar: React.FC = () => {
             >
               <ImagePlus className="w-3.5 h-3.5" />
               <span>{hasSiteBg ? 'Nền Ảnh/DXF ✓' : 'Nạp Ảnh / DXF Khu vực'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setEnterpriseModalOpen(true)}
+              title="Quản trị triển khai: Thiết bị/IP/Serial, Sơ đồ Rack 42U, Cáp quang & Nhãn ODF, Kiểm định CO/CQ, Tiến độ Gantt, Kho dụng cụ & Bàn giao"
+              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                enterpriseModalOpen || Boolean(project.enterprise)
+                  ? 'border-sky-500/55 bg-sky-500/15 hover:bg-sky-600 hover:text-white text-sky-400'
+                  : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-sky-400 hover:border-sky-500/50'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5 shrink-0" />
+              <span>Quản trị Triển khai</span>
             </button>
           </>
         ) : (
@@ -565,6 +584,22 @@ export const DesignBar: React.FC = () => {
           <Zap className="w-3.5 h-3.5 shrink-0" />
           <span className="sm:hidden">TĐ.PP</span>
           <span className="hidden sm:inline">Điện & UPS (TĐ.PP)</span>
+        </button>
+
+        {/* Enterprise Operations Suite: Assets/IP, Rack 42U, Fiber/ODF, ANAT CO/CQ, Gantt, Tools, Handover */}
+        <button
+          type="button"
+          onClick={() => setEnterpriseModalOpen(true)}
+          title="Quản trị triển khai: Thiết bị/IP/Serial, Sơ đồ Rack 42U, Cáp quang & Nhãn ODF, Kiểm định CO/CQ, Tiến độ Gantt, Kho dụng cụ & Bàn giao"
+          className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            enterpriseModalOpen || Boolean(project.enterprise)
+              ? 'border-sky-500/55 bg-sky-500/15 hover:bg-sky-600 hover:text-white text-sky-400'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-sky-400 hover:border-sky-500/50'
+          }`}
+        >
+          <Briefcase className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">Triển khai</span>
+          <span className="hidden sm:inline">Quản trị Triển khai</span>
         </button>
           </>
         )}

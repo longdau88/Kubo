@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Box,
+  Briefcase,
   CheckCircle2,
   ChevronDown,
   Cloud,
@@ -72,6 +73,7 @@ export const TopBar: React.FC = () => {
     setSiteUnderlayModalOpen,
     enterSiteMasterplan,
     setMaterialTakeoffModalOpen,
+    setEnterpriseModalOpen,
     rightPanelOpen,
     toggleRightPanel,
     setMobileSheetOpen,
@@ -104,6 +106,7 @@ export const TopBar: React.FC = () => {
       setSiteUnderlayModalOpen: s.setSiteUnderlayModalOpen,
       enterSiteMasterplan: s.enterSiteMasterplan,
       setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
+      setEnterpriseModalOpen: s.setEnterpriseModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
       setMobileSheetOpen: s.setMobileSheetOpen,
@@ -347,6 +350,20 @@ export const TopBar: React.FC = () => {
                 <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                   Xuất hồ sơ kỹ thuật & Thống kê
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setEnterpriseModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold text-sky-400 hover:bg-sky-500/12 cursor-pointer text-left"
+                >
+                  <Briefcase className="w-4 h-4 text-sky-400" />
+                  <div>
+                    <div>Quản trị Triển khai & Hồ sơ Dự án</div>
+                    <div className="text-[10px] text-ink-muted">IP/Serial, Rack 42U, ODF, CO/CQ, Gantt, Dụng cụ & Bàn giao</div>
+                  </div>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

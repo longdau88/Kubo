@@ -80,6 +80,10 @@ const MaterialTakeoffModal = lazyWithChunkRecovery(
   () => import('./components/MaterialTakeoffModal').then((m) => ({ default: m.MaterialTakeoffModal })),
   flushBeforeChunkReload
 );
+const EnterpriseSuiteModal = lazyWithChunkRecovery(
+  () => import('./components/EnterpriseSuiteModal').then((m) => ({ default: m.EnterpriseSuiteModal })),
+  flushBeforeChunkReload
+);
 
 export const App: React.FC = () => {
   const {
@@ -93,6 +97,7 @@ export const App: React.FC = () => {
     floorplanImportModalOpen,
     electricalModalOpen,
     materialTakeoffModalOpen,
+    enterpriseModalOpen,
     underlayPanelOpen,
     siteUnderlayModalOpen,
     undo,
@@ -111,6 +116,7 @@ export const App: React.FC = () => {
       floorplanImportModalOpen: s.floorplanImportModalOpen,
       electricalModalOpen: s.electricalModalOpen,
       materialTakeoffModalOpen: s.materialTakeoffModalOpen,
+      enterpriseModalOpen: s.enterpriseModalOpen,
       underlayPanelOpen: s.underlayPanelOpen,
       siteUnderlayModalOpen: s.siteUnderlayModalOpen,
       undo: s.undo,
@@ -168,6 +174,7 @@ export const App: React.FC = () => {
         modalState.floorplanImportModalOpen ||
         modalState.electricalModalOpen ||
         modalState.materialTakeoffModalOpen ||
+        modalState.enterpriseModalOpen ||
         useAuthStore.getState().authModalOpen ||
         useAuthStore.getState().adminModalOpen ||
         Boolean(useAuthStore.getState().trackingTarget) ||
@@ -413,6 +420,7 @@ export const App: React.FC = () => {
           {floorplanImportModalOpen && <FloorplanImportModal />}
           {electricalModalOpen && <ElectricalPanelModal />}
           {materialTakeoffModalOpen && <MaterialTakeoffModal />}
+          {enterpriseModalOpen && <EnterpriseSuiteModal />}
           {authModalOpen && <AuthModal />}
           {adminModalOpen && <AdminConsoleModal />}
           {trackingTarget && <ProjectTrackingModal />}
