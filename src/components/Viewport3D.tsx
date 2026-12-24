@@ -193,36 +193,66 @@ function createWalkAvatar(): WalkAvatarRig {
   return { root, leftArm, rightArm, leftLeg, rightLeg };
 }
 
-function updateWalkDoorAnimations(root: THREE.Object3D, openDoorIds: Set<string>, deltaSeconds: number): void {
-  root.traverse((object) => {
-    const data = object.userData;
-    if (
-      typeof data.walkDoorId !== 'string' ||
-      typeof data.walkDoorMechanism !== 'string' ||
-      !Array.isArray(data.walkDoorClosedPosition) ||
-      !Array.isArray(data.walkDoorOpenPosition) ||
-      data.walkDoorClosedPosition.length < 3 ||
-      data.walkDoorOpenPosition.length < 3
-    ) {
-      return;
-    }
+function applyWalkDoorPose(object: THREE.Object3D, progress: number): void {
+  const data = object.userData;
+  data.walkDoorProgress = progress;
+  object.rotation.y = THREE.MathUtils.lerp(
+    data.walkDoorClosedRotation,
+    data.walkDoorOpenRotation,
+    progress
+  );
+  const closedPosition = data.walkDoorClosedPosition;
+  const openPosition = data.walkDoorOpenPosition;
+  object.position.set(
+    THREE.MathUtils.lerp(closedPosition[0], openPosition[0], progress),
+    THREE.MathUtils.lerp(closedPosition[1], openPosition[1], progress),
+    THREE.MathUtils.lerp(closedPosition[2], openPosition[2], progress)
+  );
+}
 
-    const target = openDoorIds.has(data.walkDoorId) ? 1 : 0;
-    const progress = Number(data.walkDoorProgress) || 0;
-    const nextProgress = progress + (target - progress) * Math.min(1, deltaSeconds * 5);
-    data.walkDoorProgress = nextProgress;
-    object.rotation.y = THREE.MathUtils.lerp(
-      data.walkDoorClosedRotation,
-      data.walkDoorOpenRotation,
-      nextProgress
-    );
-    const closedPosition = data.walkDoorClosedPosition;
-    const openPosition = data.walkDoorOpenPosition;
-    object.position.set(
-      THREE.MathUtils.lerp(closedPosition[0], openPosition[0], nextProgress),
-      THREE.MathUtils.lerp(closedPosition[1], openPosition[1], nextProgress),
-      THREE.MathUtils.lerp(closedPosition[2], openPosition[2], nextProgress)
-    );
+function isWalkDoorObject(object: THREE.Object3D): boolean {
+  const data = object.userData;
+  return (
+    typeof data.walkDoorId === 'string' &&
+    typeof data.walkDoorMechanism === 'string' &&
+    Array.isArray(data.walkDoorClosedPosition) &&
+    Array.isArray(data.walkDoorOpenPosition) &&
+    data.walkDoorClosedPosition.length >= 3 &&
+    data.walkDoorOpenPosition.length >= 3
+  );
+}
+
+function syncWalkDoorPoses(
+  root: THREE.Object3D,
+  openDoorIds: Set<string>,
+  progressMap: Map<string, number>
+): void {
+  root.traverse((object) => {
+    if (!isWalkDoorObject(object)) return;
+    const doorId = object.userData.walkDoorId as string;
+    const stored = progressMap.get(doorId);
+    const progress = stored !== undefined ? stored : openDoorIds.has(doorId) ? 1 : 0;
+    progressMap.set(doorId, progress);
+    applyWalkDoorPose(object, progress);
+  });
+}
+
+function updateWalkDoorAnimations(
+  root: THREE.Object3D,
+  openDoorIds: Set<string>,
+  progressMap: Map<string, number>,
+  deltaSeconds: number
+): void {
+  const step = Math.min(1, deltaSeconds * 5);
+  root.traverse((object) => {
+    if (!isWalkDoorObject(object)) return;
+    const doorId = object.userData.walkDoorId as string;
+    const target = openDoorIds.has(doorId) ? 1 : 0;
+    const progress = progressMap.get(doorId) ?? (Number(object.userData.walkDoorProgress) || 0);
+    const rawNext = progress + (target - progress) * step;
+    const nextProgress = Math.abs(target - rawNext) < 0.001 ? target : rawNext;
+    progressMap.set(doorId, nextProgress);
+    applyWalkDoorPose(object, nextProgress);
   });
 }
 
@@ -1130,6 +1160,7 @@ export const Viewport3D: React.FC = () => {
   const walkPositionRef = useRef({ x: 0, z: 0, floorY: floorElevation });
   const walkViewFovRef = useRef(WALK_DEFAULT_FOV);
   const openWalkDoorIdsRef = useRef(new Set<string>());
+  const walkDoorProgressRef = useRef(new Map<string, number>());
   const walkMoveRef = useRef<(dx: number, dz: number) => void>(() => {});
   const walkInteractRef = useRef<() => void>(() => {});
   const startWalkAtRef = useRef<(point: Point2D) => void>(() => {});
@@ -2339,7 +2370,12 @@ export const Viewport3D: React.FC = () => {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
 
-      updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
+      updateWalkDoorAnimations(
+        modelGroup,
+        openWalkDoorIdsRef.current,
+        walkDoorProgressRef.current,
+        dt
+      );
 
       if (walkModeRef.current) {
         const keys = walkKeysRef.current;
@@ -2719,6 +2755,7 @@ export const Viewport3D: React.FC = () => {
       isActiveFloor: true,
       ceilingViewMode: effectiveCeilingMode,
     });
+    syncWalkDoorPoses(activeBuilt, openWalkDoorIdsRef.current, walkDoorProgressRef.current);
     activeGroup.add(activeBuilt);
 
     // Other floors stacked at their real elevation when showAllFloors3D is ON
@@ -3612,10 +3649,15 @@ export const Viewport3D: React.FC = () => {
     );
   }, []);
 
+  const setCameraPresetRef = useRef(setCameraPreset);
+  setCameraPresetRef.current = setCameraPreset;
+  const lastCameraFitNonceRef = useRef(0);
+
   useEffect(() => {
-    if (cameraFitNonce === 0) return;
-    setCameraPreset('iso');
-  }, [cameraFitNonce, setCameraPreset]);
+    if (cameraFitNonce === 0 || cameraFitNonce === lastCameraFitNonceRef.current) return;
+    lastCameraFitNonceRef.current = cameraFitNonce;
+    setCameraPresetRef.current('iso');
+  }, [cameraFitNonce]);
 
   const statusText = walkMode3D
     ? 'Đi bộ góc nhìn thứ nhất • WASD di chuyển, kéo chuột đổi hướng, cuộn để zoom • E mở/đóng cửa'
