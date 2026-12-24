@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  Bot,
   Box,
   Briefcase,
   CheckCircle2,
@@ -17,6 +18,8 @@ import {
   LayoutGrid,
   LogIn,
   Map as MapIcon,
+  MessageSquare,
+  Mic,
   Moon,
   Package,
   PanelRightClose,
@@ -28,12 +31,16 @@ import {
   Undo2,
   Upload,
   User as UserIcon,
+  Wrench,
 } from 'lucide-react';
 import { KuboLogo } from './KuboLogo';
+import { LivePresenceBadge } from './LivePresenceBadge';
 import { getActiveFloor, useKuboStore, type ViewMode } from '../store/useKuboStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
 import { exportFloorToDXF } from '../core/export/dxfExporter';
+import { exportSiteMasterplanToDXF } from '../core/export/siteDxfExporter';
+import { exportProjectToIFC } from '../core/export/ifcExporter';
 import { hydrateProjectForExport } from '../core/export/projectExporter';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
@@ -74,6 +81,9 @@ export const TopBar: React.FC = () => {
     enterSiteMasterplan,
     setMaterialTakeoffModalOpen,
     setEnterpriseModalOpen,
+    setEngineeringModalOpen,
+    setCopilotOpen,
+    setVoiceModalOpen,
     rightPanelOpen,
     toggleRightPanel,
     setMobileSheetOpen,
@@ -107,6 +117,9 @@ export const TopBar: React.FC = () => {
       enterSiteMasterplan: s.enterSiteMasterplan,
       setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
       setEnterpriseModalOpen: s.setEnterpriseModalOpen,
+      setEngineeringModalOpen: s.setEngineeringModalOpen,
+      setCopilotOpen: s.setCopilotOpen,
+      setVoiceModalOpen: s.setVoiceModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
       setMobileSheetOpen: s.setMobileSheetOpen,
@@ -380,13 +393,61 @@ export const TopBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setEngineeringModalOpen(true, 'fov');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold text-violet-400 hover:bg-violet-500/12 cursor-pointer text-left"
+                >
+                  <Wrench className="w-4 h-4 text-violet-400" />
+                  <div>
+                    <div>Kỹ thuật 3D, Xung đột, QR &amp; Hồ sơ PDF</div>
+                    <div className="text-[10px] text-ink-muted">Điểm mù CCTV, Clash 3D, SLD/PoE, Visual Diff, QR &amp; IFC/GLB</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
                   onClick={handleExportDXF}
                   className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
                 >
                   <FileCode2 className="w-4 h-4 text-brand-500" />
                   <div>
-                    <div>Xuất AutoCAD (.DXF)</div>
+                    <div>Xuất AutoCAD (.DXF) — Mặt bằng tầng</div>
                     <div className="text-[10px] text-ink-muted">Tường, cửa, kích thước, ghim</div>
+                  </div>
+                </button>
+                {project.site && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dxf = exportSiteMasterplanToDXF(project, project.site!, phaseFilter);
+                      triggerDownload(dxf, `${slug}-site-masterplan.dxf`, 'application/dxf');
+                      setFileMenuOpen(false);
+                      showToast('Đã xuất Tổng mặt bằng AutoCAD .DXF.');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
+                  >
+                    <FileCode2 className="w-4 h-4 text-sky-400" />
+                    <div>
+                      <div>Xuất AutoCAD (.DXF) — Tổng mặt bằng</div>
+                      <div className="text-[10px] text-ink-muted">Tách layer Camera, FOV, Cáp quang, Nhà kho</div>
+                    </div>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ifc = exportProjectToIFC(project);
+                    triggerDownload(ifc, `${slug}.ifc`, 'application/x-step');
+                    setFileMenuOpen(false);
+                    showToast('Đã xuất mô hình OpenBIM (.IFC) thành công.');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
+                >
+                  <FileCode2 className="w-4 h-4 text-emerald-400" />
+                  <div>
+                    <div>Xuất OpenBIM (.IFC / Revit / Navisworks)</div>
+                    <div className="text-[10px] text-ink-muted">Chuẩn IFC4 đầy đủ Tầng, Tường, Cửa, Kết cấu, Máng cáp</div>
                   </div>
                 </button>
                 <button
@@ -537,6 +598,46 @@ export const TopBar: React.FC = () => {
 
       {/* RIGHT ZONE: Cloud Account + Unit + Sunlight Mode (sm+) + Desktop Right Panel Toggle + Mobile BOQ */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <LivePresenceBadge />
+
+        <button
+          type="button"
+          onClick={() => setEngineeringModalOpen(true)}
+          title="Phân tích Kỹ thuật 3D: Điểm mù CCTV, Xung đột 3D, SLD/PoE, Visual Diff, Tem QR & Hồ sơ PDF/IFC"
+          className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-sky-500/45 bg-sky-500/12 hover:bg-sky-600 text-sky-400 hover:text-white text-xs font-semibold cursor-pointer transition-all"
+        >
+          <Wrench className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">Kỹ thuật 3D</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCopilotOpen(true)}
+          title="Kubo AI Copilot: Kiểm toán nghiệm thu, Auto-Route A* & Lệnh thiết kế tiếng Việt"
+          className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-violet-500/45 bg-violet-500/12 hover:bg-violet-600 text-violet-400 hover:text-white text-xs font-semibold cursor-pointer transition-all"
+        >
+          <Bot className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">Copilot</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setVoiceModalOpen(true)}
+          title="Ghi chú Giọng nói AI Hiện trường (Voice-to-Pin & Nhật ký)"
+          className="hidden md:inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white cursor-pointer transition-all"
+        >
+          <Mic className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent('kubo:open-client-portal'))}
+          title="Mở Cổng Chủ đầu tư: Tour góc nhìn 3D, Bình luận & Phê duyệt E-Sign"
+          className="hidden xl:inline-flex items-center justify-center h-8 w-8 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-600 text-emerald-400 hover:text-white cursor-pointer transition-all"
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+        </button>
+
         {activeCloudBinding && (
           <>
             <button

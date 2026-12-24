@@ -75,6 +75,9 @@ import {
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import { CableTrayTypeManager } from './CableTrayTypeManager';
 import { CableTrayPresetPicker } from './CableTrayPresetPicker';
+import { ViewportTourBar } from './ViewportTourBar';
+import { detectFloorClashes } from '../core/analysis/clashDetectionEngine';
+import { registerActive3DViewport } from '../core/export/scene3DExporter';
 import type {
   CeilingViewMode,
   CustomModelAsset,
@@ -1087,6 +1090,16 @@ export const Viewport3D: React.FC = () => {
     }))
   );
 
+  const {
+    showClashOverlay,
+    cameraFocusRequest,
+  } = useKuboStore(
+    useShallow((s) => ({
+      showClashOverlay: s.showClashOverlay,
+      cameraFocusRequest: s.cameraFocusRequest,
+    }))
+  );
+
   const floor = getActiveFloor(project, activeFloorIndex);
   const cableTrayPresets = useMemo(
     () =>
@@ -1110,11 +1123,93 @@ export const Viewport3D: React.FC = () => {
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const handlesGroupRef = useRef<THREE.Group | null>(null);
   const previewGroupRef = useRef<THREE.Group | null>(null);
+  const clashOverlayGroupRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const transformControlsRef = useRef<TransformControls | null>(null);
   const transformProxyRef = useRef<THREE.Object3D | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+
+  // Register live Building 3D viewport for .GLB / .USDZ / PDF Snapshot export
+  useEffect(() => {
+    registerActive3DViewport('building', {
+      getWorldGroup: () => modelGroupRef.current,
+      captureSnapshotDataUrl: () => {
+        const renderer = rendererRef.current;
+        const scene = sceneRef.current;
+        const camera = cameraRef.current;
+        if (!renderer || !scene || !camera) return null;
+        renderer.render(scene, camera);
+        try {
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      },
+    });
+    return () => registerActive3DViewport('building', null);
+  }, []);
+
+  // Fly camera to focused Clash / Bookmark / Client Comment
+  useEffect(() => {
+    if (!cameraFocusRequest || cameraFocusRequest.scope !== 'building') return;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    camera.position.set(
+      cameraFocusRequest.position.x,
+      cameraFocusRequest.position.z,
+      cameraFocusRequest.position.y
+    );
+    controls.target.set(
+      cameraFocusRequest.target.x,
+      cameraFocusRequest.target.z,
+      cameraFocusRequest.target.y
+    );
+    if (cameraFocusRequest.fov) {
+      camera.fov = cameraFocusRequest.fov;
+      camera.updateProjectionMatrix();
+    }
+    controls.update();
+  }, [cameraFocusRequest]);
+
+  // 3D Clash Markers Overlay
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (!clashOverlayGroupRef.current) {
+      clashOverlayGroupRef.current = new THREE.Group();
+      scene.add(clashOverlayGroupRef.current);
+    }
+    const group = clashOverlayGroupRef.current;
+    while (group.children.length > 0) {
+      const ch = group.children[group.children.length - 1];
+      group.remove(ch);
+      disposeObject3DDeep(ch);
+    }
+    if (!showClashOverlay) return;
+    const report = detectFloorClashes(floor, activeFloorIndex);
+    for (const c of report.clashes) {
+      const color = c.severity === 'critical' ? 0xf43f5e : 0xf59e0b;
+      const sphere = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 16, 16),
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.72,
+        })
+      );
+      sphere.position.set(c.position3D.x, floorElevation + c.position3D.z, c.position3D.y);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.22, 0.3, 24),
+        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.copy(sphere.position);
+      group.add(sphere);
+      group.add(ring);
+    }
+  }, [showClashOverlay, floor, activeFloorIndex, floorElevation]);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const shadowGroundRef = useRef<THREE.Mesh | null>(null);
   const prevElevationRef = useRef<number>(floorElevation);
@@ -4486,6 +4581,34 @@ export const Viewport3D: React.FC = () => {
             <span className="@min-[480px]:hidden">Đứng</span>
             <span className="hidden @min-[480px]:inline">Mặt đứng</span>
           </button>
+          <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
+          <ViewportTourBar
+            scope="building"
+            getCameraState={() => {
+              const cam = cameraRef.current;
+              const ctrl = controlsRef.current;
+              if (!cam || !ctrl) return null;
+              return {
+                position: { x: cam.position.x, y: cam.position.z, z: cam.position.y },
+                target: { x: ctrl.target.x, y: ctrl.target.z, z: ctrl.target.y },
+                fov: cam.fov,
+              };
+            }}
+            getCanvasElement={() => rendererRef.current?.domElement ?? null}
+            getExportRoot={() => modelGroupRef.current}
+            onFlyTo={(pos, target, fov) => {
+              const cam = cameraRef.current;
+              const ctrl = controlsRef.current;
+              if (!cam || !ctrl) return;
+              cam.position.set(pos.x, pos.z, pos.y);
+              ctrl.target.set(target.x, target.z, target.y);
+              if (fov) {
+                cam.fov = fov;
+                cam.updateProjectionMatrix();
+              }
+              ctrl.update();
+            }}
+          />
         </div>
       </div>
 

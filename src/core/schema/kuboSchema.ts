@@ -873,6 +873,51 @@ export interface EnterpriseOperationsData {
   vehiclePasses: VehiclePassRecord[];
 }
 
+export interface CameraBookmark {
+  id: string;
+  name: string;
+  scope: 'building' | 'site';
+  floorIndex: number;
+  position: Point3D;
+  target: Point3D;
+  fov: number;
+  thumbnailDataUrl?: string;
+  createdAt: string;
+}
+
+export interface ClientPortalComment {
+  id: string;
+  authorName: string;
+  authorRole: 'client' | 'supervisor' | 'contractor';
+  scope: 'building' | 'site';
+  floorIndex: number;
+  position?: Point3D;
+  text: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+}
+
+export interface ClientApprovalRecord {
+  status: 'pending' | 'approved' | 'changes_requested';
+  reviewerName: string;
+  reviewerOrg?: string;
+  note: string;
+  decidedAt: string;
+}
+
+export interface OrgPricebookEntry {
+  id: string;
+  code: string;
+  name: string;
+  targetType: 'material' | 'site_device' | 'site_cable' | 'furniture' | 'cable_tray';
+  targetKey: string;
+  unit: string;
+  unitPrice: number;
+  region: string;
+  note?: string;
+  updatedAt: string;
+}
+
 export interface KuboProject {
   schemaVersion: '1.0.0';
   id: string;
@@ -893,6 +938,11 @@ export interface KuboProject {
   electrical?: ElectricalSystemData;
   /** Optional Enterprise Lifecycle Operations (Assets/IP, Rack 42U, Fiber/ODF, ANAT CO/CQ, Gantt, Tools, Handover) */
   enterprise?: EnterpriseOperationsData;
+  /** Saved 3D camera presentation bookmarks */
+  cameraBookmarks?: CameraBookmark[];
+  /** Client / Supervisor portal comments & approval state */
+  portalComments?: ClientPortalComment[];
+  clientApproval?: ClientApprovalRecord;
   createdAt: string;
   updatedAt: string;
 }

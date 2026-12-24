@@ -7,6 +7,7 @@ import {
   createSampleApartmentProject,
   createSampleCompoundProject,
   type BlueprintUnderlay,
+  type CameraBookmark,
   type CableRouteElement,
   type CableRouteType,
   type CableTrayDrop,
@@ -16,6 +17,8 @@ import {
   type CaptureSource,
   type CeilingType,
   type CeilingViewMode,
+  type ClientApprovalRecord,
+  type ClientPortalComment,
   type CommissioningCheckItem,
   type ConstructionStepItem,
   type CustomModelAsset,
@@ -33,6 +36,7 @@ import {
   type OpeningElement,
   type OpeningType,
   type OpeningVariant,
+  type OrgPricebookEntry,
   type PhaseFilter,
   type PinCategory,
   type PinPhoto,
@@ -123,6 +127,15 @@ export type WorkspaceScope = 'building' | 'site';
 export type ViewMode = 'split' | '2d' | '3d';
 export type RightPanelTab = 'boq' | 'inspector' | 'zones';
 export type BoqScope = 'active_floor' | 'all_floors';
+export type EngineeringTab = 'fov' | 'clash' | 'topology' | 'diff' | 'qr' | 'dossier';
+
+export interface CameraFocusRequest {
+  nonce: number;
+  scope: 'building' | 'site';
+  position: Point3D;
+  target: Point3D;
+  fov?: number;
+}
 
 export type SelectionTarget =
   | { type: 'wall'; id: string }
@@ -794,6 +807,14 @@ interface KuboStoreState {
     | 'tools'
     | 'handover'
     | 'multisite';
+  engineeringModalOpen: boolean;
+  engineeringActiveTab: EngineeringTab;
+  copilotOpen: boolean;
+  voiceModalOpen: boolean;
+  showBlindSpotOverlay: boolean;
+  showClashOverlay: boolean;
+  cameraPovDeviceId: string | null;
+  cameraFocusRequest: CameraFocusRequest | null;
   showTcvn9250Overlay: boolean;
   projectModalMode: 'new' | 'open' | null;
   rightPanelOpen: boolean;
@@ -849,6 +870,20 @@ interface KuboStoreState {
       | 'handover'
       | 'multisite'
   ) => void;
+  setEngineeringModalOpen: (open: boolean, tab?: EngineeringTab) => void;
+  setCopilotOpen: (open: boolean) => void;
+  setVoiceModalOpen: (open: boolean) => void;
+  toggleBlindSpotOverlay: () => void;
+  toggleClashOverlay: () => void;
+  setCameraPovDeviceId: (deviceId: string | null) => void;
+  requestCameraFocus: (req: Omit<CameraFocusRequest, 'nonce'>) => void;
+  addCameraBookmark: (bookmark: Omit<CameraBookmark, 'id' | 'createdAt'>) => CameraBookmark;
+  deleteCameraBookmark: (id: string) => void;
+  addClientComment: (comment: Omit<ClientPortalComment, 'id' | 'createdAt' | 'status'>) => ClientPortalComment;
+  toggleClientCommentStatus: (id: string) => void;
+  deleteClientComment: (id: string) => void;
+  setClientApproval: (approval: Omit<ClientApprovalRecord, 'decidedAt'>) => void;
+  applyOrgPricebook: (entries: OrgPricebookEntry[]) => number;
   ensureEnterpriseData: () => EnterpriseOperationsData;
   updateEnterpriseData: (
     updater: (prev: EnterpriseOperationsData) => EnterpriseOperationsData
@@ -1227,6 +1262,14 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     materialTakeoffModalOpen: false,
     enterpriseModalOpen: false,
     enterpriseActiveTab: 'assets',
+    engineeringModalOpen: false,
+    engineeringActiveTab: 'fov',
+    copilotOpen: false,
+    voiceModalOpen: false,
+    showBlindSpotOverlay: false,
+    showClashOverlay: false,
+    cameraPovDeviceId: null,
+    cameraFocusRequest: null,
     showTcvn9250Overlay: restoredSession?.showTcvn9250Overlay ?? false,
     projectModalMode: restoredSession?.projectModalMode ?? null,
     rightPanelOpen: false,
@@ -1386,6 +1429,210 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
             : { ...s.project, enterprise: synced },
         };
       }),
+
+    setEngineeringModalOpen: (open, tab) =>
+      set((s) => ({
+        engineeringModalOpen: open,
+        engineeringActiveTab: tab ?? s.engineeringActiveTab,
+      })),
+
+    setCopilotOpen: (open) => set({ copilotOpen: open }),
+    setVoiceModalOpen: (open) => set({ voiceModalOpen: open }),
+    toggleBlindSpotOverlay: () => set((s) => ({ showBlindSpotOverlay: !s.showBlindSpotOverlay })),
+    toggleClashOverlay: () => set((s) => ({ showClashOverlay: !s.showClashOverlay })),
+    setCameraPovDeviceId: (deviceId) =>
+      set((s) => ({
+        cameraPovDeviceId: deviceId,
+        workspaceScope: deviceId ? 'site' : s.workspaceScope,
+        viewMode: deviceId && s.viewMode === '2d' ? '3d' : s.viewMode,
+      })),
+    requestCameraFocus: (req) =>
+      set((s) => ({
+        cameraFocusRequest: { ...req, nonce: Date.now() + Math.random() },
+        workspaceScope: req.scope,
+        viewMode: s.viewMode === '2d' ? 'split' : s.viewMode,
+      })),
+
+    addCameraBookmark: (bookmark) => {
+      const state = get();
+      const created: CameraBookmark = {
+        ...bookmark,
+        id: `cam-bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+      };
+      const existing = state.project.cameraBookmarks ?? [];
+      set({
+        project: {
+          ...state.project,
+          cameraBookmarks: [created, ...existing],
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã lưu góc nhìn 3D: "${created.name}"`);
+      return created;
+    },
+
+    deleteCameraBookmark: (id) => {
+      const state = get();
+      set({
+        project: {
+          ...state.project,
+          cameraBookmarks: (state.project.cameraBookmarks ?? []).filter((b) => b.id !== id),
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    addClientComment: (comment) => {
+      const state = get();
+      const created: ClientPortalComment = {
+        ...comment,
+        id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      };
+      set({
+        project: {
+          ...state.project,
+          portalComments: [created, ...(state.project.portalComments ?? [])],
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      return created;
+    },
+
+    toggleClientCommentStatus: (id) => {
+      const state = get();
+      set({
+        project: {
+          ...state.project,
+          portalComments: (state.project.portalComments ?? []).map((c) =>
+            c.id === id ? { ...c, status: c.status === 'open' ? 'resolved' : 'open' } : c
+          ),
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteClientComment: (id) => {
+      const state = get();
+      set({
+        project: {
+          ...state.project,
+          portalComments: (state.project.portalComments ?? []).filter((c) => c.id !== id),
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    setClientApproval: (approval) => {
+      const state = get();
+      set({
+        project: {
+          ...state.project,
+          clientApproval: { ...approval, decidedAt: new Date().toISOString() },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(
+        approval.status === 'approved'
+          ? 'Đã ghi nhận xác nhận phê duyệt phương án.'
+          : 'Đã ghi nhận yêu cầu chỉnh sửa từ Chủ đầu tư.'
+      );
+    },
+
+    applyOrgPricebook: (entries) => {
+      const state = get();
+      if (!entries.length) return 0;
+      const hist = pushHistory();
+      let updatedCount = 0;
+
+      const matMap = new Map<string, number>();
+      const siteDevMap = new Map<string, number>();
+      const siteCableMap = new Map<string, number>();
+      const furnMap = new Map<string, number>();
+      const trayMap = new Map<string, number>();
+
+      for (const e of entries) {
+        if (!Number.isFinite(e.unitPrice) || e.unitPrice < 0) continue;
+        if (e.targetType === 'material') matMap.set(e.targetKey, e.unitPrice);
+        else if (e.targetType === 'site_device') siteDevMap.set(e.targetKey, e.unitPrice);
+        else if (e.targetType === 'site_cable') siteCableMap.set(e.targetKey, e.unitPrice);
+        else if (e.targetType === 'furniture') furnMap.set(e.targetKey, e.unitPrice);
+        else if (e.targetType === 'cable_tray') trayMap.set(e.targetKey, e.unitPrice);
+      }
+
+      const nextMaterials = state.project.materials.map((m) => {
+        const nextPrice = matMap.get(m.id);
+        if (nextPrice !== undefined && nextPrice !== m.unitPrice) {
+          updatedCount += 1;
+          return { ...m, unitPrice: nextPrice };
+        }
+        return m;
+      });
+
+      const nextFloors = state.project.floors.map((fl) => ({
+        ...fl,
+        furniture: (fl.furniture ?? []).map((f) => {
+          const nextPrice = furnMap.get(f.presetId);
+          if (nextPrice !== undefined && nextPrice !== f.unitPrice) {
+            updatedCount += 1;
+            return { ...f, unitPrice: nextPrice };
+          }
+          return f;
+        }),
+        cableTrays: (fl.cableTrays ?? []).map((t) => {
+          const nextPrice = trayMap.get(t.type);
+          if (nextPrice !== undefined && nextPrice !== t.unitPricePerMeter) {
+            updatedCount += 1;
+            return { ...t, unitPricePerMeter: nextPrice };
+          }
+          return t;
+        }),
+      }));
+
+      const nextSite = state.project.site
+        ? {
+            ...state.project.site,
+            devices: state.project.site.devices.map((d) => {
+              const nextPrice = siteDevMap.get(d.type);
+              if (nextPrice !== undefined && nextPrice !== d.unitPrice) {
+                updatedCount += 1;
+                return { ...d, unitPrice: nextPrice };
+              }
+              return d;
+            }),
+            routes: state.project.site.routes.map((r) => {
+              const nextPrice = siteCableMap.get(r.type);
+              if (nextPrice !== undefined && nextPrice !== r.unitPricePerMeter) {
+                updatedCount += 1;
+                return { ...r, unitPricePerMeter: nextPrice };
+              }
+              return r;
+            }),
+          }
+        : undefined;
+
+      set({
+        ...hist,
+        project: {
+          ...state.project,
+          materials: nextMaterials,
+          floors: nextFloors,
+          site: nextSite,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã đồng bộ ${updatedCount} đơn giá chuẩn từ Bảng giá Tổ chức.`);
+      return updatedCount;
+    },
 
     ensureEnterpriseData: () => {
       const current = get().project;

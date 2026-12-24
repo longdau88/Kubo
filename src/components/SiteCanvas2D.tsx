@@ -21,6 +21,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useKuboStore } from '../store/useKuboStore';
+import { analyzeSiteCctvCoverage } from '../core/analysis/cctvFovEngine';
 import {
   CABLE_ROUTE_CATALOG,
   INFRA_DEVICE_CATALOG,
@@ -240,6 +241,7 @@ export const SiteCanvas2D: React.FC = () => {
     setSiteUnderlayModalOpen,
     siteShowFov,
     toggleSiteShowFov,
+    showBlindSpotOverlay,
     siteShowLegend,
     toggleSiteShowLegend,
     addSiteZoneRect,
@@ -284,6 +286,7 @@ export const SiteCanvas2D: React.FC = () => {
       setSiteUnderlayModalOpen: s.setSiteUnderlayModalOpen,
       siteShowFov: s.siteShowFov,
       toggleSiteShowFov: s.toggleSiteShowFov,
+      showBlindSpotOverlay: s.showBlindSpotOverlay,
       siteShowLegend: s.siteShowLegend,
       toggleSiteShowLegend: s.toggleSiteShowLegend,
       addSiteZoneRect: s.addSiteZoneRect,
@@ -969,8 +972,47 @@ export const SiteCanvas2D: React.FC = () => {
       ctx.restore();
     }
 
-    // 6. Camera FOV Cones (drawn underneath device icons)
-    if (siteShowFov) {
+    // 6. Camera FOV Cones (or Raycasted Visible + Blind-Spot Polygons when Blind-Spot Overlay is active)
+    if (showBlindSpotOverlay) {
+      const fovReport = analyzeSiteCctvCoverage(site, 36);
+      for (const cam of fovReport.cameras) {
+        if (cam.visiblePolygon.length >= 3) {
+          ctx.save();
+          ctx.beginPath();
+          const p0 = worldToScreen(cam.visiblePolygon[0]);
+          ctx.moveTo(p0.x, p0.y);
+          for (let i = 1; i < cam.visiblePolygon.length; i++) {
+            const pi = worldToScreen(cam.visiblePolygon[i]);
+            ctx.lineTo(pi.x, pi.y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.65)';
+          ctx.lineWidth = 1.2;
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+        for (const w of cam.blindSpotWedges) {
+          if (w.polygon.length < 3) continue;
+          ctx.save();
+          ctx.beginPath();
+          const w0 = worldToScreen(w.polygon[0]);
+          ctx.moveTo(w0.x, w0.y);
+          for (let i = 1; i < w.polygon.length; i++) {
+            const wi = worldToScreen(w.polygon[i]);
+            ctx.lineTo(wi.x, wi.y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.30)';
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.75)';
+          ctx.lineWidth = 1;
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    } else if (siteShowFov) {
       for (const dev of visibleDevices) {
         if (dev.type !== 'bullet_camera' && dev.type !== 'dome_camera') continue;
         const spec = getInfraDeviceSpec(dev.type);

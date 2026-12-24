@@ -8,7 +8,11 @@ import { useKuboStore } from '../store/useKuboStore';
 import {
   buildInfraDevice3DMesh,
   getCableRouteSpec,
+  getInfraDeviceSpec,
 } from '../core/site/siteInfraCatalog';
+import { analyzeSiteCctvCoverage } from '../core/analysis/cctvFovEngine';
+import { registerActive3DViewport } from '../core/export/scene3DExporter';
+import { ViewportTourBar } from './ViewportTourBar';
 import { polygonCentroid, roundToMm } from '../core/geometry/geometryEngine';
 import {
   getCachedMediaDataUrl,
@@ -94,6 +98,11 @@ export const SiteViewport3D: React.FC = () => {
     sunlightMode,
     cameraFitNonce,
     openZoneBuildingDetail,
+    showBlindSpotOverlay,
+    toggleBlindSpotOverlay,
+    cameraPovDeviceId,
+    setCameraPovDeviceId,
+    cameraFocusRequest,
   } = useKuboStore(
     useShallow((s) => ({
       project: s.project,
@@ -103,6 +112,11 @@ export const SiteViewport3D: React.FC = () => {
       sunlightMode: s.sunlightMode,
       cameraFitNonce: s.cameraFitNonce,
       openZoneBuildingDetail: s.openZoneBuildingDetail,
+      showBlindSpotOverlay: s.showBlindSpotOverlay,
+      toggleBlindSpotOverlay: s.toggleBlindSpotOverlay,
+      cameraPovDeviceId: s.cameraPovDeviceId,
+      setCameraPovDeviceId: s.setCameraPovDeviceId,
+      cameraFocusRequest: s.cameraFocusRequest,
     }))
   );
 
@@ -729,7 +743,46 @@ export const SiteViewport3D: React.FC = () => {
       const mesh = buildInfraDevice3DMesh(dev, { isSelected });
       worldGroup.add(mesh);
     }
-  }, [site, project.customModels, phaseFilter, selection, sunlightMode, mediaNonce, modelNonce]);
+
+    // 6. Raycasted 3D CCTV Coverage & Blind-Spot Overlay (when toggled on)
+    if (showBlindSpotOverlay) {
+      const report = analyzeSiteCctvCoverage(site, 36);
+      const visMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const blindMat = new THREE.MeshBasicMaterial({
+        color: 0xf43f5e,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const makeGroundPoly = (pts: Array<{ x: number; y: number }>, mat: THREE.Material, yElev: number) => {
+        if (pts.length < 3) return null;
+        const shape = new THREE.Shape();
+        shape.moveTo(pts[0].x, -pts[0].y);
+        for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i].x, -pts[i].y);
+        shape.closePath();
+        const geom = new THREE.ShapeGeometry(shape);
+        geom.rotateX(-Math.PI / 2);
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.position.y = yElev;
+        return mesh;
+      };
+      for (const cam of report.cameras) {
+        const visMesh = makeGroundPoly(cam.visiblePolygon, visMat, 0.22);
+        if (visMesh) worldGroup.add(visMesh);
+        for (const w of cam.blindSpotWedges) {
+          const blindMesh = makeGroundPoly(w.polygon, blindMat, 0.26);
+          if (blindMesh) worldGroup.add(blindMesh);
+        }
+      }
+    }
+  }, [site, project.customModels, phaseFilter, selection, sunlightMode, mediaNonce, modelNonce, showBlindSpotOverlay]);
 
   useEffect(() => {
     const rig = rigRef.current;
@@ -799,9 +852,102 @@ export const SiteViewport3D: React.FC = () => {
     fitCamera3D();
   }, [cameraFitNonce]);
 
+  // Register live 3D scene for .GLB / .USDZ / Branded PDF snapshot export
+  useEffect(() => {
+    registerActive3DViewport('site', {
+      getWorldGroup: () => rigRef.current?.worldGroup ?? null,
+      captureSnapshotDataUrl: () => {
+        const rig = rigRef.current;
+        if (!rig) return null;
+        rig.renderer.render(rig.scene, rig.camera);
+        try {
+          return rig.renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      },
+    });
+    return () => registerActive3DViewport('site', null);
+  }, []);
+
+  // Respond to cameraFocusRequest (Bookmarks / Comments)
+  useEffect(() => {
+    if (!cameraFocusRequest || cameraFocusRequest.scope !== 'site') return;
+    const rig = rigRef.current;
+    if (!rig) return;
+    rig.camera.position.set(
+      cameraFocusRequest.position.x,
+      cameraFocusRequest.position.z,
+      cameraFocusRequest.position.y
+    );
+    rig.controls.target.set(
+      cameraFocusRequest.target.x,
+      cameraFocusRequest.target.z,
+      cameraFocusRequest.target.y
+    );
+    if (cameraFocusRequest.fov) {
+      rig.camera.fov = cameraFocusRequest.fov;
+      rig.camera.updateProjectionMatrix();
+    }
+    rig.controls.update();
+  }, [cameraFocusRequest]);
+
+  // Camera POV Mode ("Xem qua ống kính Camera CCTV")
+  const povCameraDevice = useMemo(
+    () => (cameraPovDeviceId ? site.devices.find((d) => d.id === cameraPovDeviceId) ?? null : null),
+    [cameraPovDeviceId, site.devices]
+  );
+
+  useEffect(() => {
+    const rig = rigRef.current;
+    if (!rig) return;
+    if (!povCameraDevice) {
+      if (rig.camera.fov !== 48) {
+        rig.camera.fov = 48;
+        rig.camera.updateProjectionMatrix();
+      }
+      return;
+    }
+    const spec = getInfraDeviceSpec(povCameraDevice.type);
+    const fov = Math.max(40, Math.min(115, povCameraDevice.fovDeg ?? spec.defaultFovDeg ?? 75));
+    const range = povCameraDevice.fovRange ?? spec.defaultFovRange ?? 24;
+    const eyeY = Math.max(1.8, povCameraDevice.elevationOffset);
+    const lookDist = Math.max(8, range * 0.65);
+    const tx = povCameraDevice.position.x + Math.cos(povCameraDevice.rotation) * lookDist;
+    const tz = povCameraDevice.position.y + Math.sin(povCameraDevice.rotation) * lookDist;
+
+    rig.camera.fov = fov;
+    rig.camera.updateProjectionMatrix();
+    rig.camera.position.set(povCameraDevice.position.x, eyeY, povCameraDevice.position.y);
+    rig.controls.target.set(tx, Math.max(0.4, eyeY * 0.25), tz);
+    rig.controls.update();
+  }, [povCameraDevice]);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950 select-none">
       <div ref={containerRef} className="w-full h-full" />
+
+      {povCameraDevice && (
+        <div className="absolute inset-0 pointer-events-none border-4 border-emerald-500/70 z-20">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-xl bg-slate-950/85 border border-emerald-500/60 text-emerald-300 text-xs font-mono flex items-center gap-3 pointer-events-auto shadow-xl">
+            <span className="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+            <span>REC · CCTV POV: {povCameraDevice.code} ({povCameraDevice.name})</span>
+            {povCameraDevice.deployment?.ipAddress && (
+              <span className="text-sky-300">{povCameraDevice.deployment.ipAddress}</span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setCameraPovDeviceId(null);
+                fitCamera3D();
+              }}
+              className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-sans font-bold cursor-pointer"
+            >
+              Thoát POV
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-surface-panel/90 border border-surface-border backdrop-blur-md text-[11px] font-semibold text-ink-primary flex items-center gap-1.5 pointer-events-none">
         <span className="w-2 h-2 rounded-full bg-brand-500" />
@@ -842,7 +988,44 @@ export const SiteViewport3D: React.FC = () => {
         </div>
       )}
 
-      <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+      <div className="absolute bottom-2.5 right-2.5 flex flex-wrap items-center justify-end gap-1.5">
+        <button
+          type="button"
+          onClick={toggleBlindSpotOverlay}
+          title="Bật/tắt mô phỏng vùng phủ & điểm mù Camera 3D"
+          className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer backdrop-blur-md ${
+            showBlindSpotOverlay
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-surface-panel/90 border-surface-border text-ink-primary hover:border-brand-500'
+          }`}
+        >
+          <span>Điểm mù CCTV</span>
+        </button>
+        <ViewportTourBar
+          scope="site"
+          getCameraState={() => {
+            const rig = rigRef.current;
+            if (!rig) return null;
+            return {
+              position: { x: rig.camera.position.x, y: rig.camera.position.z, z: rig.camera.position.y },
+              target: { x: rig.controls.target.x, y: rig.controls.target.z, z: rig.controls.target.y },
+              fov: rig.camera.fov,
+            };
+          }}
+          getCanvasElement={() => rigRef.current?.renderer.domElement ?? null}
+          getExportRoot={() => rigRef.current?.worldGroup ?? null}
+          onFlyTo={(pos, target, fov) => {
+            const rig = rigRef.current;
+            if (!rig) return;
+            rig.camera.position.set(pos.x, pos.z, pos.y);
+            rig.controls.target.set(target.x, target.z, target.y);
+            if (fov) {
+              rig.camera.fov = fov;
+              rig.camera.updateProjectionMatrix();
+            }
+            rig.controls.update();
+          }}
+        />
         <button
           type="button"
           onClick={() => {

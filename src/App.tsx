@@ -1,6 +1,7 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { kuboApi } from './core/api/kuboApiClient';
 import { TopBar } from './components/TopBar';
 import { DesignBar } from './components/DesignBar';
 import { ToolPalette } from './components/ToolPalette';
@@ -84,6 +85,22 @@ const EnterpriseSuiteModal = lazyWithChunkRecovery(
   () => import('./components/EnterpriseSuiteModal').then((m) => ({ default: m.EnterpriseSuiteModal })),
   flushBeforeChunkReload
 );
+const EngineeringSuiteModal = lazyWithChunkRecovery(
+  () => import('./components/EngineeringSuiteModal').then((m) => ({ default: m.EngineeringSuiteModal })),
+  flushBeforeChunkReload
+);
+const CopilotDrawer = lazyWithChunkRecovery(
+  () => import('./components/CopilotDrawer').then((m) => ({ default: m.CopilotDrawer })),
+  flushBeforeChunkReload
+);
+const VoiceNoteModal = lazyWithChunkRecovery(
+  () => import('./components/VoiceNoteModal').then((m) => ({ default: m.VoiceNoteModal })),
+  flushBeforeChunkReload
+);
+const ClientPortalOverlay = lazyWithChunkRecovery(
+  () => import('./components/ClientPortalOverlay').then((m) => ({ default: m.ClientPortalOverlay })),
+  flushBeforeChunkReload
+);
 
 export const App: React.FC = () => {
   const {
@@ -98,12 +115,17 @@ export const App: React.FC = () => {
     electricalModalOpen,
     materialTakeoffModalOpen,
     enterpriseModalOpen,
+    engineeringModalOpen,
+    copilotOpen,
+    voiceModalOpen,
     underlayPanelOpen,
     siteUnderlayModalOpen,
     undo,
     redo,
     saveCurrentProject,
     setActiveTool,
+    importProjectJson,
+    showToast,
   } = useKuboStore(
     useShallow((s) => ({
       workspaceScope: s.workspaceScope,
@@ -117,14 +139,49 @@ export const App: React.FC = () => {
       electricalModalOpen: s.electricalModalOpen,
       materialTakeoffModalOpen: s.materialTakeoffModalOpen,
       enterpriseModalOpen: s.enterpriseModalOpen,
+      engineeringModalOpen: s.engineeringModalOpen,
+      copilotOpen: s.copilotOpen,
+      voiceModalOpen: s.voiceModalOpen,
       underlayPanelOpen: s.underlayPanelOpen,
       siteUnderlayModalOpen: s.siteUnderlayModalOpen,
       undo: s.undo,
       redo: s.redo,
       saveCurrentProject: s.saveCurrentProject,
       setActiveTool: s.setActiveTool,
+      importProjectJson: s.importProjectJson,
+      showToast: s.showToast,
     }))
   );
+
+  const [portalOpen, setPortalOpen] = useState(false);
+  const [shareToken, setShareToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onOpenPortal = () => setPortalOpen((prev) => !prev);
+    window.addEventListener('kubo:open-client-portal', onOpenPortal);
+    return () => window.removeEventListener('kubo:open-client-portal', onOpenPortal);
+  }, []);
+
+  // Auto-open Public Share Link (?share=<token>) into Client Portal Presentation Mode
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('share');
+    if (!token) return;
+    setShareToken(token);
+    setPortalOpen(true);
+    void kuboApi
+      .resolvePublicShare(token)
+      .then((res) => {
+        const proj = res.data?.project as { payload?: Record<string, unknown> } | undefined;
+        if (proj?.payload) {
+          importProjectJson(JSON.stringify(proj.payload), { keepDirty: false, silent: true });
+          showToast('Đã mở dự án ở chế độ Cổng Chủ đầu tư (Share Link).');
+        }
+      })
+      .catch(() => {
+        showToast('Không thể tải dự án từ Share Link (có thể đã hết hạn hoặc cần mã PIN).');
+      });
+  }, [importProjectJson, showToast]);
 
   const { authModalOpen, adminModalOpen, trackingTarget, hydrateSession } = useAuthStore(
     useShallow((s) => ({
@@ -175,6 +232,8 @@ export const App: React.FC = () => {
         modalState.electricalModalOpen ||
         modalState.materialTakeoffModalOpen ||
         modalState.enterpriseModalOpen ||
+        modalState.engineeringModalOpen ||
+        modalState.voiceModalOpen ||
         useAuthStore.getState().authModalOpen ||
         useAuthStore.getState().adminModalOpen ||
         Boolean(useAuthStore.getState().trackingTarget) ||
@@ -421,6 +480,16 @@ export const App: React.FC = () => {
           {electricalModalOpen && <ElectricalPanelModal />}
           {materialTakeoffModalOpen && <MaterialTakeoffModal />}
           {enterpriseModalOpen && <EnterpriseSuiteModal />}
+          {engineeringModalOpen && <EngineeringSuiteModal />}
+          {copilotOpen && <CopilotDrawer />}
+          {voiceModalOpen && <VoiceNoteModal />}
+          {portalOpen && (
+            <ClientPortalOverlay
+              open={portalOpen}
+              onClose={() => setPortalOpen(false)}
+              shareToken={shareToken}
+            />
+          )}
           {authModalOpen && <AuthModal />}
           {adminModalOpen && <AdminConsoleModal />}
           {trackingTarget && <ProjectTrackingModal />}

@@ -538,4 +538,95 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
       .set('Authorization', `Bearer ${editorToken}`);
     expect(nonAdminUsers.status).toBe(403);
   });
+
+  it('supports Org Pricebook CRUD, Client Portal comments/approvals on Share Links, and Live Presence heartbeats', async () => {
+    // 1. Admin creates Org Pricebook item; Member can read it, Member cannot mutate it
+    const createPb = await request(app)
+      .post('/api/v1/pricebook')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        code: 'DG-CAM-01',
+        name: 'Camera IP thân trụ chuẩn công ty',
+        targetType: 'site_device',
+        targetKey: 'bullet_camera',
+        unit: 'bộ',
+        unitPrice: 13800000,
+        region: 'Miền Bắc',
+      });
+    expect(createPb.status).toBe(200);
+    const pbId = createPb.body.data.item.id as string;
+
+    const memberReadPb = await request(app)
+      .get('/api/v1/pricebook')
+      .set('Authorization', `Bearer ${editorToken}`);
+    expect(memberReadPb.status).toBe(200);
+    expect(memberReadPb.body.data.items.some((x: { id: string }) => x.id === pbId)).toBe(true);
+
+    const memberWritePb = await request(app)
+      .post('/api/v1/pricebook')
+      .set('Authorization', `Bearer ${editorToken}`)
+      .send({
+        code: 'DG-X',
+        name: 'Blocked',
+        targetType: 'material',
+        targetKey: 'mat-paint',
+        unit: 'm2',
+        unitPrice: 100,
+      });
+    expect(memberWritePb.status).toBe(403);
+
+    // 2. Public Share Link Client Portal: comment + E-Sign approval
+    const shareRes = await request(app)
+      .post(`/api/v1/projects/${projectId}/share-links`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(shareRes.status).toBe(201);
+    const token = shareRes.body.data.shareLink.token as string;
+
+    const addCmt = await request(app)
+      .post(`/api/v1/share/${token}/portal/comments`)
+      .send({
+        authorName: 'Đại diện Chủ đầu tư',
+        authorRole: 'client',
+        scope: 'site',
+        floorIndex: 0,
+        text: 'Đề nghị xoay camera cổng chính sang phải 15 độ.',
+      });
+    expect(addCmt.status).toBe(201);
+
+    const addApp = await request(app)
+      .post(`/api/v1/share/${token}/portal/approval`)
+      .send({
+        status: 'approved',
+        reviewerName: 'Trưởng Ban QLDA',
+        reviewerOrg: 'Chủ đầu tư',
+        note: 'Thống nhất phương án triển khai.',
+      });
+    expect(addApp.status).toBe(201);
+
+    const portalState = await request(app).get(`/api/v1/share/${token}/portal`);
+    expect(portalState.status).toBe(200);
+    expect(portalState.body.data.comments.length).toBeGreaterThanOrEqual(1);
+    expect(portalState.body.data.latestApproval?.status).toBe('approved');
+
+    // 3. Live Presence & Soft-Lock Heartbeat
+    const beat1 = await request(app)
+      .post(`/api/v1/projects/${projectId}/presence/heartbeat`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ scope: 'building', floorIndex: 0, lockedZone: 'zone-k15' });
+    expect(beat1.status).toBe(200);
+    expect(beat1.body.data.active.length).toBeGreaterThanOrEqual(1);
+
+    const beat2 = await request(app)
+      .post(`/api/v1/projects/${projectId}/presence/heartbeat`)
+      .set('Authorization', `Bearer ${editorToken}`)
+      .send({ scope: 'building', floorIndex: 0 });
+    expect(beat2.status).toBe(200);
+    expect(beat2.body.data.active.length).toBeGreaterThanOrEqual(2);
+
+    const leave = await request(app)
+      .delete(`/api/v1/projects/${projectId}/presence`)
+      .set('Authorization', `Bearer ${editorToken}`);
+    expect(leave.status).toBe(200);
+  });
 });

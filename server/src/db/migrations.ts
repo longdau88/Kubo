@@ -119,6 +119,58 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_progress_proj ON project_progress(project_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS org_pricebook_items (
+      id TEXT PRIMARY KEY,
+      org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_key TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      unit_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+      region TEXT NOT NULL DEFAULT 'Toàn quốc',
+      note TEXT NOT NULL DEFAULT '',
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_pricebook_org ON org_pricebook_items(org_id, target_type)`,
+    `CREATE TABLE IF NOT EXISTS project_portal_comments (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      share_token TEXT,
+      author_name TEXT NOT NULL,
+      author_role TEXT NOT NULL DEFAULT 'client',
+      scope TEXT NOT NULL DEFAULT 'building',
+      floor_index INTEGER NOT NULL DEFAULT 0,
+      position_json ${jsonType},
+      text TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_portal_comments_proj ON project_portal_comments(project_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS project_portal_approvals (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      share_token TEXT,
+      status TEXT NOT NULL,
+      reviewer_name TEXT NOT NULL,
+      reviewer_org TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      decided_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_portal_approvals_proj ON project_portal_approvals(project_id, decided_at)`,
+    `CREATE TABLE IF NOT EXISTS project_presence (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_name TEXT NOT NULL,
+      user_email TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'building',
+      floor_index INTEGER NOT NULL DEFAULT 0,
+      locked_zone TEXT,
+      last_seen_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_presence_proj ON project_presence(project_id, last_seen_at)`,
   ];
 
   for (const stmt of ddlStatements) {

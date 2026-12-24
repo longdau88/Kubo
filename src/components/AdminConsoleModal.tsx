@@ -33,7 +33,9 @@ import {
   type SystemRole,
 } from '../core/api/kuboApiClient';
 
-type AdminTab = 'overview' | 'users' | 'projects' | 'audit';
+import type { OrgPricebookEntry } from '../core/schema/kuboSchema';
+
+type AdminTab = 'overview' | 'users' | 'projects' | 'pricebook' | 'audit';
 
 const SYSTEM_ROLE_META: Record<SystemRole, { label: string; cls: string }> = {
   super_admin: { label: 'Super Admin', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/40' },
@@ -103,6 +105,7 @@ export const AdminConsoleModal: React.FC = () => {
     }))
   );
   const showToast = useKuboStore((s) => s.showToast);
+  const applyOrgPricebook = useKuboStore((s) => s.applyOrgPricebook);
 
   const isAdmin = user?.systemRole === 'org_admin' || user?.systemRole === 'super_admin';
 
@@ -115,6 +118,14 @@ export const AdminConsoleModal: React.FC = () => {
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [projects, setProjects] = useState<AdminProjectRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<OrgAuditLog[]>([]);
+  const [pricebook, setPricebook] = useState<OrgPricebookEntry[]>([]);
+  const [pbCode, setPbCode] = useState('DG-CAM-01');
+  const [pbName, setPbName] = useState('Camera IP thân trụ ngoài trời');
+  const [pbType, setPbType] = useState<OrgPricebookEntry['targetType']>('site_device');
+  const [pbKey, setPbKey] = useState('bullet_camera');
+  const [pbUnit, setPbUnit] = useState('bộ');
+  const [pbPrice, setPbPrice] = useState('14500000');
+  const [pbRegion, setPbRegion] = useState('Miền Bắc');
 
   // User create, filter & reset-password state
   const [userSearch, setUserSearch] = useState('');
@@ -138,16 +149,18 @@ export const AdminConsoleModal: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [statsRes, usersRes, projectsRes, logsRes] = await Promise.all([
+      const [statsRes, usersRes, projectsRes, logsRes, pbRes] = await Promise.all([
         kuboApi.adminStats(),
         kuboApi.adminUsers(),
         kuboApi.adminProjects(true),
         kuboApi.adminAuditLogs(120),
+        kuboApi.listPricebook().catch(() => ({ data: { items: [] } })),
       ]);
       setStats(statsRes.data?.stats ?? null);
       setUsers(usersRes.data?.users ?? []);
       setProjects(projectsRes.data?.projects ?? []);
       setAuditLogs(logsRes.data?.logs ?? []);
+      setPricebook((pbRes.data?.items ?? []) as OrgPricebookEntry[]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tải dữ liệu quản trị.');
     } finally {
@@ -390,6 +403,7 @@ export const AdminConsoleModal: React.FC = () => {
               { id: 'overview', label: 'Tổng quan', icon: <Activity className="w-3.5 h-3.5" /> },
               { id: 'users', label: `Tài khoản đã đăng ký (${users.length})`, icon: <Users className="w-3.5 h-3.5" /> },
               { id: 'projects', label: `Dự án (${projects.length})`, icon: <FolderKanban className="w-3.5 h-3.5" /> },
+              { id: 'pricebook', label: `Bảng Đơn giá (${pricebook.length})`, icon: <Shield className="w-3.5 h-3.5" /> },
               { id: 'audit', label: `Nhật ký (${auditLogs.length})`, icon: <ClipboardList className="w-3.5 h-3.5" /> },
             ] as const
           ).map((t) => (
@@ -1002,7 +1016,166 @@ export const AdminConsoleModal: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 4: AUDIT LOGS */}
+          {/* TAB 4: ORG PRICEBOOK */}
+          {tab === 'pricebook' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold">Thư viện Đơn giá Chuẩn Tổ chức (Org Pricebook)</h3>
+                  <p className="text-xs text-ink-muted">
+                    Quản trị đơn giá vật tư / thiết bị dùng chung theo vùng miền và đồng bộ 1 chạm vào dự án đang mở.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={pricebook.length === 0}
+                  onClick={() => {
+                    const count = applyOrgPricebook(pricebook);
+                    setNotice(`Đã đồng bộ ${count} đơn giá vào dự án đang mở.`);
+                  }}
+                  className="h-9 px-3 rounded-xl bg-emerald-600 disabled:opacity-40 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  Đồng bộ vào Dự án đang mở
+                </button>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setError(null);
+                  try {
+                    await kuboApi.upsertPricebookItem({
+                      code: pbCode.trim(),
+                      name: pbName.trim(),
+                      targetType: pbType,
+                      targetKey: pbKey.trim(),
+                      unit: pbUnit.trim() || 'bộ',
+                      unitPrice: Number(pbPrice) || 0,
+                      region: pbRegion.trim() || 'Toàn quốc',
+                    });
+                    setNotice(`Đã lưu đơn giá ${pbCode.trim()}.`);
+                    await loadAll();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Không thể lưu đơn giá.');
+                  }
+                }}
+                className="p-3.5 rounded-xl border border-surface-border bg-surface-elevated/50 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"
+              >
+                <input
+                  value={pbCode}
+                  onChange={(e) => setPbCode(e.target.value)}
+                  placeholder="Mã (VD: DG-01)"
+                  className="h-8 px-2.5 rounded-lg bg-surface-panel border border-surface-border font-mono"
+                  required
+                />
+                <input
+                  value={pbName}
+                  onChange={(e) => setPbName(e.target.value)}
+                  placeholder="Tên vật tư / thiết bị"
+                  className="h-8 px-2.5 rounded-lg bg-surface-panel border border-surface-border sm:col-span-2"
+                  required
+                />
+                <select
+                  value={pbType}
+                  onChange={(e) => setPbType(e.target.value as OrgPricebookEntry['targetType'])}
+                  className="h-8 px-2 rounded-lg bg-surface-panel border border-surface-border"
+                >
+                  <option value="site_device">Thiết bị Site</option>
+                  <option value="site_cable">Cáp Site</option>
+                  <option value="material">Vật liệu Xây dựng</option>
+                  <option value="furniture">Thiết bị / Tủ Server</option>
+                  <option value="cable_tray">Máng cáp</option>
+                </select>
+                <input
+                  value={pbKey}
+                  onChange={(e) => setPbKey(e.target.value)}
+                  placeholder="Khóa hệ thống (VD: bullet_camera)"
+                  className="h-8 px-2.5 rounded-lg bg-surface-panel border border-surface-border font-mono"
+                  required
+                />
+                <input
+                  value={pbUnit}
+                  onChange={(e) => setPbUnit(e.target.value)}
+                  placeholder="ĐVT (m, m2, bộ)"
+                  className="h-8 px-2.5 rounded-lg bg-surface-panel border border-surface-border"
+                  required
+                />
+                <input
+                  type="number"
+                  value={pbPrice}
+                  onChange={(e) => setPbPrice(e.target.value)}
+                  placeholder="Đơn giá VNĐ"
+                  className="h-8 px-2.5 rounded-lg bg-surface-panel border border-surface-border font-mono"
+                  required
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    value={pbRegion}
+                    onChange={(e) => setPbRegion(e.target.value)}
+                    placeholder="Vùng miền"
+                    className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-surface-panel border border-surface-border"
+                  />
+                  <button
+                    type="submit"
+                    className="h-8 px-3 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-bold cursor-pointer shrink-0"
+                  >
+                    Lưu
+                  </button>
+                </div>
+              </form>
+
+              <div className="rounded-xl border border-surface-border overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-surface-elevated text-ink-muted">
+                    <tr>
+                      <th className="p-2 text-left">Mã</th>
+                      <th className="p-2 text-left">Tên hạng mục</th>
+                      <th className="p-2 text-left">Loại / Khóa</th>
+                      <th className="p-2 text-left">Vùng</th>
+                      <th className="p-2 text-right">Đơn giá (VNĐ)</th>
+                      <th className="p-2 text-right">Xóa</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-surface-border">
+                    {pricebook.map((item) => (
+                      <tr key={item.id}>
+                        <td className="p-2 font-mono font-bold text-brand-400">{item.code}</td>
+                        <td className="p-2 font-semibold">{item.name}</td>
+                        <td className="p-2 font-mono text-[11px] text-ink-muted">
+                          {item.targetType}:{item.targetKey}
+                        </td>
+                        <td className="p-2">{item.region}</td>
+                        <td className="p-2 text-right font-mono font-bold">
+                          {item.unitPrice.toLocaleString('vi-VN')} đ/{item.unit}
+                        </td>
+                        <td className="p-2 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await kuboApi.deletePricebookItem(item.id);
+                              await loadAll();
+                            }}
+                            className="p-1 text-rose-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {pricebook.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-ink-muted">
+                          Chưa có mục đơn giá chuẩn nào trong tổ chức. Hãy thêm mục đầu tiên ở form trên.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: AUDIT LOGS */}
           {tab === 'audit' && (
             <div className="space-y-3">
               <div className="relative">

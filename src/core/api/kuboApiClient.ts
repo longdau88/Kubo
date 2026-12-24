@@ -592,4 +592,132 @@ export const kuboApi = {
 
   adminPurgeProject: (projectId: string) =>
     rawRequest<null>(`/admin/projects/${projectId}/permanent`, { method: 'DELETE' }),
+
+  // Org Pricebook
+  listPricebook: () =>
+    rawRequest<{
+      items: Array<{
+        id: string;
+        code: string;
+        name: string;
+        targetType: 'material' | 'site_device' | 'site_cable' | 'furniture' | 'cable_tray';
+        targetKey: string;
+        unit: string;
+        unitPrice: number;
+        region: string;
+        note?: string;
+        updatedAt: string;
+      }>;
+    }>('/pricebook', { method: 'GET' }),
+
+  upsertPricebookItem: (body: {
+    id?: string;
+    code: string;
+    name: string;
+    targetType: 'material' | 'site_device' | 'site_cable' | 'furniture' | 'cable_tray';
+    targetKey: string;
+    unit: string;
+    unitPrice: number;
+    region: string;
+    note?: string;
+  }) =>
+    rawRequest<{ item: Record<string, unknown> }>('/pricebook', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deletePricebookItem: (itemId: string) =>
+    rawRequest<null>(`/pricebook/${itemId}`, { method: 'DELETE' }),
+
+  // Client Portal (Public Share & Project)
+  resolvePublicShare: (token: string, pin?: string) =>
+    rawRequest<{ project: Record<string, unknown> }>(
+      `/share/${token}${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`,
+      { method: 'GET' },
+      false
+    ),
+
+  getPublicPortalState: (token: string) =>
+    rawRequest<{
+      comments: Array<{
+        id: string;
+        authorName: string;
+        authorRole: 'client' | 'supervisor' | 'contractor';
+        scope: 'building' | 'site';
+        floorIndex: number;
+        position?: { x: number; y: number; z: number };
+        text: string;
+        status: 'open' | 'resolved';
+        createdAt: string;
+      }>;
+      latestApproval: {
+        status: 'approved' | 'changes_requested';
+        reviewerName: string;
+        reviewerOrg?: string;
+        note: string;
+        decidedAt: string;
+      } | null;
+    }>(`/share/${token}/portal`, { method: 'GET' }, false),
+
+  addPublicPortalComment: (
+    token: string,
+    body: {
+      authorName: string;
+      authorRole: 'client' | 'supervisor' | 'contractor';
+      scope: 'building' | 'site';
+      floorIndex: number;
+      position?: { x: number; y: number; z: number };
+      text: string;
+    }
+  ) =>
+    rawRequest<{ comment: Record<string, unknown> }>(
+      `/share/${token}/portal/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      false
+    ),
+
+  submitPublicPortalApproval: (
+    token: string,
+    body: {
+      status: 'approved' | 'changes_requested';
+      reviewerName: string;
+      reviewerOrg?: string;
+      note?: string;
+    }
+  ) =>
+    rawRequest<{ approval: Record<string, unknown> }>(
+      `/share/${token}/portal/approval`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      false
+    ),
+
+  // Real-time Collaboration Presence & Soft Locks
+  heartbeatPresence: (
+    projectId: string,
+    body: { scope: 'building' | 'site'; floorIndex: number; lockedZone?: string | null }
+  ) =>
+    rawRequest<{
+      active: Array<{
+        project_id: string;
+        user_id: string;
+        user_name: string;
+        user_email: string;
+        scope: string;
+        floor_index: number;
+        locked_zone: string | null;
+        last_seen_at: string;
+      }>;
+    }>(`/projects/${projectId}/presence/heartbeat`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  leavePresence: (projectId: string) =>
+    rawRequest<null>(`/projects/${projectId}/presence`, { method: 'DELETE' }),
 };
