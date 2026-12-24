@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Cloud,
+  CloudUpload,
   Columns2,
   Download,
   FileCode2,
@@ -53,6 +54,7 @@ export const TopBar: React.FC = () => {
     savedProjects,
     isDirty,
     lastSavedAt,
+    localAutoSavedAt,
     viewMode,
     setViewMode,
     sunlightMode,
@@ -82,6 +84,7 @@ export const TopBar: React.FC = () => {
       savedProjects: s.savedProjects,
       isDirty: s.isDirty,
       lastSavedAt: s.lastSavedAt,
+      localAutoSavedAt: s.localAutoSavedAt,
       viewMode: s.viewMode,
       setViewMode: s.setViewMode,
       sunlightMode: s.sunlightMode,
@@ -106,18 +109,40 @@ export const TopBar: React.FC = () => {
   );
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
-  const { user, activeCloudBinding, setAuthModalOpen, setAdminModalOpen, openTrackingModal } =
-    useAuthStore(
-      useShallow((s) => ({
-        user: s.user,
-        activeCloudBinding: s.activeCloudBinding,
-        setAuthModalOpen: s.setAuthModalOpen,
-        setAdminModalOpen: s.setAdminModalOpen,
-        openTrackingModal: s.openTrackingModal,
-      }))
-    );
+  const {
+    user,
+    activeCloudBinding,
+    setAuthModalOpen,
+    setAdminModalOpen,
+    openTrackingModal,
+    saveCurrentProjectToCloud,
+  } = useAuthStore(
+    useShallow((s) => ({
+      user: s.user,
+      activeCloudBinding: s.activeCloudBinding,
+      setAuthModalOpen: s.setAuthModalOpen,
+      setAdminModalOpen: s.setAdminModalOpen,
+      openTrackingModal: s.openTrackingModal,
+      saveCurrentProjectToCloud: s.saveCurrentProjectToCloud,
+    }))
+  );
   const isAdmin = user?.systemRole === 'org_admin' || user?.systemRole === 'super_admin';
+  const canQuickCloudSync =
+    Boolean(user) && isDirty && (!activeCloudBinding || activeCloudBinding.myRole !== 'viewer');
+
+  const handleQuickCloudSync = async () => {
+    if (cloudSyncing) return;
+    setCloudSyncing(true);
+    try {
+      await saveCurrentProjectToCloud(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể đồng bộ lên Cloud.');
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const slug =
@@ -408,16 +433,49 @@ export const TopBar: React.FC = () => {
           />
           <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
             {isDirty ? (
-              <span className="text-amber-500 font-medium">Chưa lưu</span>
+              localAutoSavedAt ? (
+                <span
+                  title={`Đã tự động lưu trên thiết bị lúc ${new Date(localAutoSavedAt).toLocaleTimeString('vi-VN')}. ${
+                    activeCloudBinding ? 'Bấm Cập nhật Cloud để đồng bộ lên máy chủ.' : ''
+                  }`}
+                  className="text-amber-400 font-medium"
+                >
+                  {activeCloudBinding ? 'Lưu nháp máy • Chưa đẩy Cloud' : 'Tự động lưu máy'}
+                </span>
+              ) : (
+                <span className="text-amber-500 font-medium">Đang tự lưu...</span>
+              )
             ) : lastSavedAt ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Đã lưu</span>
+                <span>{activeCloudBinding ? 'Đã đồng bộ Cloud' : 'Đã lưu máy'}</span>
               </>
             ) : (
               <span>Trống</span>
             )}
           </span>
+          {canQuickCloudSync && (
+            <button
+              type="button"
+              disabled={cloudSyncing}
+              onClick={() => void handleQuickCloudSync()}
+              title={
+                activeCloudBinding
+                  ? `Cập nhật thay đổi lên dự án Cloud (v${activeCloudBinding.version + 1})`
+                  : 'Đẩy dự án hiện tại lên Cloud'
+              }
+              className="hidden lg:inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>
+                {cloudSyncing
+                  ? 'Đang đẩy...'
+                  : activeCloudBinding
+                    ? 'Cập nhật Cloud'
+                    : 'Đẩy Cloud'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

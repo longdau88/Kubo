@@ -19,14 +19,14 @@ import {
   buildMaterialTakeoffPrintHtml,
   calculateMaterialTakeoff,
   exportMaterialTakeoffToCSV,
-  exportMaterialTakeoffToExcelXml,
   exportMaterialTakeoffToJSON,
+  exportMaterialTakeoffToXlsx,
   type MaterialGroupKey,
   type MaterialTakeoffSummary,
 } from '../core/boq/materialTakeoffEngine';
 import type { PhaseFilter } from '../core/schema/kuboSchema';
 
-function triggerDownload(content: string, filename: string, mimeType: string) {
+function triggerDownload(content: BlobPart, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -68,6 +68,7 @@ export const MaterialTakeoffModal: React.FC = () => {
   const [groupFilter, setGroupFilter] = useState<'all' | MaterialGroupKey>('all');
   const [searchText, setSearchText] = useState('');
   const [priceOverrides, setPriceOverrides] = useState<Record<string, number>>({});
+  const [excludedMaterialIds, setExcludedMaterialIds] = useState<Set<string>>(() => new Set());
 
   const activeFloor = getActiveFloor(project, activeFloorIndex);
 
@@ -130,6 +131,28 @@ export const MaterialTakeoffModal: React.FC = () => {
     });
   }, [effectiveSummary.items, groupFilter, searchText]);
 
+  const selectedSummary: MaterialTakeoffSummary = useMemo(() => {
+    const items = filteredItems.filter((item) => !excludedMaterialIds.has(item.id));
+    const groupTotals = (Object.keys(MATERIAL_GROUP_LABELS) as MaterialGroupKey[])
+      .map((group) => {
+        const groupItems = items.filter((item) => item.group === group);
+        return {
+          group,
+          label: MATERIAL_GROUP_LABELS[group],
+          itemCount: groupItems.length,
+          totalPrice: groupItems.reduce((sum, item) => sum + item.totalPrice, 0),
+        };
+      })
+      .filter((group) => group.itemCount > 0);
+
+    return {
+      ...effectiveSummary,
+      items,
+      groupTotals,
+      totalEstimatedCost: items.reduce((sum, item) => sum + item.totalPrice, 0),
+    };
+  }, [effectiveSummary, excludedMaterialIds, filteredItems]);
+
   if (!materialTakeoffModalOpen) return null;
 
   const slug =
@@ -139,25 +162,29 @@ export const MaterialTakeoffModal: React.FC = () => {
       .replace(/^-|-$/g, '') || 'kubo-project';
 
   const handleExportExcel = () => {
-    const xml = exportMaterialTakeoffToExcelXml(effectiveSummary);
-    triggerDownload(xml, `${slug}-thong-ke-vat-tu.xls`, 'application/vnd.ms-excel;charset=utf-8');
-    showToast('Đã xuất file Excel (.xls) gồm 2 sheet: Vật tư thi công & Dự toán BOQ');
+    const workbook = exportMaterialTakeoffToXlsx(selectedSummary);
+    triggerDownload(
+      workbook,
+      `${slug}-thong-ke-vat-tu.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    showToast(`Đã xuất file Excel (.xlsx) gồm ${selectedSummary.items.length} vật tư đã chọn`);
   };
 
   const handleExportCsv = () => {
-    const csv = exportMaterialTakeoffToCSV(effectiveSummary);
+    const csv = exportMaterialTakeoffToCSV(selectedSummary);
     triggerDownload(csv, `${slug}-thong-ke-vat-tu.csv`, 'text/csv;charset=utf-8');
-    showToast('Đã xuất bảng thống kê vật tư (.csv UTF-8)');
+    showToast(`Đã xuất ${selectedSummary.items.length} vật tư đã chọn (.csv UTF-8)`);
   };
 
   const handleExportJson = () => {
-    const json = exportMaterialTakeoffToJSON(effectiveSummary);
+    const json = exportMaterialTakeoffToJSON(selectedSummary);
     triggerDownload(json, `${slug}-thong-ke-vat-tu.json`, 'application/json;charset=utf-8');
-    showToast('Đã xuất dữ liệu thống kê vật tư (.json)');
+    showToast(`Đã xuất ${selectedSummary.items.length} vật tư đã chọn (.json)`);
   };
 
   const handlePrintPdf = () => {
-    const html = buildMaterialTakeoffPrintHtml(effectiveSummary);
+    const html = buildMaterialTakeoffPrintHtml(selectedSummary);
     const win = window.open('', '_blank', 'width=1024,height=780');
     if (win) {
       win.document.open();
@@ -201,15 +228,17 @@ export const MaterialTakeoffModal: React.FC = () => {
             <button
               type="button"
               onClick={handleExportExcel}
-              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+              disabled={selectedSummary.items.length === 0}
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Xuất Excel (.xls)</span>
+              <span>Xuất Excel (.xlsx)</span>
             </button>
             <button
               type="button"
               onClick={handleExportCsv}
-              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-emerald-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer"
+              disabled={selectedSummary.items.length === 0}
+              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-emerald-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Table2 className="w-3.5 h-3.5 text-emerald-400" />
               <span>CSV</span>
@@ -217,7 +246,8 @@ export const MaterialTakeoffModal: React.FC = () => {
             <button
               type="button"
               onClick={handlePrintPdf}
-              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer"
+              disabled={selectedSummary.items.length === 0}
+              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Printer className="w-3.5 h-3.5 text-brand-400" />
               <span>In / PDF</span>
@@ -225,7 +255,8 @@ export const MaterialTakeoffModal: React.FC = () => {
             <button
               type="button"
               onClick={handleExportJson}
-              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-amber-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer"
+              disabled={selectedSummary.items.length === 0}
+              className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated hover:border-amber-500 text-xs font-semibold text-ink-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <FileJson className="w-3.5 h-3.5 text-amber-400" />
               <span>JSON</span>
@@ -394,6 +425,40 @@ export const MaterialTakeoffModal: React.FC = () => {
             </div>
           )}
 
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+            <span>
+              Sẽ xuất {selectedSummary.items.length}/{effectiveSummary.items.length} vật tư theo bộ lọc
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setExcludedMaterialIds((previous) => {
+                    const next = new Set(previous);
+                    filteredItems.forEach((item) => next.delete(item.id));
+                    return next;
+                  })
+                }
+                className="text-brand-400 hover:text-brand-300 font-semibold cursor-pointer"
+              >
+                Chọn tất cả đang lọc
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setExcludedMaterialIds((previous) => {
+                    const next = new Set(previous);
+                    filteredItems.forEach((item) => next.add(item.id));
+                    return next;
+                  })
+                }
+                className="text-ink-muted hover:text-ink-primary font-semibold cursor-pointer"
+              >
+                Bỏ chọn đang lọc
+              </button>
+            </div>
+          </div>
+
           {/* Detailed Editable Table */}
           {filteredItems.length === 0 ? (
             <div className="p-10 rounded-2xl border border-dashed border-surface-border text-center space-y-2">
@@ -410,6 +475,27 @@ export const MaterialTakeoffModal: React.FC = () => {
               <table className="w-full text-left border-collapse min-w-[820px]">
                 <thead>
                   <tr className="bg-surface-elevated border-b border-surface-border text-[10.5px] uppercase tracking-wider text-ink-muted">
+                    <th className="py-2.5 px-2 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả vật tư đang hiển thị"
+                        checked={
+                          filteredItems.length > 0 &&
+                          filteredItems.every((item) => !excludedMaterialIds.has(item.id))
+                        }
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked;
+                          setExcludedMaterialIds((previous) => {
+                            const next = new Set(previous);
+                            filteredItems.forEach((item) => {
+                              if (checked) next.delete(item.id);
+                              else next.add(item.id);
+                            });
+                            return next;
+                          });
+                        }}
+                      />
+                    </th>
                     <th className="py-2.5 px-3 w-10 text-center">STT</th>
                     <th className="py-2.5 px-3 w-20">Mã VT</th>
                     <th className="py-2.5 px-3">Tên vật tư / Quy cách định mức</th>
@@ -424,6 +510,22 @@ export const MaterialTakeoffModal: React.FC = () => {
                 <tbody className="divide-y divide-surface-border/70 text-xs">
                   {filteredItems.map((item, idx) => (
                     <tr key={item.id} className="hover:bg-surface-elevated/50 transition-colors">
+                      <td className="py-2.5 px-2 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn ${item.name}`}
+                          checked={!excludedMaterialIds.has(item.id)}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setExcludedMaterialIds((previous) => {
+                              const next = new Set(previous);
+                              if (checked) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          }}
+                        />
+                      </td>
                       <td className="py-2.5 px-3 text-center font-mono text-ink-muted">{idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-brand-400">
                         {item.code}
@@ -470,7 +572,7 @@ export const MaterialTakeoffModal: React.FC = () => {
                 </tbody>
                 <tfoot>
                   <tr className="bg-surface-elevated border-t-2 border-surface-border font-bold">
-                    <td colSpan={8} className="py-3 px-3 text-right text-xs uppercase text-ink-secondary">
+                    <td colSpan={9} className="py-3 px-3 text-right text-xs uppercase text-ink-secondary">
                       Tổng chi phí vật tư ({filteredItems.length} mục hiển thị)
                     </td>
                     <td className="py-3 px-3 text-right font-mono text-sm text-emerald-400">

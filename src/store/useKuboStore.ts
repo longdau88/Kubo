@@ -169,6 +169,7 @@ export interface PersistedWorkspaceSession {
   siteInfraPanelOpen: boolean;
   isDirty: boolean;
   lastSavedAt: string | null;
+  localAutoSavedAt?: string | null;
   savedAt: string;
 }
 
@@ -499,6 +500,8 @@ function loadWorkspaceSession(): PersistedWorkspaceSession | null {
       siteInfraPanelOpen: Boolean(parsed.siteInfraPanelOpen),
       isDirty: Boolean(parsed.isDirty),
       lastSavedAt: typeof parsed.lastSavedAt === 'string' ? parsed.lastSavedAt : null,
+      localAutoSavedAt:
+        typeof parsed.localAutoSavedAt === 'string' ? parsed.localAutoSavedAt : null,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
     };
   } catch {
@@ -553,6 +556,7 @@ function buildWorkspaceSessionPayload(state: KuboStoreState): PersistedWorkspace
     siteInfraPanelOpen: state.siteInfraPanelOpen,
     isDirty: state.isDirty,
     lastSavedAt: state.lastSavedAt,
+    localAutoSavedAt: state.localAutoSavedAt,
     savedAt: new Date().toISOString(),
   };
 }
@@ -775,6 +779,7 @@ interface KuboStoreState {
   past: KuboProject[];
   future: KuboProject[];
   lastSavedAt: string | null;
+  localAutoSavedAt: string | null;
   cameraFitNonce: number;
 
   pushHistorySnapshot: () => void;
@@ -1050,7 +1055,10 @@ interface KuboStoreState {
   undo: () => void;
   redo: () => void;
   loadSampleProject: () => void;
-  importProjectJson: (rawJson: string) => { ok: boolean; error?: string };
+  importProjectJson: (
+    rawJson: string,
+    options?: { keepDirty?: boolean; localAutoSavedAt?: string | null; silent?: boolean }
+  ) => { ok: boolean; error?: string };
 }
 
 export const useKuboStore = create<KuboStoreState>((set, get) => {
@@ -1170,6 +1178,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     past: [],
     future: [],
     lastSavedAt: restoredSession?.lastSavedAt ?? null,
+    localAutoSavedAt: restoredSession?.localAutoSavedAt ?? null,
     cameraFitNonce: restoredSession ? 1 : 0,
 
     pushHistorySnapshot: () => {
@@ -1922,6 +1931,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         savedProjects: nextList,
         isDirty: false,
         lastSavedAt: now,
+        localAutoSavedAt: now,
       });
       triggerToast(`Đã lưu dự án "${updatedProject.name}"`);
       return entry;
@@ -1930,6 +1940,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     openSavedProject: (projectId) => {
       const found = get().savedProjects.find((p) => p.id === projectId);
       if (!found) return;
+      flushWorkspaceSessionNow();
       resetHistoryCoalesce();
       const loaded = normalizeLoadedProject(cloneProject(found.project));
       set({
@@ -1940,6 +1951,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         phaseFilter: 'all',
         isDirty: false,
         lastSavedAt: found.savedAt,
+        localAutoSavedAt: found.savedAt,
         past: [],
         future: [],
         selection: null,
@@ -4142,7 +4154,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       triggerToast(`Đã tạo dự án mới "${blank.name}"`);
     },
 
-    importProjectJson: (rawJson) => {
+    importProjectJson: (rawJson, options) => {
       try {
         const parsed = JSON.parse(rawJson) as KuboProject;
         if (!parsed || parsed.schemaVersion !== '1.0.0' || !Array.isArray(parsed.floors) || parsed.floors.length === 0) {
@@ -4156,8 +4168,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           activeZoneId: null,
           activeFloorIndex: 0,
           phaseFilter: 'all',
-          isDirty: false,
+          isDirty: Boolean(options?.keepDirty),
           lastSavedAt: normalized.updatedAt ?? new Date().toISOString(),
+          localAutoSavedAt: options?.localAutoSavedAt ?? null,
           past: [],
           future: [],
           selection: null,
@@ -4169,7 +4182,9 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           projectModalMode: null,
           cameraFitNonce: get().cameraFitNonce + 1,
         });
-        triggerToast(`Đã mở file dự án "${normalized.name}"`);
+        if (!options?.silent) {
+          triggerToast(`Đã mở file dự án "${normalized.name}"`);
+        }
         return { ok: true };
       } catch {
         return { ok: false, error: 'Không thể đọc dữ liệu JSON.' };
@@ -4178,9 +4193,73 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
   };
 });
 
-// Auto-persist active workspace & screen state so pressing F5 resumes right where the user left off
+// Auto-persist active workspace, local savedProjects, and Cloud drafts so F5/crashes never lose edits
 let workspacePersistTimer: ReturnType<typeof setTimeout> | null = null;
 let workspacePersistPending = false;
+let cloudDraftAutoSaveHook: ((projectForStorage: KuboProject, savedAt: string) => boolean) | null =
+  null;
+
+export function setCloudDraftAutoSaveHook(
+  fn: ((projectForStorage: KuboProject, savedAt: string) => boolean) | null
+): void {
+  cloudDraftAutoSaveHook = fn;
+}
+
+function autoSaveDirtyProjectToDevice(state: KuboStoreState): boolean {
+  if (!state.isDirty) return false;
+  const now = new Date().toISOString();
+  const syncedZoneId = state.activeZoneId;
+  const syncedCurr: KuboProject =
+    syncedZoneId && state.project.site
+      ? {
+          ...state.project,
+          updatedAt: now,
+          site: {
+            ...state.project.site,
+            zones: state.project.site.zones.map((z) =>
+              z.id === syncedZoneId
+                ? {
+                    ...z,
+                    floors: cloneProject(state.project).floors,
+                    floorCount: state.project.floors.length,
+                  }
+                : z
+            ),
+          },
+        }
+      : { ...state.project, updatedAt: now };
+
+  const projectForStorage = stripProjectForLocalStorage(syncedCurr);
+
+  // If the current workspace is bound to a Cloud project, save a per-project Cloud draft locally
+  const handledAsCloudDraft = cloudDraftAutoSaveHook?.(projectForStorage, now) ?? false;
+  if (handledAsCloudDraft) {
+    useKuboStore.setState({ localAutoSavedAt: now });
+    return true;
+  }
+
+  // Otherwise, automatically update this project inside the device's savedProjects list
+  const totalWalls = syncedCurr.floors.reduce((acc, f) => acc + f.walls.length, 0);
+  const totalRooms = syncedCurr.floors.reduce((acc, f) => acc + f.rooms.length, 0);
+  const entry: SavedProjectEntry = {
+    id: syncedCurr.id,
+    name: syncedCurr.name,
+    clientName: syncedCurr.clientName,
+    address: syncedCurr.address,
+    wallCount: totalWalls,
+    roomCount: totalRooms,
+    totalFloorArea: computeTotalFloorArea(syncedCurr),
+    savedAt: now,
+    project: projectForStorage,
+  };
+  const existing = state.savedProjects.filter((p) => p.id !== entry.id);
+  const nextList = [entry, ...existing];
+  const persisted = persistSavedProjects(nextList);
+  if (persisted) {
+    useKuboStore.setState({ savedProjects: nextList, localAutoSavedAt: now });
+  }
+  return persisted;
+}
 
 export function flushWorkspaceSessionNow(): boolean {
   if (workspacePersistTimer) {
@@ -4188,6 +4267,10 @@ export function flushWorkspaceSessionNow(): boolean {
     workspacePersistTimer = null;
   }
   workspacePersistPending = false;
+  const currentState = useKuboStore.getState();
+  if (currentState.isDirty) {
+    autoSaveDirtyProjectToDevice(currentState);
+  }
   return persistWorkspaceSession(useKuboStore.getState());
 }
 
@@ -4226,12 +4309,16 @@ if (typeof window !== 'undefined') {
     workspacePersistTimer = setTimeout(() => {
       workspacePersistTimer = null;
       workspacePersistPending = false;
+      const latest = useKuboStore.getState();
+      if (latest.isDirty) {
+        autoSaveDirtyProjectToDevice(latest);
+      }
       persistWorkspaceSession(useKuboStore.getState());
     }, 250);
   });
 
   const flushIfPending = () => {
-    if (workspacePersistPending) {
+    if (workspacePersistPending || useKuboStore.getState().isDirty) {
       flushWorkspaceSessionNow();
     }
   };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as XLSX from '@e965/xlsx';
 import { createSampleApartmentProject } from '../schema/kuboSchema';
 import {
   buildMaterialTakeoffPrintHtml,
@@ -6,6 +7,7 @@ import {
   exportMaterialTakeoffToCSV,
   exportMaterialTakeoffToExcelXml,
   exportMaterialTakeoffToJSON,
+  exportMaterialTakeoffToXlsx,
 } from '../boq/materialTakeoffEngine';
 
 describe('Material Takeoff (BOM) & Export Engine', () => {
@@ -47,5 +49,28 @@ describe('Material Takeoff (BOM) & Export Engine', () => {
     const html = buildMaterialTakeoffPrintHtml(summary);
     expect(html).toContain('BẢNG THỐNG KÊ KHỐI LƯỢNG VẬT TƯ THI CÔNG');
     expect(html).toContain('Người lập bảng');
+  });
+
+  it('exports a real XLSX workbook containing only the provided material items', () => {
+    const project = createSampleApartmentProject();
+    const fullSummary = calculateMaterialTakeoff(project);
+    const selectedItem = fullSummary.items[0];
+    const selectedSummary = {
+      ...fullSummary,
+      items: [selectedItem],
+      totalEstimatedCost: selectedItem.totalPrice,
+    };
+
+    const workbookBytes = exportMaterialTakeoffToXlsx(selectedSummary);
+    const workbook = XLSX.read(workbookBytes, { type: 'array' });
+    expect(workbook.SheetNames).toEqual(['Vat_Tu_Thi_Cong', 'Du_Toan_BOQ']);
+
+    const rows = XLSX.utils.sheet_to_json<Array<string | number>>(
+      workbook.Sheets.Vat_Tu_Thi_Cong!,
+      { header: 1 }
+    );
+    expect(rows[5]).toContain(selectedItem.name);
+    expect(rows.filter((row) => row.includes(selectedItem.name))).toHaveLength(1);
+    expect(rows.at(-1)).toContain(selectedItem.totalPrice);
   });
 });

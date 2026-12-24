@@ -11,7 +11,19 @@ import {
   type ProjectRole,
 } from '../core/api/kuboApiClient';
 import { hydrateProjectForExport } from '../core/export/projectExporter';
-import { getActiveFloor, useKuboStore } from './useKuboStore';
+import {
+  getCloudDraft,
+  loadAllCloudDrafts,
+  removeCloudDraft,
+  saveCloudDraft,
+  type LocalCloudDraft,
+} from '../core/models/localDraftStorage';
+import {
+  flushWorkspaceSessionNow,
+  getActiveFloor,
+  setCloudDraftAutoSaveHook,
+  useKuboStore,
+} from './useKuboStore';
 
 export interface ActiveCloudBinding {
   cloudId: string;
@@ -42,6 +54,7 @@ interface AuthStoreState {
   adminModalOpen: boolean;
   trackingTarget: TrackingModalTarget | null;
   cloudProjects: CloudProjectSummary[];
+  cloudDrafts: Record<string, LocalCloudDraft>;
   cloudLoading: boolean;
   activeCloudBinding: ActiveCloudBinding | null;
 
@@ -51,12 +64,13 @@ interface AuthStoreState {
   closeTrackingModal: () => void;
   clearActiveCloudBinding: () => void;
   clearSessionAfterPasswordChange: () => void;
+  discardCloudDraft: (cloudId: string) => void;
   hydrateSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, fullName: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshCloudProjects: () => Promise<void>;
-  openCloudProject: (cloudId: string) => Promise<void>;
+  openCloudProject: (cloudId: string, options?: { ignoreLocalDraft?: boolean }) => Promise<void>;
   saveCurrentProjectToCloud: (asNew?: boolean) => Promise<ActiveCloudBinding | null>;
   deleteCloudProject: (cloudId: string) => Promise<void>;
 }
@@ -162,6 +176,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     adminModalOpen: false,
     trackingTarget: null,
     cloudProjects: [],
+    cloudDrafts: loadAllCloudDrafts(),
     cloudLoading: false,
     activeCloudBinding: initialPersistedSession?.activeCloudBinding ?? null,
 
@@ -170,9 +185,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     openTrackingModal: (target) => set({ trackingTarget: target }),
     closeTrackingModal: () => set({ trackingTarget: null }),
     clearActiveCloudBinding: () => {
+      flushWorkspaceSessionNow();
       const { user, accessToken } = get();
       savePersistedAuthSession(user, accessToken, null);
       set({ activeCloudBinding: null });
+    },
+    discardCloudDraft: (cloudId) => {
+      const nextDrafts = removeCloudDraft(cloudId);
+      set({ cloudDrafts: nextDrafts });
     },
     clearSessionAfterPasswordChange: () => {
       setApiAccessToken(null);
@@ -342,11 +362,71 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       }
     },
 
-    openCloudProject: async (cloudId) => {
-      const res = await kuboApi.getProject(cloudId);
-      const detail = res.data?.project;
-      if (!detail) throw new Error('Không tải được dữ liệu dự án.');
-      const imported = useKuboStore.getState().importProjectJson(JSON.stringify(detail.payload));
+    openCloudProject: async (cloudId, options) => {
+      // Flush any unsaved edits to the previously opened project before switching
+      flushWorkspaceSessionNow();
+
+      const localDraft = options?.ignoreLocalDraft ? null : getCloudDraft(cloudId);
+      if (options?.ignoreLocalDraft) {
+        const nextDrafts = removeCloudDraft(cloudId);
+        set({ cloudDrafts: nextDrafts });
+      }
+
+      let detail: {
+        id: string;
+        name: string;
+        version: number;
+        myRole: ProjectRole;
+        payload: Record<string, unknown>;
+      } | null = null;
+      let fetchErr: unknown = null;
+      try {
+        const res = await kuboApi.getProject(cloudId);
+        detail = res.data?.project ?? null;
+      } catch (err) {
+        fetchErr = err;
+      }
+
+      if (localDraft) {
+        const imported = useKuboStore
+          .getState()
+          .importProjectJson(JSON.stringify(localDraft.project), {
+            keepDirty: true,
+            localAutoSavedAt: localDraft.savedAt,
+            silent: true,
+          });
+        if (!imported.ok) {
+          throw new Error(imported.error || 'Bản nháp trên thiết bị không hợp lệ.');
+        }
+        const summary = get().cloudProjects.find((p) => p.id === cloudId);
+        const binding: ActiveCloudBinding = {
+          cloudId,
+          version: detail?.version ?? localDraft.baseVersion,
+          myRole: detail?.myRole ?? summary?.myRole ?? 'editor',
+          projectName: localDraft.project.name || detail?.name || localDraft.projectName,
+        };
+        savePersistedAuthSession(get().user, get().accessToken, binding);
+        set({ activeCloudBinding: binding, cloudDrafts: loadAllCloudDrafts() });
+        flushWorkspaceSessionNow();
+        useKuboStore
+          .getState()
+          .showToast(
+            `Đã khôi phục bản sửa gần nhất trên máy của "${binding.projectName}" (chưa đẩy Cloud)`
+          );
+        return;
+      }
+
+      if (!detail) {
+        if (fetchErr instanceof Error) throw fetchErr;
+        throw new Error('Không tải được dữ liệu dự án.');
+      }
+      const imported = useKuboStore
+        .getState()
+        .importProjectJson(JSON.stringify(detail.payload), {
+          keepDirty: false,
+          localAutoSavedAt: null,
+          silent: true,
+        });
       if (!imported.ok) {
         throw new Error(imported.error || 'Dữ liệu dự án Cloud không hợp lệ.');
       }
@@ -358,6 +438,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       };
       savePersistedAuthSession(get().user, get().accessToken, binding);
       set({ activeCloudBinding: binding });
+      flushWorkspaceSessionNow();
       useKuboStore
         .getState()
         .showToast(`Đã mở dự án Cloud "${detail.name}" (v${detail.version} • ${detail.myRole})`);
@@ -393,8 +474,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
           projectName: updated.name,
         };
         savePersistedAuthSession(get().user, get().accessToken, binding);
-        set({ activeCloudBinding: binding });
-        useKuboStore.setState({ isDirty: false, lastSavedAt: updated.updatedAt });
+        const nextDrafts = removeCloudDraft(updated.id);
+        set({ activeCloudBinding: binding, cloudDrafts: nextDrafts });
+        useKuboStore.setState({
+          isDirty: false,
+          lastSavedAt: updated.updatedAt,
+          localAutoSavedAt: null,
+        });
+        flushWorkspaceSessionNow();
         kubo.showToast(`Đã lưu dữ liệu hiện trường & nghiệm thu lên Cloud (v${updated.version})`);
         await get().refreshCloudProjects();
         return binding;
@@ -417,8 +504,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
           projectName: updated.name,
         };
         savePersistedAuthSession(get().user, get().accessToken, binding);
-        set({ activeCloudBinding: binding });
-        useKuboStore.setState({ isDirty: false, lastSavedAt: updated.updatedAt });
+        const nextDrafts = removeCloudDraft(updated.id);
+        set({ activeCloudBinding: binding, cloudDrafts: nextDrafts });
+        useKuboStore.setState({
+          isDirty: false,
+          lastSavedAt: updated.updatedAt,
+          localAutoSavedAt: null,
+        });
+        flushWorkspaceSessionNow();
         kubo.showToast(`Đã đồng bộ "${updated.name}" lên Cloud (v${updated.version})`);
         await get().refreshCloudProjects();
         return binding;
@@ -440,8 +533,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         projectName: created.name,
       };
       savePersistedAuthSession(get().user, get().accessToken, binding);
-      set({ activeCloudBinding: binding });
-      useKuboStore.setState({ isDirty: false, lastSavedAt: created.updatedAt });
+      const nextDrafts = removeCloudDraft(created.id);
+      set({ activeCloudBinding: binding, cloudDrafts: nextDrafts });
+      useKuboStore.setState({
+        isDirty: false,
+        lastSavedAt: created.updatedAt,
+        localAutoSavedAt: null,
+      });
+      flushWorkspaceSessionNow();
       kubo.showToast(`Đã lưu dự án mới "${created.name}" lên Cloud (v1)`);
       await get().refreshCloudProjects();
       return binding;
@@ -449,12 +548,34 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 
     deleteCloudProject: async (cloudId) => {
       await kuboApi.deleteProject(cloudId);
+      const nextDrafts = removeCloudDraft(cloudId);
       if (get().activeCloudBinding?.cloudId === cloudId) {
         savePersistedAuthSession(get().user, get().accessToken, null);
-        set({ activeCloudBinding: null });
+        set({ activeCloudBinding: null, cloudDrafts: nextDrafts });
+      } else {
+        set({ cloudDrafts: nextDrafts });
       }
       useKuboStore.getState().showToast('Đã chuyển dự án Cloud vào thùng rác');
       await get().refreshCloudProjects();
     },
   };
+});
+
+// Wire Cloud draft auto-save hook so every edit on a Cloud-bound project is immediately cached locally
+setCloudDraftAutoSaveHook((projectForStorage, savedAt) => {
+  const { activeCloudBinding } = useAuthStore.getState();
+  if (!activeCloudBinding || activeCloudBinding.myRole === 'viewer') {
+    return false;
+  }
+  const ok = saveCloudDraft({
+    cloudId: activeCloudBinding.cloudId,
+    baseVersion: activeCloudBinding.version,
+    projectName: projectForStorage.name || activeCloudBinding.projectName,
+    savedAt,
+    project: projectForStorage,
+  });
+  if (ok) {
+    useAuthStore.setState({ cloudDrafts: loadAllCloudDrafts() });
+  }
+  return ok;
 });

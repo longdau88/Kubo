@@ -4,6 +4,7 @@ import type {
   KuboProject,
   PhaseFilter,
 } from '../schema/kuboSchema';
+import * as XLSX from '@e965/xlsx';
 import { calculateFloorsBOQ, formatVND } from './boqEngine';
 
 export type MaterialGroupKey =
@@ -655,6 +656,115 @@ export function exportMaterialTakeoffToExcelXml(summary: MaterialTakeoffSummary)
     </Table>
   </Worksheet>
 </Workbook>`;
+}
+
+export function exportMaterialTakeoffToXlsx(summary: MaterialTakeoffSummary): ArrayBuffer {
+  const workbook = XLSX.utils.book_new();
+  const materialRows: Array<Array<string | number>> = [
+    [`BẢNG TỔNG HỢP KHỐI LƯỢNG VẬT TƯ THI CÔNG — ${summary.projectName}`],
+    [`Chủ đầu tư: ${summary.clientName || '—'}`, `Địa chỉ: ${summary.address || '—'}`],
+    [`Hao hụt mặc định: ${summary.wastePercentOverride}%`],
+    [],
+    [
+      'STT',
+      'Mã VT',
+      'Nhóm vật tư',
+      'Tên vật tư / Thiết bị',
+      'Quy cách / Định mức',
+      'KL thực tế',
+      'Hao hụt (%)',
+      'KL đặt mua',
+      'ĐVT',
+      'Đơn giá (VND)',
+      'Thành tiền (VND)',
+      'Ghi chú',
+    ],
+    ...summary.items.map((item, index) => [
+      index + 1,
+      item.code,
+      item.groupLabel,
+      item.name,
+      item.spec,
+      item.netQuantity,
+      item.wastePercent,
+      item.orderQuantity,
+      item.unit,
+      item.unitPrice,
+      item.totalPrice,
+      item.note,
+    ]),
+    [],
+    [
+      '',
+      'TỔNG',
+      'TỔNG CHI PHÍ VẬT TƯ DỰ KIẾN',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      summary.totalEstimatedCost,
+      'VND',
+    ],
+  ];
+  const materialSheet = XLSX.utils.aoa_to_sheet(materialRows);
+  materialSheet['!cols'] = [
+    { wch: 7 },
+    { wch: 12 },
+    { wch: 28 },
+    { wch: 38 },
+    { wch: 38 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 38 },
+  ];
+  const materialHeaderRow = 5;
+  materialSheet['!autofilter'] = {
+    ref: `A${materialHeaderRow}:L${materialHeaderRow + summary.items.length}`,
+  };
+  XLSX.utils.book_append_sheet(workbook, materialSheet, 'Vat_Tu_Thi_Cong');
+
+  const boqRows: Array<Array<string | number>> = [
+    [`BẢNG DỰ TOÁN HẠNG MỤC CÔNG VIỆC (BOQ) — ${summary.projectName}`],
+    [],
+    ['STT', 'Mã HM', 'Tên hạng mục', 'Khối lượng', 'ĐVT', 'Đơn giá (VND)', 'Thành tiền (VND)', 'Công thức bóc tách'],
+    ...summary.boq.lineItems.map((item, index) => [
+      index + 1,
+      item.code,
+      item.name,
+      item.quantity,
+      item.unit,
+      item.unitPrice,
+      item.totalPrice,
+      item.formulaNote,
+    ]),
+    [],
+    ['', 'TỔNG', 'TỔNG DỰ TOÁN HẠNG MỤC', '', '', '', summary.boq.grandTotal, 'VND'],
+  ];
+  const boqSheet = XLSX.utils.aoa_to_sheet(boqRows);
+  boqSheet['!cols'] = [
+    { wch: 7 },
+    { wch: 12 },
+    { wch: 42 },
+    { wch: 16 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 48 },
+  ];
+  boqSheet['!autofilter'] = { ref: `A3:H${3 + summary.boq.lineItems.length}` };
+  XLSX.utils.book_append_sheet(workbook, boqSheet, 'Du_Toan_BOQ');
+
+  const output = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', compression: true });
+  const result = new ArrayBuffer(output.byteLength);
+  new Uint8Array(result).set(new Uint8Array(output));
+  return result;
 }
 
 /**

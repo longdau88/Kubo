@@ -36,7 +36,7 @@ Biến quá trình khảo sát hiện trạng công trình từ **ghi chép th�
 | **Ghim dữ liệu hiện trường (Site Pins)** | Đánh dấu vị trí MEP (ổ điện, cấp thoát nước), vết thấm/nứt, cao độ trần bằng tọa độ 3D kèm ảnh/ghi chú/phân loại mức độ. | P0 |
 | **Bóc tách khối lượng trực tiếp (Live BOQ)** | Tự động tính diện tích sàn ($m^2$), diện tích sơn/trát 2 mặt tường đã trừ cửa ($m^2$), thể tích tường xây ($m^3$), dài len chân tường ($m$), số lượng cửa và tổng dự toán sơ bộ (VNĐ). | P0 |
 | **Chế độ Ngoài trời (Sunlight Mode)** | Giao diện tương phản cao dành riêng cho thao tác dưới ánh nắng công trường; tối ưu nút chạm ≥ 44px cho Mobile/Tablet. | P1 |
-| **Lưu trữ Offline & Xuất file ngành** | Tự động lưu Local (IndexedDB/SQLite), xuất `.kubo.json`, xuất `.DXF` (mở trực tiếp trong AutoCAD), xuất `.CSV` (Bảng dự toán Excel). | P0 |
+| **Lưu trữ Offline & Xuất file ngành** | Tự lưu dự án/bản nháp Cloud trên thiết bị để khôi phục sau khi tải lại hoặc đóng đột ngột; bản nháp Cloud được giữ đến khi đồng bộ. Xuất `.kubo.json`, `.DXF`, `.xlsx` và `.CSV`. | P0 |
 | **Cầu nối cảm biến Native (Capacitor)** | Plugin kết nối thước đo Laser Bluetooth (BLE GATT cho Bosch/Leica/Mileseey) và quét nhanh LiDAR/AR (ARKit RoomPlan / ARCore Depth) trên iOS/Android. | P1 |
 
 ### 2.2 Giai đoạn 2 — Thiết kế & Dự toán Chuyên sâu

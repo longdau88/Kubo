@@ -113,6 +113,7 @@ export const ProjectManagerModal: React.FC = () => {
   const {
     user,
     cloudProjects,
+    cloudDrafts,
     cloudLoading,
     activeCloudBinding,
     clearActiveCloudBinding,
@@ -126,6 +127,7 @@ export const ProjectManagerModal: React.FC = () => {
     useShallow((s) => ({
       user: s.user,
       cloudProjects: s.cloudProjects,
+      cloudDrafts: s.cloudDrafts,
       cloudLoading: s.cloudLoading,
       activeCloudBinding: s.activeCloudBinding,
       clearActiveCloudBinding: s.clearActiveCloudBinding,
@@ -313,22 +315,48 @@ export const ProjectManagerModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Unsaved Changes Banner */}
+        {/* Local Auto-Save / Pending Cloud Sync Banner */}
         {isDirty && (
           <div className="mx-5 mt-4 p-3 rounded-xl bg-amber-500/12 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs text-amber-500 font-medium">
+            <div className="flex items-center gap-2 text-xs text-amber-400 font-medium">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>
-                Dự án hiện tại <strong>"{projectName}"</strong> có thay đổi chưa lưu.
+                Dự án <strong>"{projectName}"</strong> đã được <strong>tự động lưu nháp trên thiết bị</strong>
+                {activeCloudBinding
+                  ? ' — chưa đẩy cập nhật lên Cloud.'
+                  : ' — bạn có thể lưu/đẩy lên Cloud bất cứ lúc nào.'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => saveCurrentProject()}
-              className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" /> Lưu trước
-            </button>
+            <div className="flex items-center gap-1.5">
+              {user && (!activeCloudBinding || activeCloudBinding.myRole !== 'viewer') && (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={async () => {
+                    setCloudError(null);
+                    setCloudBusy(true);
+                    try {
+                      await saveCurrentProjectToCloud(false);
+                    } catch (err) {
+                      setCloudError(err instanceof Error ? err.message : 'Không thể đẩy lên Cloud.');
+                    } finally {
+                      setCloudBusy(false);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  <span>{activeCloudBinding ? 'Cập nhật Cloud' : 'Đẩy lên Cloud'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => saveCurrentProject()}
+                className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" /> Lưu máy
+              </button>
+            </div>
           </div>
         )}
 
@@ -520,13 +548,16 @@ export const ProjectManagerModal: React.FC = () => {
                         const roleMeta = PROJECT_ROLE_META[cp.myRole];
                         const isManaging = managingProjectId === cp.id;
                         const isActive = activeCloudBinding?.cloudId === cp.id;
+                        const localDraft = cloudDrafts[cp.id];
                         return (
                           <div
                             key={cp.id}
                             className={`rounded-xl border transition-colors ${
                               isActive
                                 ? 'border-brand-500 bg-brand-500/8'
-                                : 'border-surface-border bg-surface-elevated/60'
+                                : localDraft
+                                  ? 'border-amber-500/50 bg-amber-500/6'
+                                  : 'border-surface-border bg-surface-elevated/60'
                             }`}
                           >
                             <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -543,6 +574,14 @@ export const ProjectManagerModal: React.FC = () => {
                                   <span className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-[10px] text-ink-muted">
                                     v{cp.version}
                                   </span>
+                                  {localDraft && (
+                                    <span
+                                      title={`Đã tự động lưu trên máy lúc ${formatSavedTime(localDraft.savedAt)} — chưa đẩy lên Cloud`}
+                                      className="px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-400 text-[10px] font-bold"
+                                    >
+                                      Bản sửa trên máy • {formatSavedTime(localDraft.savedAt)}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-muted">
                                   <span className="flex items-center gap-1">
@@ -579,10 +618,40 @@ export const ProjectManagerModal: React.FC = () => {
                                       setCloudBusy(false);
                                     }
                                   }}
-                                  className="h-8 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
+                                  className={`h-8 px-3 rounded-lg text-white text-xs font-semibold cursor-pointer ${
+                                    localDraft
+                                      ? 'bg-amber-600 hover:bg-amber-700'
+                                      : 'bg-brand-600 hover:bg-brand-700'
+                                  }`}
                                 >
-                                  Mở
+                                  {localDraft ? 'Mở bản sửa' : 'Mở'}
                                 </button>
+                                {localDraft && (
+                                  <button
+                                    type="button"
+                                    disabled={cloudBusy}
+                                    onClick={async () => {
+                                      setCloudError(null);
+                                      setCloudBusy(true);
+                                      try {
+                                        await openCloudProject(cp.id, { ignoreLocalDraft: true });
+                                        setProjectModalMode(null);
+                                      } catch (err) {
+                                        setCloudError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Không thể tải bản trên Cloud.'
+                                        );
+                                      } finally {
+                                        setCloudBusy(false);
+                                      }
+                                    }}
+                                    title="Bỏ bản nháp trên máy và tải lại bản đang lưu trên Cloud"
+                                    className="h-8 px-2 rounded-lg border border-surface-border bg-surface-panel hover:border-rose-500 text-[11px] font-semibold text-ink-secondary hover:text-rose-400 cursor-pointer"
+                                  >
+                                    Bỏ nháp
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {

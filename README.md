@@ -10,7 +10,8 @@
   - Tích hợp **Capacitor** cùng khung plugin native cho **Apple RoomPlan (LiDAR — Swift)** và **Google ARCore (Kotlin)**.
   - Bộ lõi `RoomScanNormalizer` tự xoay thẳng trục X/Y, nắn tường vuông góc 90°, khép kín góc hở LiDAR và đọc trực tiếp file JSON `CapturedRoom` từ Apple RoomPlan.
 - **Bóc tách khối lượng & Dự toán trực tiếp (Live BOQ):** Tự tính diện tích sàn (`m²`), sơn tường 2 mặt đã trừ ô cửa (`m²`), khối xây (`m³`), len chân tường (`m`), số lượng cửa và tổng dự toán VNĐ (cho phép sửa đơn giá trực tiếp).
-- **Công trường Offline-First & Xuất file chuẩn ngành:** Chế độ **Ngoài trời (Sunlight Mode)** tương phản cao, mô phỏng **Thước Laser BLE**, lưu cục bộ offline, xuất **AutoCAD `.DXF`**, **Excel `.CSV`** và **`.kubo.json`**.
+- **Công trường Offline-First & Xuất file chuẩn ngành:** Chế độ **Ngoài trời (Sunlight Mode)** tương phản cao, mô phỏng **Thước Laser BLE**, tự lưu dự án/bản nháp trên thiết bị để khôi phục sau khi tải lại, xuất **AutoCAD `.DXF`**, **Excel `.xlsx`**, **`.CSV`** và **`.kubo.json`**. Bản sửa của dự án Cloud được giữ trên thiết bị cho đến khi đồng bộ lên Cloud.
+- **Bảng vật tư thi công (BOM):** Chọn từng vật tư hoặc nhóm đang lọc trước khi xuất Excel `.xlsx`, CSV, JSON hoặc in/PDF.
 
 ## Tài liệu kỹ thuật
 
