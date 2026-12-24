@@ -40,6 +40,8 @@ import {
   cableTrayLengthMeters,
   getCableTrayCatalog,
   getCableTrayPreset,
+  getCableTrayPlanRotationDegrees,
+  rotateCableTrayPlan,
 } from '../core/mep/cableTrayCatalog';
 import {
   compressImageFile,
@@ -1784,6 +1786,58 @@ export const InspectorBOQPanel: React.FC = () => {
                       className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
                     />
                   </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cable-tray-rotation"
+                    className="text-xs font-semibold text-ink-secondary"
+                  >
+                    Góc xoay mặt bằng (°)
+                  </label>
+                  <input
+                    id="cable-tray-rotation"
+                    aria-label="Góc xoay mặt bằng (độ)"
+                    type="number"
+                    min={0}
+                    max={360}
+                    step={1}
+                    value={Number(
+                      getCableTrayPlanRotationDegrees(
+                        selectedCableTray.points3D ??
+                          selectedCableTray.points.map((point) => ({
+                            ...point,
+                            z: selectedCableTray.elevation,
+                          })),
+                        selectedCableTray.planRotationDegrees
+                      ).toFixed(1)
+                    )}
+                    onChange={(event) => {
+                      if (event.currentTarget.value === '') return;
+                      const targetDegrees = Number(event.currentTarget.value);
+                      if (!Number.isFinite(targetDegrees)) return;
+                      const route =
+                        selectedCableTray.points3D ??
+                        selectedCableTray.points.map((point) => ({
+                          ...point,
+                          z: selectedCableTray.elevation,
+                        }));
+                      const currentDegrees = getCableTrayPlanRotationDegrees(
+                        route,
+                        selectedCableTray.planRotationDegrees
+                      );
+                      const points3D = rotateCableTrayPlan(route, targetDegrees, currentDegrees);
+                      updateCableTray(selectedCableTray.id, {
+                        points3D,
+                        points: points3D.map(({ x, y }) => ({ x, y })),
+                        planRotationDegrees: ((targetDegrees % 360) + 360) % 360,
+                      });
+                    }}
+                    className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
+                  />
+                  <p className="text-[10px] text-ink-muted">
+                    Xoay tuyến trên mặt bằng, giữ nguyên cao độ; đoạn đứng sẽ xoay theo góc này.
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">

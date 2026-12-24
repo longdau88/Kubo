@@ -69,9 +69,13 @@ export function buildCableTray3DGroup(
     if (segLen < 0.02) continue;
 
     const tangent = direction.normalize();
+    const verticalRun = Math.abs(tangent.y) > 0.7;
     const side = new THREE.Vector3(-tangent.z, 0, tangent.x);
     if (side.lengthSq() < 1e-6) side.set(0, 0, 1);
     else side.normalize();
+    if (verticalRun && tray.planRotationDegrees !== undefined) {
+      side.applyAxisAngle(new THREE.Vector3(0, 1, 0), (tray.planRotationDegrees * Math.PI) / 180);
+    }
     const up = side.clone().cross(tangent).normalize();
     const frame = new THREE.Matrix4().makeBasis(tangent, up, side);
 
@@ -175,7 +179,6 @@ export function buildCableTray3DGroup(
       const t = (hIdx + 0.5) / hangerCount;
       const lx = -segLen / 2 + t * segLen;
 
-      const verticalRun = Math.abs(tangent.y) > 0.7;
       if (!verticalRun && !isUnderfloor && ceilingHeight > baseY + tray.height + 0.08) {
         const rodH = ceilingHeight - baseY;
         const rodGeo = new THREE.CylinderGeometry(0.005, 0.005, rodH, 6);

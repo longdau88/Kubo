@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCableTrayCatalog, getCableTrayPreset } from '../mep/cableTrayCatalog';
+import {
+  getCableTrayCatalog,
+  getCableTrayPlanRotationDegrees,
+  getCableTrayPreset,
+  rotateCableTrayPlan,
+} from '../mep/cableTrayCatalog';
 import { loadDeviceCableTrayTypes } from '../mep/cableTrayTypeStorage';
 import { createEmptyProject, type CableTrayTypeDefinition } from '../schema/kuboSchema';
 import { calculateFloorBOQ } from '../boq/boqEngine';
+import { buildCableTray3DGroup } from '../mep/cableTray3DBuilder';
 import { useKuboStore } from '../../store/useKuboStore';
 
 function createMemoryStorage(): Storage {
@@ -57,6 +63,54 @@ describe('custom cable-tray types', () => {
 
     expect(catalog.some((preset) => preset.type === 'elv_mesh')).toBe(true);
     expect(getCableTrayPreset(customType.type, catalog)).toEqual(customType);
+  });
+
+  it('rotates a 3D route around its plan center without changing elevation', () => {
+    const points = [
+      { x: -1, y: 0, z: 2.4 },
+      { x: 1, y: 0, z: 1.2 },
+    ];
+    const rotated = rotateCableTrayPlan(points, 90);
+
+    expect(getCableTrayPlanRotationDegrees(rotated)).toBeCloseTo(90);
+    expect(rotated[0].x).toBeCloseTo(0);
+    expect(rotated[0].y).toBeCloseTo(-1);
+    expect(rotated.map((point) => point.z)).toEqual([2.4, 1.2]);
+    expect(Math.hypot(rotated[1].x - rotated[0].x, rotated[1].y - rotated[0].y)).toBeCloseTo(2);
+  });
+
+  it('uses the saved angle for a vertical-only route', () => {
+    const vertical = [
+      { x: 1, y: 2, z: 3 },
+      { x: 1, y: 2, z: 0 },
+    ];
+    expect(getCableTrayPlanRotationDegrees(vertical, 45)).toBe(45);
+    expect(rotateCableTrayPlan(vertical, 90, 45)).toEqual(vertical);
+  });
+
+  it('rotates the 3D cross-section of a vertical tray', () => {
+    const tray = {
+      id: 'vertical-tray',
+      type: 'power_trunk',
+      name: 'Vertical tray',
+      points: [{ x: 1, y: 2 }, { x: 1, y: 2 }],
+      points3D: [{ x: 1, y: 2, z: 3 }, { x: 1, y: 2, z: 0 }],
+      width: 0.1,
+      height: 0.05,
+      elevation: 0,
+      color: '#EF4444',
+      unitPricePerMeter: 0,
+      phase: 'new' as const,
+    };
+    const unrotated = buildCableTray3DGroup(tray, { ceilingHeight: 3 });
+    const rotated = buildCableTray3DGroup(
+      { ...tray, planRotationDegrees: 90 },
+      { ceilingHeight: 3 }
+    );
+
+    expect(rotated.children[0].quaternion.angleTo(unrotated.children[0].quaternion)).toBeCloseTo(
+      Math.PI / 2
+    );
   });
 
   it('includes the eight specified standard sizes with unpriced BOQ entries', () => {

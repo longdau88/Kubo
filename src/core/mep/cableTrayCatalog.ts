@@ -216,6 +216,40 @@ export function getCableTrayPath3D(tray: CableTrayPathSource): Point3D[] {
   return tray.points.map((point) => ({ ...point, z: tray.elevation ?? 0 }));
 }
 
+export function getCableTrayPlanRotationDegrees(points: Point3D[], fallbackDegrees = 0): number {
+  if (points.length < 2) return 0;
+  const origin = points[0];
+  const next = points
+    .slice(1)
+    .find((point) => Math.hypot(point.x - origin.x, point.y - origin.y) > 1e-6);
+  if (!next) return ((fallbackDegrees % 360) + 360) % 360;
+  return ((Math.atan2(next.y - origin.y, next.x - origin.x) * 180) / Math.PI + 360) % 360;
+}
+
+export function rotateCableTrayPlan(
+  points: Point3D[],
+  targetDegrees: number,
+  currentDegrees = getCableTrayPlanRotationDegrees(points)
+): Point3D[] {
+  if (points.length < 2 || !Number.isFinite(targetDegrees)) {
+    return points.map((point) => ({ ...point }));
+  }
+
+  const normalizedTarget = ((targetDegrees % 360) + 360) % 360;
+  const delta = ((normalizedTarget - currentDegrees) * Math.PI) / 180;
+  const center = points.reduce(
+    (sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }),
+    { x: 0, y: 0 }
+  );
+  const cos = Math.cos(delta);
+  const sin = Math.sin(delta);
+  return points.map((point) => ({
+    ...point,
+    x: Math.round((center.x + (point.x - center.x) * cos - (point.y - center.y) * sin) * 1000) / 1000,
+    y: Math.round((center.y + (point.x - center.x) * sin + (point.y - center.y) * cos) * 1000) / 1000,
+  }));
+}
+
 export function cableTrayLengthMeters(tray: CableTrayPathSource): number {
   if (tray.points3D && tray.points3D.length >= 2) {
     let total = 0;
