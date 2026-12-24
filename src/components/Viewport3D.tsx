@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
   Box,
   Check,
@@ -38,6 +39,7 @@ import {
   buildRaisedFloor3DAssembly,
   buildRaisedFloorZone3DGroup,
 } from '../core/mep/cableTray3DBuilder';
+import { CABLE_TRAY_PRESETS, getCableTrayPath3D } from '../core/mep/cableTrayCatalog';
 import {
   CEILING_PRESETS,
   DOOR_PRESETS,
@@ -76,6 +78,7 @@ import type {
   StructureElement,
   StructureType,
 } from '../core/schema/kuboSchema';
+import type { SelectionTarget } from '../store/useKuboStore';
 
 const PIN_HEX_MAP: Record<SitePin['category'], number> = {
   mep_electric: 0xf59e0b,
@@ -100,6 +103,397 @@ interface FloatingBadgeState {
 interface Measure3DState {
   start: THREE.Vector3;
   end: THREE.Vector3 | null;
+}
+
+interface SelectionTransformFrame {
+  position: THREE.Vector3;
+  rotationY: number;
+}
+
+interface WalkAvatarRig {
+  root: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+}
+
+function createWalkAvatar(): WalkAvatarRig {
+  const root = new THREE.Group();
+  const clothing = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.78 });
+  const trousers = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.86 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xd6a783, roughness: 0.9 });
+  const hair = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.95 });
+  const shoe = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.92 });
+  const addMesh = (
+    parent: THREE.Object3D,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    position: THREE.Vector3
+  ) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.copy(position);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
+  };
+
+  addMesh(root, new THREE.CapsuleGeometry(0.2, 0.52, 4, 8), clothing, new THREE.Vector3(0, 1.22, 0));
+  addMesh(root, new THREE.CylinderGeometry(0.065, 0.075, 0.12, 10), skin, new THREE.Vector3(0, 1.66, 0));
+  addMesh(root, new THREE.SphereGeometry(0.15, 16, 12), skin, new THREE.Vector3(0, 1.84, 0));
+  addMesh(root, new THREE.SphereGeometry(0.153, 16, 8, 0, Math.PI * 2, 0, 1.05), hair, new THREE.Vector3(0, 1.89, 0));
+  addMesh(root, new THREE.BoxGeometry(0.035, 0.035, 0.018), shoe, new THREE.Vector3(-0.055, 1.85, -0.137));
+  addMesh(root, new THREE.BoxGeometry(0.035, 0.035, 0.018), shoe, new THREE.Vector3(0.055, 1.85, -0.137));
+
+  const makeLimb = (
+    x: number,
+    y: number,
+    material: THREE.Material,
+    width: number,
+    length: number
+  ): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    addMesh(
+      pivot,
+      new THREE.CapsuleGeometry(width, length - width * 2, 3, 6),
+      material,
+      new THREE.Vector3(0, -length / 2, 0)
+    );
+    root.add(pivot);
+    return pivot;
+  };
+
+  const leftArm = makeLimb(-0.25, 1.45, clothing, 0.065, 0.56);
+  const rightArm = makeLimb(0.25, 1.45, clothing, 0.065, 0.56);
+  const leftLeg = makeLimb(-0.105, 0.86, trousers, 0.078, 0.76);
+  const rightLeg = makeLimb(0.105, 0.86, trousers, 0.078, 0.76);
+  for (const [x, leg] of [[-0.105, leftLeg], [0.105, rightLeg]] as const) {
+    addMesh(leg, new THREE.BoxGeometry(0.16, 0.09, 0.28), shoe, new THREE.Vector3(0, -0.71, -0.07));
+    leg.position.x = x;
+  }
+  root.visible = false;
+  return { root, leftArm, rightArm, leftLeg, rightLeg };
+}
+
+function isPointInsidePolygon(point: Point2D, polygon: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i];
+    const b = polygon[j];
+    if ((a.y > point.y) !== (b.y > point.y) &&
+      point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function updateWalkDoorAnimations(root: THREE.Object3D, openDoorIds: Set<string>, deltaSeconds: number): void {
+  root.traverse((object) => {
+    const data = object.userData;
+    if (
+      typeof data.walkDoorId !== 'string' ||
+      typeof data.walkDoorMechanism !== 'string' ||
+      !Array.isArray(data.walkDoorClosedPosition) ||
+      !Array.isArray(data.walkDoorOpenPosition) ||
+      data.walkDoorClosedPosition.length < 3 ||
+      data.walkDoorOpenPosition.length < 3
+    ) {
+      return;
+    }
+
+    const target = openDoorIds.has(data.walkDoorId) ? 1 : 0;
+    const progress = Number(data.walkDoorProgress) || 0;
+    const nextProgress = progress + (target - progress) * Math.min(1, deltaSeconds * 5);
+    data.walkDoorProgress = nextProgress;
+    object.rotation.y = THREE.MathUtils.lerp(
+      data.walkDoorClosedRotation,
+      data.walkDoorOpenRotation,
+      nextProgress
+    );
+    const closedPosition = data.walkDoorClosedPosition;
+    const openPosition = data.walkDoorOpenPosition;
+    object.position.set(
+      THREE.MathUtils.lerp(closedPosition[0], openPosition[0], nextProgress),
+      THREE.MathUtils.lerp(closedPosition[1], openPosition[1], nextProgress),
+      THREE.MathUtils.lerp(closedPosition[2], openPosition[2], nextProgress)
+    );
+  });
+}
+
+function getSelectionTransformFrame(
+  floor: FloorLevel,
+  selection: SelectionTarget,
+  floorElevation: number
+): SelectionTransformFrame | null {
+  if (!selection) return null;
+  if (selection.type === 'furniture') {
+    const item = (floor.furniture ?? []).find((entry) => entry.id === selection.id);
+    return item
+      ? {
+          position: new THREE.Vector3(
+            item.position.x,
+            floorElevation + (item.elevationOffset ?? 0) + item.height / 2,
+            item.position.y
+          ),
+          rotationY: -item.rotation,
+        }
+      : null;
+  }
+  if (selection.type === 'structure') {
+    const item = (floor.structures ?? []).find((entry) => entry.id === selection.id);
+    return item
+      ? {
+          position: new THREE.Vector3(
+            item.position.x,
+            floorElevation + item.elevationOffset + item.height / 2,
+            item.position.y
+          ),
+          rotationY: -item.rotation,
+        }
+      : null;
+  }
+  if (selection.type === 'cable_tray') {
+    const item = (floor.cableTrays ?? []).find((entry) => entry.id === selection.id);
+    if (!item) return null;
+    const path = getCableTrayPath3D(item);
+    const center = path.reduce<THREE.Vector3>(
+      (sum, point) => sum.add(new THREE.Vector3(point.x, floorElevation + point.z, point.y)),
+      new THREE.Vector3()
+    ).multiplyScalar(1 / path.length);
+    return { position: center, rotationY: 0 };
+  }
+  if (selection.type === 'pin') {
+    const item = floor.pins.find((entry) => entry.id === selection.id);
+    return item
+      ? {
+          position: new THREE.Vector3(item.position.x, floorElevation + item.position.z, item.position.y),
+          rotationY: 0,
+        }
+      : null;
+  }
+  if (selection.type === 'wall') {
+    const item = floor.walls.find((entry) => entry.id === selection.id);
+    return item
+      ? {
+          position: new THREE.Vector3(
+            (item.start.x + item.end.x) / 2,
+            floorElevation + item.height / 2,
+            (item.start.y + item.end.y) / 2
+          ),
+          rotationY: -wallAngle(item),
+        }
+      : null;
+  }
+  if (selection.type === 'opening') {
+    const item = floor.openings.find((entry) => entry.id === selection.id);
+    const hostWall = item ? floor.walls.find((wall) => wall.id === item.wallId) : undefined;
+    if (!item || !hostWall) return null;
+    const angle = wallAngle(hostWall);
+    const center = {
+      x: hostWall.start.x + Math.cos(angle) * item.offsetFromStart,
+      y: hostWall.start.y + Math.sin(angle) * item.offsetFromStart,
+    };
+    return {
+      position: new THREE.Vector3(
+        center.x,
+        floorElevation + item.sillHeight + item.height / 2,
+        center.y
+      ),
+      rotationY: -angle,
+    };
+  }
+  if (selection.type === 'room') {
+    const item = floor.rooms.find((entry) => entry.id === selection.id);
+    if (!item || item.polygon.length === 0) return null;
+    const center = polygonCentroid(item.polygon);
+    return {
+      position: new THREE.Vector3(center.x, floorElevation, center.y),
+      rotationY: 0,
+    };
+  }
+  if (selection.type === 'raised_floor') {
+    const item = (floor.raisedFloors ?? []).find((entry) => entry.id === selection.id);
+    if (!item || item.polygon.length === 0) return null;
+    const center = polygonCentroid(item.polygon);
+    return {
+      position: new THREE.Vector3(center.x, floorElevation + item.height / 2, center.y),
+      rotationY: 0,
+    };
+  }
+  return null;
+}
+
+function commitSelectionTransform(
+  selection: Exclude<SelectionTarget, null>,
+  start: { position: THREE.Vector3; rotationY: number },
+  end: THREE.Object3D
+): void {
+  const store = useKuboStore.getState();
+  const floor = getActiveFloor(store.project, store.activeFloorIndex);
+  const floorElevation = floor.elevation;
+  const scale = end.scale;
+  const startRotation = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    start.rotationY
+  );
+  const endRotation = new THREE.Quaternion().setFromEuler(end.rotation);
+  const transformWorld = (point: THREE.Vector3): THREE.Vector3 =>
+    point
+      .sub(start.position)
+      .applyQuaternion(startRotation.clone().invert())
+      .multiply(scale)
+      .applyQuaternion(endRotation)
+      .add(end.position);
+  const transformPlanPoint = (point: Point2D, y = start.position.y): Point2D => {
+    const transformed = transformWorld(new THREE.Vector3(point.x, y, point.y));
+    return { x: roundToMm(transformed.x), y: roundToMm(transformed.z) };
+  };
+  const safeScale = (value: number) => Math.max(0.05, Math.min(20, value));
+
+  if (selection.type === 'furniture') {
+    const item = (floor.furniture ?? []).find((entry) => entry.id === selection.id);
+    if (!item) return;
+    const transformed = transformWorld(
+      new THREE.Vector3(
+        item.position.x,
+        floorElevation + (item.elevationOffset ?? 0) + item.height / 2,
+        item.position.y
+      )
+    );
+    store.updateFurniture(item.id, {
+      position: { x: roundToMm(transformed.x), y: roundToMm(transformed.z) },
+      elevationOffset: roundToMm(transformed.y - floorElevation - (item.height * scale.y) / 2),
+      width: roundToMm(item.width * safeScale(scale.x)),
+      depth: roundToMm(item.depth * safeScale(scale.z)),
+      height: roundToMm(item.height * safeScale(scale.y)),
+      rotation: -end.rotation.y,
+    });
+    return;
+  }
+  if (selection.type === 'structure') {
+    const item = (floor.structures ?? []).find((entry) => entry.id === selection.id);
+    if (!item) return;
+    const transformed = transformWorld(
+      new THREE.Vector3(
+        item.position.x,
+        floorElevation + item.elevationOffset + item.height / 2,
+        item.position.y
+      )
+    );
+    const height = roundToMm(item.height * safeScale(scale.y));
+    store.updateStructure(item.id, {
+      position: { x: roundToMm(transformed.x), y: roundToMm(transformed.z) },
+      elevationOffset: roundToMm(transformed.y - floorElevation - height / 2),
+      width: roundToMm(item.width * safeScale(scale.x)),
+      depth: roundToMm(item.depth * safeScale(scale.z)),
+      height,
+      rotation: -end.rotation.y,
+    });
+    return;
+  }
+  if (selection.type === 'cable_tray') {
+    const item = (floor.cableTrays ?? []).find((entry) => entry.id === selection.id);
+    if (!item) return;
+    const points3D = getCableTrayPath3D(item).map((point) => {
+      const transformed = transformWorld(
+        new THREE.Vector3(point.x, floorElevation + point.z, point.y)
+      );
+      return {
+        x: roundToMm(transformed.x),
+        y: roundToMm(transformed.z),
+        z: roundToMm(Math.max(0.02, transformed.y - floorElevation)),
+      };
+    });
+    store.updateCableTray(item.id, {
+      points3D,
+      points: points3D.map(({ x, y }) => ({ x, y })),
+      elevation: points3D[0]?.z ?? item.elevation,
+      width: roundToMm(item.width * safeScale((scale.x + scale.z) / 2)),
+      height: roundToMm(item.height * safeScale(scale.y)),
+    });
+    return;
+  }
+  if (selection.type === 'pin') {
+    const item = floor.pins.find((entry) => entry.id === selection.id);
+    if (!item) return;
+    const transformed = transformWorld(
+      new THREE.Vector3(item.position.x, floorElevation + item.position.z, item.position.y)
+    );
+    store.updatePin(item.id, {
+      position: {
+        x: roundToMm(transformed.x),
+        y: roundToMm(transformed.z),
+        z: roundToMm(Math.max(0.02, transformed.y - floorElevation)),
+      },
+    });
+    return;
+  }
+  if (selection.type === 'wall') {
+    const item = floor.walls.find((entry) => entry.id === selection.id);
+    if (!item) return;
+    const transformedStart = transformPlanPoint(item.start, floorElevation);
+    const transformedEnd = transformPlanPoint(item.end, floorElevation);
+    store.updateWall(item.id, {
+      start: transformedStart,
+      end: transformedEnd,
+      height: roundToMm(item.height * safeScale(scale.y)),
+      thickness: roundToMm(item.thickness * safeScale(scale.z)),
+    });
+    return;
+  }
+  if (selection.type === 'opening') {
+    const item = floor.openings.find((entry) => entry.id === selection.id);
+    const wall = item ? floor.walls.find((entry) => entry.id === item.wallId) : undefined;
+    if (!item || !wall) return;
+    const angle = wallAngle(wall);
+    const currentCenter = {
+      x: wall.start.x + Math.cos(angle) * item.offsetFromStart,
+      y: wall.start.y + Math.sin(angle) * item.offsetFromStart,
+    };
+    const transformed = transformWorld(
+      new THREE.Vector3(
+        currentCenter.x,
+        floorElevation + item.sillHeight + item.height / 2,
+        currentCenter.y
+      )
+    );
+    const dx = wall.end.x - wall.start.x;
+    const dy = wall.end.y - wall.start.y;
+    const wallLengthSquared = dx * dx + dy * dy;
+    const offset = wallLengthSquared > 0
+      ? ((transformed.x - wall.start.x) * dx + (transformed.z - wall.start.y) * dy) /
+        Math.sqrt(wallLengthSquared)
+      : item.offsetFromStart;
+    store.updateOpening(item.id, {
+      offsetFromStart: roundToMm(Math.max(item.width / 2, Math.min(wallLength(wall) - item.width / 2, offset))),
+      sillHeight: roundToMm(Math.max(0, transformed.y - floorElevation - (item.height * scale.y) / 2)),
+      width: roundToMm(item.width * safeScale(scale.x)),
+      height: roundToMm(item.height * safeScale(scale.y)),
+    });
+    return;
+  }
+  if (selection.type === 'room') {
+    const item = floor.rooms.find((entry) => entry.id === selection.id);
+    if (!item) return;
+    store.updateRoom(item.id, {
+      polygon: item.polygon.map((point) => transformPlanPoint(point, floorElevation)),
+      ceilingHeight: roundToMm(
+        (item.ceilingHeight ?? floor.defaultCeilingHeight) * safeScale(scale.y)
+      ),
+    });
+    return;
+  }
+  if (selection.type === 'raised_floor') {
+    const item = (floor.raisedFloors ?? []).find((entry) => entry.id === selection.id);
+    if (!item) return;
+    store.updateRaisedFloor(item.id, {
+      polygon: item.polygon.map((point) => transformPlanPoint(point, floorElevation)),
+      height: roundToMm(item.height * safeScale(scale.y)),
+    });
+  }
 }
 
 function disposeObject3D(root: THREE.Object3D): void {
@@ -521,6 +915,9 @@ export const Viewport3D: React.FC = () => {
     showAllFloors3D,
     phaseFilter,
     activeTool,
+    activeCableTrayType,
+    setActiveCableTrayType,
+    addCableTray3D,
     activeFurniturePresetId,
     activeCustomModelId,
     furniturePlaceRotation,
@@ -580,6 +977,9 @@ export const Viewport3D: React.FC = () => {
       showAllFloors3D: s.showAllFloors3D,
       phaseFilter: s.phaseFilter,
       activeTool: s.activeTool,
+      activeCableTrayType: s.activeCableTrayType,
+      setActiveCableTrayType: s.setActiveCableTrayType,
+      addCableTray3D: s.addCableTray3D,
       activeFurniturePresetId: s.activeFurniturePresetId,
       activeCustomModelId: s.activeCustomModelId,
       furniturePlaceRotation: s.furniturePlaceRotation,
@@ -652,6 +1052,8 @@ export const Viewport3D: React.FC = () => {
   const previewGroupRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const transformControlsRef = useRef<TransformControls | null>(null);
+  const transformProxyRef = useRef<THREE.Object3D | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const shadowGroundRef = useRef<THREE.Mesh | null>(null);
@@ -666,6 +1068,8 @@ export const Viewport3D: React.FC = () => {
   const [snapKind, setSnapKind] = useState<'endpoint' | 'wall' | 'grid'>('grid');
   const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
   const [pinPreview, setPinPreview] = useState<Point3D | null>(null);
+  const [trayDraftPoints, setTrayDraftPoints] = useState<Point3D[]>([]);
+  const [trayDraftCoordinates, setTrayDraftCoordinates] = useState<Point3D>({ x: 0, y: 0, z: 2.3 });
   const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
   const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
   const [customModelVersion, setCustomModelVersion] = useState(0);
@@ -677,12 +1081,23 @@ export const Viewport3D: React.FC = () => {
   const [sectionCutHeight, setSectionCutHeight] = useState<number>(() =>
     Math.max(1.8, roundToMm(floor.defaultCeilingHeight - 0.35))
   );
-  const [walkEyeHeight, setWalkEyeHeight] = useState(1.65);
+  const [walkStartPicking, setWalkStartPicking] = useState(false);
+  const [walkDoorNotice, setWalkDoorNotice] = useState('');
+  const [transformMode, setTransformMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
 
   // Refs for GPU section clipping plane & 60fps interior walkthrough camera
   const sectionPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 100));
   const walkModeRef = useRef<boolean>(walkMode3D);
   walkModeRef.current = walkMode3D;
+  const walkStartPickingRef = useRef(walkStartPicking);
+  walkStartPickingRef.current = walkStartPicking;
+  const walkAvatarRef = useRef<WalkAvatarRig | null>(null);
+  const walkPositionRef = useRef({ x: 0, z: 0, floorY: floorElevation });
+  const walkCameraDistanceRef = useRef(4.2);
+  const openWalkDoorIdsRef = useRef(new Set<string>());
+  const walkMoveRef = useRef<(dx: number, dz: number) => void>(() => {});
+  const walkInteractRef = useRef<() => void>(() => {});
+  const startWalkAtRef = useRef<(point: Point2D) => void>(() => {});
   const walkEulerRef = useRef<{ yaw: number; pitch: number }>({ yaw: 0, pitch: 0 });
   const walkDragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
     active: false,
@@ -690,6 +1105,11 @@ export const Viewport3D: React.FC = () => {
     lastY: 0,
   });
   const walkKeysRef = useRef<Set<string>>(new Set());
+  const transformStartRef = useRef<{
+    selection: Exclude<SelectionTarget, null>;
+    position: THREE.Vector3;
+    rotationY: number;
+  } | null>(null);
 
   // Refs synced with latest state for WebGL DOM listeners & 60fps animation loop
   const labelWorldPosRef = useRef<THREE.Vector3 | null>(null);
@@ -719,6 +1139,9 @@ export const Viewport3D: React.FC = () => {
     floorElevation,
     phaseFilter,
     activeTool,
+    activeCableTrayType,
+    trayDraftPoints,
+    trayDraftElevation: trayDraftCoordinates.z,
     activeFurniturePresetId,
     activeCustomModelId,
     furniturePlaceRotation,
@@ -736,6 +1159,7 @@ export const Viewport3D: React.FC = () => {
     setSelection,
     setMobileSheetOpen,
     addWall,
+    addCableTray3D,
     addRectangularRoom,
     updateWall,
     pushHistorySnapshot,
@@ -759,6 +1183,9 @@ export const Viewport3D: React.FC = () => {
     floorElevation,
     phaseFilter,
     activeTool,
+    activeCableTrayType,
+    trayDraftPoints,
+    trayDraftElevation: trayDraftCoordinates.z,
     activeFurniturePresetId,
     activeCustomModelId,
     furniturePlaceRotation,
@@ -776,6 +1203,7 @@ export const Viewport3D: React.FC = () => {
     setSelection,
     setMobileSheetOpen,
     addWall,
+    addCableTray3D,
     addRectangularRoom,
     updateWall,
     pushHistorySnapshot,
@@ -808,6 +1236,7 @@ export const Viewport3D: React.FC = () => {
     setMeasurePts(null);
     setOpeningPreview(null);
     setPinPreview(null);
+    setTrayDraftPoints([]);
     setFloatingBadge(null);
     labelWorldPosRef.current = null;
   }, []);
@@ -901,6 +1330,44 @@ export const Viewport3D: React.FC = () => {
     controls.target.set(0, 1.0, 0);
     controlsRef.current = controls;
 
+    const transformProxy = new THREE.Object3D();
+    scene.add(transformProxy);
+    transformProxyRef.current = transformProxy;
+    const transformControls = new TransformControls(camera, renderer.domElement);
+    const transformHelper = transformControls.getHelper();
+    scene.add(transformHelper);
+    transformControls.attach(transformProxy);
+    transformControls.enabled = false;
+    transformControlsRef.current = transformControls;
+    transformControls.addEventListener('dragging-changed', (event) => {
+      controls.enabled = !event.value && !walkModeRef.current;
+      if (event.value) {
+        const selected = latestRef.current.selection;
+        if (selected) {
+          transformStartRef.current = {
+            selection: selected,
+            position: transformProxy.position.clone(),
+            rotationY: transformProxy.rotation.y,
+          };
+        }
+        return;
+      }
+
+      const start = transformStartRef.current;
+      transformStartRef.current = null;
+      if (
+        start &&
+        latestRef.current.selection?.type === start.selection.type &&
+        latestRef.current.selection.id === start.selection.id
+      ) {
+        commitSelectionTransform(
+          start.selection,
+          { position: start.position, rotationY: start.rotationY },
+          transformProxy
+        );
+      }
+    });
+
     // Architectural Studio Lighting (bright bounce light so undersides of ceilings & room interiors look crisp)
     const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, 1.08);
     scene.add(hemiLight);
@@ -952,6 +1419,10 @@ export const Viewport3D: React.FC = () => {
     scene.add(modelGroup);
     modelGroupRef.current = modelGroup;
 
+    const walkAvatar = createWalkAvatar();
+    scene.add(walkAvatar.root);
+    walkAvatarRef.current = walkAvatar;
+
     const handlesGroup = new THREE.Group();
     scene.add(handlesGroup);
     handlesGroupRef.current = handlesGroup;
@@ -981,6 +1452,29 @@ export const Viewport3D: React.FC = () => {
       if (!intersected) return null;
       if (Math.hypot(hitVec.x, hitVec.z) > 120) return null;
       return { x: hitVec.x, y: hitVec.z };
+    };
+
+    const raycastTrayPoint = (
+      clientX: number,
+      clientY: number,
+      fallbackHeight: number
+    ): Point3D | null => {
+      if (!setRayFromClient(clientX, clientY)) return null;
+      const state = latestRef.current;
+      const surfaceHit = raycaster.intersectObjects(modelGroup.children, true)[0];
+      if (surfaceHit) {
+        return {
+          x: roundToMm(surfaceHit.point.x),
+          y: roundToMm(surfaceHit.point.z),
+          z: roundToMm(Math.max(0.02, surfaceHit.point.y - state.floorElevation)),
+        };
+      }
+
+      const height = Math.max(0.02, fallbackHeight);
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(state.floorElevation + height));
+      if (!raycaster.ray.intersectPlane(plane, hitVec)) return null;
+      if (Math.hypot(hitVec.x, hitVec.z) > 120) return null;
+      return { x: roundToMm(hitVec.x), y: roundToMm(hitVec.z), z: roundToMm(height) };
     };
 
     const raycastOpening = (clientX: number, clientY: number, type: 'door' | 'window'): OpeningSnapPreview | null => {
@@ -1114,11 +1608,28 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
+      if (walkStartPickingRef.current) {
+        pointerStartedOnCanvas = true;
+        downPos = { x: e.clientX, y: e.clientY };
+        downButton = e.button;
+        return;
+      }
+
+      const state = latestRef.current;
+      if (
+        state.activeTool === 'select' &&
+        transformControls.enabled &&
+        setRayFromClient(e.clientX, e.clientY) &&
+        raycaster.intersectObject(transformHelper, true).length > 0
+      ) {
+        pointerStartedOnCanvas = false;
+        downButton = -1;
+        return;
+      }
+
       pointerStartedOnCanvas = true;
       downPos = { x: e.clientX, y: e.clientY };
       downButton = e.button;
-
-      const state = latestRef.current;
 
       if (e.button === 0 && state.activeTool === 'select') {
         if (handlesGroup.children.length > 0 && setRayFromClient(e.clientX, e.clientY)) {
@@ -1396,6 +1907,12 @@ export const Viewport3D: React.FC = () => {
         return;
       }
 
+      if (state.activeTool === 'cable_tray') {
+        const point = raycastTrayPoint(e.clientX, e.clientY, state.trayDraftElevation);
+        setCursor3D(point ? new THREE.Vector3(point.x, state.floorElevation + point.z, point.y) : null);
+        return;
+      }
+
       // 6. Pin 3D hover
       if (state.activeTool === 'pin') {
         const pos = raycastPin(e.clientX, e.clientY);
@@ -1451,6 +1968,18 @@ export const Viewport3D: React.FC = () => {
       const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
       const state = latestRef.current;
 
+      if (walkStartPickingRef.current) {
+        if (button === 2 && moved < 6) {
+          setWalkStartPicking(false);
+          return;
+        }
+        if (button !== 0 || moved > 6) return;
+        const point = raycastGround(e.clientX, e.clientY);
+        if (point) startWalkAtRef.current(point);
+        else state.showToast('Hãy chọn điểm xuất phát trên mặt sàn 3D.');
+        return;
+      }
+
       // Right-click tap cancels active drafting chain
       if (button === 2 && moved < 6) {
         setDrawStart(null);
@@ -1498,6 +2027,16 @@ export const Viewport3D: React.FC = () => {
           }
         }
         state.setSelection(null);
+        return;
+      }
+
+      if (state.activeTool === 'cable_tray') {
+        const point = raycastTrayPoint(e.clientX, e.clientY, state.trayDraftElevation);
+        if (point) {
+          setTrayDraftPoints((current) => [...current, point]);
+          setTrayDraftCoordinates(point);
+          setCursor3D(new THREE.Vector3(point.x, state.floorElevation + point.z, point.y));
+        }
         return;
       }
 
@@ -1635,8 +2174,7 @@ export const Viewport3D: React.FC = () => {
       e.stopPropagation();
       const step = e.deltaY < 0 ? 0.55 : -0.55;
       const yaw = walkEulerRef.current.yaw;
-      camera.position.x += -Math.sin(yaw) * step;
-      camera.position.z += -Math.cos(yaw) * step;
+      walkMoveRef.current(-Math.sin(yaw) * step, -Math.cos(yaw) * step);
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
@@ -1683,29 +2221,46 @@ export const Viewport3D: React.FC = () => {
 
         let fwd = 0;
         let strafe = 0;
-        let lift = 0;
         if (keys.has('w') || keys.has('arrowup')) fwd += 1;
         if (keys.has('s') || keys.has('arrowdown')) fwd -= 1;
         if (keys.has('d') || keys.has('arrowright')) strafe += 1;
         if (keys.has('a') || keys.has('arrowleft')) strafe -= 1;
-        if (keys.has('e') || keys.has('pageup')) lift += 1;
-        if (keys.has('q') || keys.has('pagedown')) lift -= 1;
 
         if (fwd !== 0 || strafe !== 0) {
           const norm = Math.hypot(fwd, strafe);
           const nf = fwd / norm;
           const ns = strafe / norm;
-          camera.position.x += (fx * nf + rx * ns) * speed * dt;
-          camera.position.z += (fz * nf + rz * ns) * speed * dt;
-        }
-        if (lift !== 0) {
-          const minEye = latestRef.current.floorElevation + 0.5;
-          const maxEye = latestRef.current.floorElevation + 16.0;
-          camera.position.y = Math.max(minEye, Math.min(maxEye, camera.position.y + lift * 2.2 * dt));
+          walkMoveRef.current(
+            (fx * nf + rx * ns) * speed * dt,
+            (fz * nf + rz * ns) * speed * dt
+          );
         }
 
-        camera.rotation.order = 'YXZ';
-        camera.rotation.set(walkEulerRef.current.pitch, walkEulerRef.current.yaw, 0);
+        const walkPosition = walkPositionRef.current;
+        const avatar = walkAvatarRef.current;
+        if (avatar) {
+          avatar.root.visible = true;
+          avatar.root.position.set(walkPosition.x, walkPosition.floorY, walkPosition.z);
+          avatar.root.rotation.y = yaw;
+          const stride = fwd || strafe ? Math.sin(nowMs * 0.013) * 0.52 : 0;
+          avatar.leftLeg.rotation.x = stride;
+          avatar.rightLeg.rotation.x = -stride;
+          avatar.leftArm.rotation.x = -stride * 0.72;
+          avatar.rightArm.rotation.x = stride * 0.72;
+        }
+
+        updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
+        const backDistance = walkCameraDistanceRef.current;
+        camera.position.set(
+          walkPosition.x + Math.sin(yaw) * backDistance,
+          walkPosition.floorY + 2.25 + Math.max(-0.75, Math.min(0.75, Math.tan(walkEulerRef.current.pitch) * 0.8)),
+          walkPosition.z + Math.cos(yaw) * backDistance
+        );
+        camera.lookAt(
+          walkPosition.x - Math.sin(yaw) * 0.7,
+          walkPosition.floorY + 1.35 + Math.max(-1.5, Math.min(1.5, Math.tan(walkEulerRef.current.pitch) * 2.2)),
+          walkPosition.z - Math.cos(yaw) * 0.7
+        );
       } else {
         controls.update();
       }
@@ -1762,6 +2317,16 @@ export const Viewport3D: React.FC = () => {
       groundMat.dispose();
       dirLight.shadow.map?.dispose();
       controls.dispose();
+      transformControls.detach();
+      transformControls.dispose();
+      scene.remove(transformHelper);
+      scene.remove(transformProxy);
+      transformControlsRef.current = null;
+      transformProxyRef.current = null;
+      scene.remove(walkAvatar.root);
+      disposeObject3D(walkAvatar.root);
+      walkAvatarRef.current = null;
+      openWalkDoorIdsRef.current.clear();
       renderer.dispose();
       renderer.forceContextLoss();
       if (renderer.domElement.parentNode === container) {
@@ -1812,6 +2377,7 @@ export const Viewport3D: React.FC = () => {
   useEffect(() => {
     if (!walkMode3D) {
       walkKeysRef.current.clear();
+      if (walkAvatarRef.current) walkAvatarRef.current.root.visible = false;
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1820,7 +2386,12 @@ export const Viewport3D: React.FC = () => {
         return;
       }
       const k = e.key.toLowerCase();
-      if (['w', 'a', 's', 'd', 'q', 'e', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'pageup', 'pagedown'].includes(k)) {
+      if (k === 'e') {
+        e.preventDefault();
+        walkInteractRef.current();
+        return;
+      }
+      if (['w', 'a', 's', 'd', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
         e.preventDefault();
         walkKeysRef.current.add(k);
       }
@@ -1839,6 +2410,36 @@ export const Viewport3D: React.FC = () => {
       walkKeysRef.current.clear();
     };
   }, [walkMode3D]);
+
+  useEffect(() => {
+    const transformControls = transformControlsRef.current;
+    const proxy = transformProxyRef.current;
+    if (!transformControls || !proxy) return;
+    const frame = getSelectionTransformFrame(floor, selection, floorElevation);
+    if (!selection || activeTool !== 'select' || walkMode3D || !frame) {
+      transformControls.detach();
+      transformControls.enabled = false;
+      return;
+    }
+
+    const unsupportedMode =
+      (transformMode === 'rotate' &&
+        (selection.type === 'opening' || selection.type === 'pin')) ||
+      (transformMode === 'scale' && selection.type === 'pin');
+    const mode = unsupportedMode ? 'translate' : transformMode;
+    if (unsupportedMode) setTransformMode(mode);
+
+    proxy.position.copy(frame.position);
+    proxy.rotation.set(0, frame.rotationY, 0);
+    proxy.scale.set(1, 1, 1);
+    transformControls.attach(proxy);
+    transformControls.setMode(mode);
+    transformControls.setSpace('local');
+    transformControls.enabled = true;
+    transformControls.showX = mode !== 'rotate';
+    transformControls.showY = true;
+    transformControls.showZ = mode !== 'rotate';
+  }, [activeTool, floor, floorElevation, selection, transformMode, walkMode3D]);
 
   // Apply GPU Horizontal Section Clipping Plane for slicing roofs/ceilings at any elevation
   useEffect(() => {
@@ -2070,6 +2671,34 @@ export const Viewport3D: React.FC = () => {
     preview.position.y = floorElevation;
 
     if (draggingHandleRef.current || draggingFurnitureRef.current || draggingStructureRef.current) return;
+
+    if (activeTool === 'cable_tray') {
+      const path = [...trayDraftPoints];
+      if (cursor3D) {
+        path.push({
+          x: cursor3D.x,
+          y: cursor3D.z,
+          z: cursor3D.y - floorElevation,
+        });
+      }
+      if (path.length > 0) {
+        const points = path.map((point) => new THREE.Vector3(point.x, point.z, point.y));
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 2 })
+        );
+        preview.add(line);
+        path.slice(0, trayDraftPoints.length).forEach((point) => {
+          const marker = new THREE.Mesh(
+            new THREE.SphereGeometry(0.055, 10, 8),
+            new THREE.MeshBasicMaterial({ color: 0x34d399 })
+          );
+          marker.position.set(point.x, point.z, point.y);
+          preview.add(marker);
+        });
+      }
+      return;
+    }
 
     const ceilingH = floor.defaultCeilingHeight;
     const drawWallH = defaultDrawWallHeight ?? ceilingH;
@@ -2470,6 +3099,7 @@ export const Viewport3D: React.FC = () => {
     dragOverCustomModelId,
     project.customModels,
     customModelVersion,
+    trayDraftPoints,
     cursor2D,
     cursor3D,
     snapKind,
@@ -2598,58 +3228,153 @@ export const Viewport3D: React.FC = () => {
     [computeSceneBounds, floorElevation, setWalkMode3D]
   );
 
+  const teleportWalkToPoint = useCallback(
+    (point: Point2D) => {
+      const room = floor.rooms.find((item) => isPointInsidePolygon(point, item.polygon));
+      if (floor.rooms.length > 0 && !room) {
+        useKuboStore.getState().showToast('Chọn điểm nằm bên trong một phòng.');
+        return;
+      }
+      const floorY = floorElevation + (room?.raisedFloorHeight ?? 0);
+      if (room) {
+        const xs = room.polygon.map((vertex) => vertex.x);
+        const ys = room.polygon.map((vertex) => vertex.y);
+        walkCameraDistanceRef.current = Math.max(
+          2,
+          Math.min(4.2, Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) * 0.75)
+        );
+      } else {
+        walkCameraDistanceRef.current = 4.2;
+      }
+      walkPositionRef.current = { x: point.x, z: point.y, floorY };
+      walkEulerRef.current = { yaw: 0, pitch: 0.06 };
+      setWalkDoorNotice('Nhấn E khi đứng gần cửa để mở hoặc đóng.');
+      setWalkStartPicking(false);
+      setWalkMode3D(true);
+      const avatar = walkAvatarRef.current;
+      if (avatar) {
+        avatar.root.visible = true;
+        avatar.root.position.set(point.x, floorY, point.y);
+      }
+      const camera = cameraRef.current;
+      if (camera) {
+        camera.position.set(
+          point.x,
+          floorY + 2.25,
+          point.y + walkCameraDistanceRef.current
+        );
+      }
+    },
+    [floor.rooms, floorElevation, setWalkMode3D]
+  );
+  startWalkAtRef.current = teleportWalkToPoint;
+
   const teleportWalkToRoom = useCallback(
     (roomId?: string) => {
-      const cam = cameraRef.current;
-      if (!cam) return;
-      let spawnX = 0;
-      let spawnZ = 0;
-      let safeEye = 1.65;
-
       const targetRoom =
-        (roomId ? floor.rooms.find((r) => r.id === roomId) : undefined) ??
-        (selection?.type === 'room' ? floor.rooms.find((r) => r.id === selection.id) : undefined) ??
+        (roomId ? floor.rooms.find((room) => room.id === roomId) : undefined) ??
+        (selection?.type === 'room' ? floor.rooms.find((room) => room.id === selection.id) : undefined) ??
         (floor.rooms.length > 0
           ? [...floor.rooms].sort((a, b) => polygonArea(b.polygon) - polygonArea(a.polygon))[0]
           : undefined);
+      if (targetRoom?.polygon.length) {
+        const center = polygonCentroid(targetRoom.polygon);
+        teleportWalkToPoint(center);
+        return;
+      }
+      const bounds = computeSceneBounds();
+      teleportWalkToPoint({ x: bounds.cx, y: bounds.cz });
+    },
+    [floor.rooms, selection, computeSceneBounds, teleportWalkToPoint]
+  );
 
-      if (targetRoom && targetRoom.polygon.length >= 3) {
-        const c = polygonCentroid(targetRoom.polygon);
-        spawnX = c.x;
-        spawnZ = c.y;
-        const roomH = targetRoom.ceilingHeight ?? floor.defaultCeilingHeight;
-        safeEye = Math.min(1.65, Math.max(1.1, roomH - 0.65));
+  const tryMoveWalk = useCallback(
+    (dx: number, dz: number) => {
+      const position = walkPositionRef.current;
+      const radius = 0.23;
+      const isBlocked = (x: number, z: number) => {
+        for (const wall of floor.walls) {
+          if (wall.phase === 'demolish' || wall.height < 1.75) continue;
+          const vx = wall.end.x - wall.start.x;
+          const vz = wall.end.y - wall.start.y;
+          const lengthSquared = vx * vx + vz * vz;
+          if (lengthSquared < 1e-8) continue;
+          const t = Math.max(
+            0,
+            Math.min(1, ((x - wall.start.x) * vx + (z - wall.start.y) * vz) / lengthSquared)
+          );
+          const nearestX = wall.start.x + t * vx;
+          const nearestZ = wall.start.y + t * vz;
+          if (Math.hypot(x - nearestX, z - nearestZ) >= radius + wall.thickness / 2) continue;
+          const offset = t * Math.sqrt(lengthSquared);
+          const passable = floor.openings.some((opening) => {
+            if (opening.wallId !== wall.id) return false;
+            const withinOpening = Math.abs(offset - opening.offsetFromStart) <= opening.width / 2 - radius;
+            return (
+              withinOpening &&
+              (opening.type === 'arch' ||
+                opening.variant === 'arch' ||
+                (opening.type === 'door' && openWalkDoorIdsRef.current.has(opening.id)))
+            );
+          });
+          if (!passable) return true;
+        }
+        return false;
+      };
+
+      const nextX = position.x + dx;
+      const nextZ = position.z + dz;
+      if (!isBlocked(nextX, nextZ)) {
+        position.x = nextX;
+        position.z = nextZ;
       } else {
-        const bounds = computeSceneBounds();
-        spawnX = bounds.cx;
-        spawnZ = bounds.cz;
-      }
-
-      cam.position.set(spawnX, floorElevation + safeEye, spawnZ);
-      walkEulerRef.current = { yaw: 0, pitch: 0.06 };
-      setWalkEyeHeight(roundToMm(safeEye));
-      setWalkMode3D(true);
-    },
-    [floor.rooms, floor.defaultCeilingHeight, selection, computeSceneBounds, floorElevation, setWalkMode3D]
-  );
-
-  const stepWalkCamera = useCallback(
-    (fwd: number, strafe: number, lift = 0) => {
-      const cam = cameraRef.current;
-      if (!cam) return;
-      const yaw = walkEulerRef.current.yaw;
-      cam.position.x += (-Math.sin(yaw) * fwd + Math.cos(yaw) * strafe);
-      cam.position.z += (-Math.cos(yaw) * fwd - Math.sin(yaw) * strafe);
-      if (lift !== 0) {
-        const minEye = floorElevation + 0.5;
-        const maxEye = floorElevation + 16.0;
-        const nextY = Math.max(minEye, Math.min(maxEye, cam.position.y + lift));
-        cam.position.y = nextY;
-        setWalkEyeHeight(roundToMm(nextY - floorElevation));
+        if (!isBlocked(nextX, position.z)) position.x = nextX;
+        if (!isBlocked(position.x, nextZ)) position.z = nextZ;
       }
     },
-    [floorElevation]
+    [floor.walls, floor.openings]
   );
+  walkMoveRef.current = tryMoveWalk;
+
+  const toggleNearestWalkDoor = useCallback(() => {
+    const position = walkPositionRef.current;
+    let nearest: { id: string; label: string; distance: number } | null = null;
+    for (const opening of floor.openings) {
+      if (opening.type !== 'door' || opening.variant === 'arch') continue;
+      const wall = floor.walls.find((item) => item.id === opening.wallId);
+      if (!wall) continue;
+      const angle = wallAngle(wall);
+      const x = wall.start.x + Math.cos(angle) * opening.offsetFromStart;
+      const z = wall.start.y + Math.sin(angle) * opening.offsetFromStart;
+      const distance = Math.hypot(position.x - x, position.z - z);
+      if (distance < (nearest?.distance ?? 2.1)) {
+        nearest = {
+          id: opening.id,
+          label: opening.label ?? getDoorPreset(opening.variant).shortName,
+          distance,
+        };
+      }
+    }
+    if (!nearest) {
+      setWalkDoorNotice('Không có cửa thao tác gần đây • đến gần cửa rồi nhấn E.');
+      return;
+    }
+
+    const door = nearest as { id: string; label: string; distance: number };
+    const isOpen = openWalkDoorIdsRef.current.has(door.id);
+    if (isOpen) openWalkDoorIdsRef.current.delete(door.id);
+    else openWalkDoorIdsRef.current.add(door.id);
+    setWalkDoorNotice(`${isOpen ? 'Đang đóng' : 'Đang mở'} ${door.label}`);
+  }, [floor.openings, floor.walls]);
+  walkInteractRef.current = toggleNearestWalkDoor;
+
+  const stepWalkCamera = useCallback((forward: number, strafe: number) => {
+    const yaw = walkEulerRef.current.yaw;
+    walkMoveRef.current(
+      -Math.sin(yaw) * forward + Math.cos(yaw) * strafe,
+      -Math.cos(yaw) * forward - Math.sin(yaw) * strafe
+    );
+  }, []);
 
   useEffect(() => {
     if (cameraFitNonce === 0) return;
@@ -2657,7 +3382,9 @@ export const Viewport3D: React.FC = () => {
   }, [cameraFitNonce, setCameraPreset]);
 
   const statusText = walkMode3D
-    ? 'Đi bộ bên trong 3D • Kéo chuột để nhìn 360° (kể cả ngước lên xem trần) • WASD / Cuộn chuột di chuyển'
+    ? 'Đi bộ góc nhìn thứ ba • WASD để di chuyển, kéo chuột để đổi hướng • E để mở/đóng cửa'
+    : walkStartPicking
+      ? 'Chọn vị trí xuất phát trên mặt sàn trong phòng 3D hoặc chọn nhanh một phòng'
     : activeTool === 'wall'
       ? drawStart
         ? 'Chạm điểm tiếp theo trên sàn 3D để nối tường (Esc / chuột phải để dừng)'
@@ -2674,6 +3401,8 @@ export const Viewport3D: React.FC = () => {
               ? 'Chạm 2 điểm bất kỳ trên sàn hoặc tường 3D để đo khoảng cách'
               : activeTool === 'pin'
                 ? 'Chạm lên tường hoặc sàn 3D để gắn Ghim đúng cao độ'
+                : activeTool === 'cable_tray'
+                  ? 'Nhấp lên sàn/tường để lấy điểm 3D hoặc nhập XYZ; hoàn tất tuyến bằng nút trên'
                 : activeTool === 'furniture'
                   ? 'Chạm sàn 3D để đặt Nội thất hoặc kéo-thả từ Thư viện • Space xoay 90°'
                   : activeTool === 'structure'
@@ -2698,6 +3427,7 @@ export const Viewport3D: React.FC = () => {
             activeTool === 'room' ||
             activeTool === 'measure' ||
             activeTool === 'pin' ||
+            activeTool === 'cable_tray' ||
             activeTool === 'furniture' ||
             activeTool === 'structure'
           ? 'cursor-crosshair'
@@ -2885,6 +3615,84 @@ export const Viewport3D: React.FC = () => {
           </div>
         )}
 
+        {activeTool === 'cable_tray' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 rounded-xl p-1.5 shadow-md max-w-full">
+            {CABLE_TRAY_PRESETS.map((preset) => (
+              <button
+                key={preset.type}
+                type="button"
+                onClick={() => setActiveCableTrayType(preset.type, false)}
+                className={`h-6 px-2 rounded-md text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
+                  activeCableTrayType === preset.type
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-ink-secondary hover:bg-surface-elevated'
+                }`}
+              >
+                {preset.shortName}
+              </button>
+            ))}
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <label key={axis} className="flex items-center gap-1 text-[10px] text-ink-muted">
+                {axis.toUpperCase()}
+                <input
+                  type="number"
+                  step={0.1}
+                  value={trayDraftCoordinates[axis]}
+                  onChange={(event) =>
+                    setTrayDraftCoordinates((point) => ({
+                      ...point,
+                      [axis]:
+                        axis === 'z'
+                          ? Math.max(0.02, Number(event.currentTarget.value) || 0.02)
+                          : Number(event.currentTarget.value) || 0,
+                    }))
+                  }
+                  className="w-16 h-6 px-1 rounded border border-surface-border bg-surface-elevated text-[10px] font-mono text-ink-primary"
+                />
+              </label>
+            ))}
+            <button
+              type="button"
+              onClick={() => setTrayDraftPoints((points) => [...points, { ...trayDraftCoordinates }])}
+              className="h-6 px-2 rounded bg-surface-elevated border border-surface-border text-[10px] font-semibold text-ink-primary cursor-pointer"
+            >
+              + XYZ
+            </button>
+            <span className="text-[10px] text-ink-muted">
+              {trayDraftPoints.length} điểm • nhấp mặt sàn/tường hoặc nhập XYZ
+            </span>
+            {trayDraftPoints.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTrayDraftPoints((points) => points.slice(0, -1))}
+                className="h-6 px-2 rounded bg-surface-elevated border border-surface-border text-[10px] font-semibold text-ink-secondary cursor-pointer"
+              >
+                Lùi điểm
+              </button>
+            )}
+            {trayDraftPoints.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  addCableTray3D(trayDraftPoints);
+                  setTrayDraftPoints([]);
+                }}
+                className="h-6 px-2.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+              >
+                <Check className="w-3 h-3 inline mr-1" />
+                Hoàn tất tuyến
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTrayDraftPoints([])}
+              className="h-6 px-2 rounded bg-rose-500/15 text-rose-500 text-[10px] font-semibold cursor-pointer"
+            >
+              Hủy
+            </button>
+          </div>
+        )}
+
         {/* Inline Quick Picker for 3D Structural Elements */}
         {activeTool === 'structure' && (
           <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-sm border border-surface-border rounded-lg p-0.5 shadow-sm">
@@ -2919,6 +3727,37 @@ export const Viewport3D: React.FC = () => {
             )}
           </div>
         )}
+
+        {activeTool === 'select' &&
+          selection &&
+          getSelectionTransformFrame(floor, selection, floorElevation) && (
+            <div className="pointer-events-auto flex items-center gap-1 bg-surface-panel/95 backdrop-blur-md border border-brand-500/45 rounded-lg p-1 shadow-md">
+              {(
+                [
+                  { id: 'translate', label: 'Di chuyển' },
+                  { id: 'rotate', label: 'Xoay' },
+                  { id: 'scale', label: 'Kích thước' },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  disabled={
+                    (mode.id === 'rotate' && (selection.type === 'opening' || selection.type === 'pin')) ||
+                    (mode.id === 'scale' && selection.type === 'pin')
+                  }
+                  onClick={() => setTransformMode(mode.id)}
+                  className={`h-6 px-2 rounded-md text-[10px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    transformMode === mode.id
+                      ? 'bg-brand-600 text-white'
+                      : 'text-ink-secondary hover:bg-surface-elevated'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          )}
 
         {(activeTool === 'structure' || selection?.type === 'structure') && (
           <button
@@ -2987,13 +3826,36 @@ export const Viewport3D: React.FC = () => {
         )}
       </div>
 
+      {walkStartPicking && !walkMode3D && (
+        <div className="absolute bottom-16 md:bottom-18 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-2xl bg-slate-950/92 backdrop-blur-md border border-emerald-500/60 text-white shadow-kubo-float">
+          <span className="text-xs font-semibold">Chọn điểm xuất phát trên sàn 3D:</span>
+          {floor.rooms.map((room) => (
+            <button
+              key={room.id}
+              type="button"
+              onClick={() => teleportWalkToRoom(room.id)}
+              className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-semibold cursor-pointer"
+            >
+              {room.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setWalkStartPicking(false)}
+            className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-[11px] font-bold cursor-pointer"
+          >
+            Hủy
+          </button>
+        </div>
+      )}
+
       {/* Floating Interior Walk Mode HUD & Room Teleport Bar */}
       {walkMode3D && (
         <div className="absolute bottom-16 md:bottom-18 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-slate-950/90 backdrop-blur-md border border-emerald-500/50 text-white shadow-kubo-float">
           <div className="flex items-center gap-1 pr-1.5 border-r border-white/15">
             <button
               type="button"
-              onClick={() => stepWalkCamera(0.85, 0, 0)}
+              onClick={() => stepWalkCamera(0.85, 0)}
               title="Đi tới (W / ↑)"
               className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
             >
@@ -3001,7 +3863,7 @@ export const Viewport3D: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => stepWalkCamera(-0.85, 0, 0)}
+              onClick={() => stepWalkCamera(-0.85, 0)}
               title="Đi lùi (S / ↓)"
               className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
             >
@@ -3009,7 +3871,7 @@ export const Viewport3D: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => stepWalkCamera(0, -0.85, 0)}
+              onClick={() => stepWalkCamera(0, -0.85)}
               title="Sang trái (A / ←)"
               className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
             >
@@ -3017,7 +3879,7 @@ export const Viewport3D: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => stepWalkCamera(0, 0.85, 0)}
+              onClick={() => stepWalkCamera(0, 0.85)}
               title="Sang phải (D / →)"
               className="h-7 px-2 rounded-lg bg-white/10 hover:bg-emerald-600 text-[11px] font-mono font-bold cursor-pointer"
             >
@@ -3025,24 +3887,17 @@ export const Viewport3D: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => stepWalkCamera(0, 0, 0.45)}
-              title="Nâng tầm mắt lên cao (E)"
-              className="h-7 px-1.5 rounded-lg bg-white/10 hover:bg-sky-600 text-[10px] font-mono font-semibold cursor-pointer"
+              onClick={toggleNearestWalkDoor}
+              title="Mở hoặc đóng cửa ở gần nhân vật (E)"
+              className="h-7 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-[10px] font-semibold cursor-pointer"
             >
-              +Cao
-            </button>
-            <button
-              type="button"
-              onClick={() => stepWalkCamera(0, 0, -0.45)}
-              title="Hạ tầm mắt xuống (Q)"
-              className="h-7 px-1.5 rounded-lg bg-white/10 hover:bg-sky-600 text-[10px] font-mono font-semibold cursor-pointer"
-            >
-              -Thấp
+              E · Cửa
             </button>
             <span className="text-[10px] font-mono text-emerald-300 px-1 hidden sm:inline">
-              Z:{walkEyeHeight.toFixed(1)}m
+              Người mẫu 3D
             </span>
           </div>
+          {walkDoorNotice && <span className="text-[10px] text-emerald-200">{walkDoorNotice}</span>}
 
           {floor.rooms.length > 0 && (
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-[340px]">
@@ -3215,10 +4070,11 @@ export const Viewport3D: React.FC = () => {
                 setCameraPreset('iso');
               } else {
                 setSectionCutEnabled(false);
-                teleportWalkToRoom();
+                setWalkStartPicking(true);
+                setWalkDoorNotice('');
               }
             }}
-            title="Đi bộ bên trong mô hình 3D (nhìn 360° kể cả ngước lên xem trần, di chuyển bằng WASD / kéo chuột)"
+            title="Chọn vị trí xuất phát để đi bộ góc nhìn thứ ba trong mô hình 3D"
             className={`h-8 px-2 @min-[480px]:px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-all active:scale-95 ${
               walkMode3D
                 ? 'bg-emerald-600 text-white shadow-sm'

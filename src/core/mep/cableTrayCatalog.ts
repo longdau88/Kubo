@@ -1,4 +1,4 @@
-import type { CableTrayElement, CableTrayType } from '../schema/kuboSchema';
+import type { CableTrayElement, CableTrayType, Point3D } from '../schema/kuboSchema';
 import { distance2D } from '../geometry/geometryEngine';
 
 export interface CableTrayPreset {
@@ -87,7 +87,26 @@ export function getCableTrayPreset(type: CableTrayType): CableTrayPreset {
   return CABLE_TRAY_PRESETS.find((p) => p.type === type) ?? CABLE_TRAY_PRESETS[0];
 }
 
-export function cableTrayLengthMeters(tray: Pick<CableTrayElement, 'points'>): number {
+type CableTrayPathSource = Pick<CableTrayElement, 'points'> &
+  Partial<Pick<CableTrayElement, 'points3D' | 'elevation'>>;
+
+export function getCableTrayPath3D(tray: CableTrayPathSource): Point3D[] {
+  if (tray.points3D && tray.points3D.length >= 2) {
+    return tray.points3D;
+  }
+  return tray.points.map((point) => ({ ...point, z: tray.elevation ?? 0 }));
+}
+
+export function cableTrayLengthMeters(tray: CableTrayPathSource): number {
+  if (tray.points3D && tray.points3D.length >= 2) {
+    let total = 0;
+    for (let i = 0; i < tray.points3D.length - 1; i++) {
+      const a = tray.points3D[i];
+      const b = tray.points3D[i + 1];
+      total += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    }
+    return Math.round(total * 100) / 100;
+  }
   if (!tray.points || tray.points.length < 2) return 0;
   let total = 0;
   for (let i = 0; i < tray.points.length - 1; i++) {

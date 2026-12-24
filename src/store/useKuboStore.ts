@@ -480,7 +480,7 @@ function loadWorkspaceSession(): PersistedWorkspaceSession | null {
       activeZoneId: safeZoneId,
       viewMode: safeViewMode,
       rightTab: safeRightTab,
-      rightPanelOpen: typeof parsed.rightPanelOpen === 'boolean' ? parsed.rightPanelOpen : true,
+      rightPanelOpen: false,
       boqScope: safeBoqScope,
       phaseFilter: safePhaseFilter,
       defaultDrawPhase: safeDefaultDrawPhase,
@@ -537,7 +537,7 @@ function buildWorkspaceSessionPayload(state: KuboStoreState): PersistedWorkspace
     activeZoneId: state.activeZoneId,
     viewMode: state.viewMode,
     rightTab: state.rightTab,
-    rightPanelOpen: state.rightPanelOpen,
+    rightPanelOpen: false,
     boqScope: state.boqScope,
     phaseFilter: state.phaseFilter,
     defaultDrawPhase: state.defaultDrawPhase,
@@ -898,6 +898,7 @@ interface KuboStoreState {
       Pick<
         RoomSpace,
         | 'name'
+        | 'polygon'
         | 'floorMaterialId'
         | 'ceilingType'
         | 'ceilingHeight'
@@ -934,6 +935,7 @@ interface KuboStoreState {
   activeCableTrayType: CableTrayType;
   setActiveCableTrayType: (type: CableTrayType, activateTool?: boolean) => void;
   addCableTray: (points: Point2D[], type?: CableTrayType) => CableTrayElement | null;
+  addCableTray3D: (points: Point3D[], type?: CableTrayType) => CableTrayElement | null;
   updateCableTray: (id: string, patch: Partial<CableTrayElement>, options?: { skipHistory?: boolean }) => void;
   addCableTrayDrop: (trayId: string, position: Point2D, targetElevation?: number) => CableTrayDrop | null;
   deleteCableTrayDrop: (trayId: string, dropId: string) => void;
@@ -1173,7 +1175,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     materialTakeoffModalOpen: false,
     showTcvn9250Overlay: restoredSession?.showTcvn9250Overlay ?? false,
     projectModalMode: restoredSession?.projectModalMode ?? null,
-    rightPanelOpen: restoredSession?.rightPanelOpen ?? true,
+    rightPanelOpen: false,
     mobileSheetOpen: false,
     past: [],
     future: [],
@@ -2610,11 +2612,82 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       return newTray;
     },
 
+    addCableTray3D: (points, type) => {
+      if (points.length < 2) return null;
+      const trayType = type ?? get().activeCableTrayType;
+      const preset = getCableTrayPreset(trayType);
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const { phase } = resolvePhaseForNewElement();
+      const cleanPoints = points.map((point) => ({
+        x: roundToMm(point.x),
+        y: roundToMm(point.y),
+        z: roundToMm(Math.max(0.02, point.z)),
+      }));
+      const planPoints = cleanPoints.map(({ x, y }) => ({ x, y }));
+      const len = cableTrayLengthMeters({ points: planPoints, points3D: cleanPoints });
+      if (len < 0.15) return null;
+
+      const hist = pushHistory();
+      const count = (floor.cableTrays ?? []).filter((tray) => tray.type === trayType).length + 1;
+      const newTray: CableTrayElement = {
+        id: `tray-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: trayType,
+        name: `${preset.name} #${count}`,
+        points: planPoints,
+        points3D: cleanPoints,
+        width: preset.width,
+        height: preset.height,
+        elevation: cleanPoints[0].z,
+        color: preset.defaultColor,
+        unitPricePerMeter: preset.defaultUnitPrice,
+        drops: [],
+        phase,
+      };
+
+      const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
+        ...fl,
+        cableTrays: [...(fl.cableTrays ?? []), newTray],
+      }));
+      set({
+        ...hist,
+        project: next,
+        isDirty: true,
+        selection: { type: 'cable_tray', id: newTray.id },
+        rightTab: 'inspector',
+      });
+      triggerToast(`Đã vẽ ${preset.shortName} tuyến 3D (${len.toFixed(2)} m)`);
+      return newTray;
+    },
+
     updateCableTray: (id, patch, options) => {
+      const floor = getActiveFloor(get().project, get().activeFloorIndex);
+      const tray = (floor.cableTrays ?? []).find((item) => item.id === id);
+      const resolvedPatch: Partial<CableTrayElement> = { ...patch };
+      const currentPoints3D = tray?.points3D;
+      if (currentPoints3D && patch.points3D === undefined) {
+        const elevationDelta =
+          patch.elevation === undefined ? 0 : patch.elevation - tray.elevation;
+        if (patch.points) {
+          resolvedPatch.points3D =
+            patch.points.length === currentPoints3D.length
+              ? patch.points.map((point, index) => ({
+                  ...point,
+                  z: roundToMm(currentPoints3D[index].z + elevationDelta),
+                }))
+              : undefined;
+        } else if (patch.elevation !== undefined) {
+          resolvedPatch.points3D = currentPoints3D.map((point) => ({
+            ...point,
+            z: roundToMm(Math.max(0.02, point.z + elevationDelta)),
+          }));
+        }
+      }
       const hist = options?.skipHistory ? {} : pushHistory(`tray:${id}`);
       const next = updateFloorAt(get().project, get().activeFloorIndex, (fl) => ({
         ...fl,
-        cableTrays: (fl.cableTrays ?? []).map((t) => (t.id === id ? { ...t, ...patch } : t)),
+        cableTrays: (fl.cableTrays ?? []).map((t) =>
+          t.id === id ? { ...t, ...resolvedPatch } : t
+        ),
       }));
       set({ ...hist, project: next, isDirty: true });
     },

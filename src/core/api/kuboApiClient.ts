@@ -198,6 +198,36 @@ export function getApiAccessToken(): string | null {
   return currentAccessToken;
 }
 
+function getAccessTokenExpiry(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))) as {
+      exp?: unknown;
+    };
+    return typeof claims.exp === 'number' ? claims.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function requiresAuthentication(path: string): boolean {
+  return ![
+    '/health',
+    '/auth/login',
+    '/auth/register',
+    '/auth/refresh',
+    '/auth/logout',
+  ].includes(path) && !path.startsWith('/share/');
+}
+
+function makeUnauthorizedError(): Error & { httpStatus: number } {
+  return Object.assign(new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'), {
+    httpStatus: 401,
+  });
+}
+
 export function setApiUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorizedCallback = fn;
 }
@@ -213,6 +243,26 @@ async function rawRequest<T>(
   init: RequestInit = {},
   retryOn401 = true
 ): Promise<ApiEnvelope<T>> {
+  const protectedRequest = requiresAuthentication(path);
+  if (protectedRequest && !currentAccessToken) {
+    throw makeUnauthorizedError();
+  }
+
+  if (protectedRequest && retryOn401 && currentAccessToken) {
+    const tokenExpiry = getAccessTokenExpiry(currentAccessToken);
+    const now = Date.now();
+    if (tokenExpiry === null || tokenExpiry <= now + 60_000) {
+      const refreshed = await trySilentRefreshDetailed();
+      if (refreshed.status === 'unauthorized') {
+        onUnauthorizedCallback?.();
+        throw makeUnauthorizedError();
+      }
+      if (refreshed.status === 'network_error' && (tokenExpiry ?? 0) <= now) {
+        throw new Error('Không thể làm mới phiên đăng nhập khi đang ngoại tuyến.');
+      }
+    }
+  }
+
   const headers = new Headers(init.headers);
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
@@ -232,7 +282,7 @@ async function rawRequest<T>(
     throw new Error('Không kết nối được máy chủ Kubo Backend. Hãy kiểm tra server đã khởi động chưa.');
   }
 
-  if (res.status === 401 && retryOn401 && (!path.startsWith('/auth/') || path === '/auth/me')) {
+  if (res.status === 401 && retryOn401 && protectedRequest) {
     // Attempt deduplicated silent refresh using HttpOnly cookie
     const refreshed = await trySilentRefreshDetailed();
     if (refreshed.status === 'ok') {
@@ -241,6 +291,9 @@ async function rawRequest<T>(
     if (refreshed.status === 'unauthorized') {
       onUnauthorizedCallback?.();
     }
+  }
+  if (res.status === 401 && protectedRequest && !retryOn401) {
+    onUnauthorizedCallback?.();
   }
 
   let json: ApiEnvelope<T>;

@@ -1772,6 +1772,40 @@ export const InspectorBOQPanel: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-ink-secondary">
+                    Tọa độ tuyến 3D (X/Y mặt bằng, Z cao độ m)
+                  </label>
+                  {(selectedCableTray.points3D ??
+                    selectedCableTray.points.map((point) => ({
+                      ...point,
+                      z: selectedCableTray.elevation,
+                    }))).map((point, index, points) => (
+                    <div key={`${selectedCableTray.id}-route-${index}`} className="grid grid-cols-[32px_1fr_1fr_1fr] gap-1">
+                      <span className="self-center text-[10px] text-ink-muted">P{index + 1}</span>
+                      {(['x', 'y', 'z'] as const).map((axis) => (
+                        <input
+                          key={axis}
+                          aria-label={`Điểm ${index + 1}, ${axis.toUpperCase()}`}
+                          type="number"
+                          step={0.05}
+                          value={point[axis]}
+                          onChange={(event) => {
+                            const next3D = points.map((current) => ({ ...current }));
+                            next3D[index][axis] = Number(event.currentTarget.value) || 0;
+                            updateCableTray(selectedCableTray.id, {
+                              points3D: next3D,
+                              points: next3D.map(({ x, y }) => ({ x, y })),
+                              elevation: next3D[0]?.z ?? selectedCableTray.elevation,
+                            });
+                          }}
+                          className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-elevated text-[10px] font-mono text-ink-primary"
+                        />
+                      ))}
+                    </div>
+                  ))}
+                </div>
+
                 {/* Quick elevation presets: Under raised floor vs Overhead */}
                 <div className="grid grid-cols-3 gap-1.5">
                   {[

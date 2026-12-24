@@ -350,7 +350,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     },
 
     refreshCloudProjects: async () => {
-      if (!get().user) return;
+      const state = get();
+      if (!state.hydrated || !state.user || !state.accessToken) return;
       set({ cloudLoading: true });
       try {
         const res = await kuboApi.listProjects(false);

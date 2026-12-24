@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { CableTrayElement, Point2D, RaisedFloorZone, RoomSpace } from '../schema/kuboSchema';
-import { getCableTrayPreset } from './cableTrayCatalog';
-import { distance2D } from '../geometry/geometryEngine';
+import { getCableTrayPath3D, getCableTrayPreset } from './cableTrayCatalog';
 
 interface BuildTrayOptions {
   ceilingHeight: number;
@@ -57,20 +56,27 @@ export function buildCableTray3DGroup(
   const wallT = Math.min(0.014, tray.width * 0.08);
   const baseY = tray.elevation;
   const isUnderfloor = baseY < 0.35;
+  const path = getCableTrayPath3D(tray);
 
-  for (let i = 0; i < tray.points.length - 1; i++) {
-    const a = tray.points[i];
-    const b = tray.points[i + 1];
-    const segLen = distance2D(a, b);
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i];
+    const b = path[i + 1];
+    const start = new THREE.Vector3(a.x, a.z, a.y);
+    const end = new THREE.Vector3(b.x, b.z, b.y);
+    const direction = end.clone().sub(start);
+    const segLen = direction.length();
     if (segLen < 0.02) continue;
 
-    const midX = (a.x + b.x) / 2;
-    const midZ = (a.y + b.y) / 2;
-    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const tangent = direction.normalize();
+    const side = new THREE.Vector3(-tangent.z, 0, tangent.x);
+    if (side.lengthSq() < 1e-6) side.set(0, 0, 1);
+    else side.normalize();
+    const up = side.clone().cross(tangent).normalize();
+    const frame = new THREE.Matrix4().makeBasis(tangent, up, side);
 
     const segGroup = new THREE.Group();
-    segGroup.position.set(midX, baseY, midZ);
-    segGroup.rotation.y = -angle;
+    segGroup.position.copy(start).add(end).multiplyScalar(0.5);
+    segGroup.quaternion.setFromRotationMatrix(frame);
 
     if (preset.isMesh) {
       // ELV Wire-Mesh Basket: longitudinal side rails + bottom rails + cross rungs every 0.14m
@@ -168,7 +174,8 @@ export function buildCableTray3DGroup(
       const t = (hIdx + 0.5) / hangerCount;
       const lx = -segLen / 2 + t * segLen;
 
-      if (!isUnderfloor && ceilingHeight > baseY + tray.height + 0.08) {
+      const verticalRun = Math.abs(tangent.y) > 0.7;
+      if (!verticalRun && !isUnderfloor && ceilingHeight > baseY + tray.height + 0.08) {
         const rodH = ceilingHeight - baseY;
         const rodGeo = new THREE.CylinderGeometry(0.005, 0.005, rodH, 6);
         for (const side of [-1, 1]) {
@@ -183,7 +190,7 @@ export function buildCableTray3DGroup(
         );
         strut.position.set(lx, -0.01, 0);
         segGroup.add(strut);
-      } else if (isUnderfloor && baseY > 0.015) {
+      } else if (!verticalRun && isUnderfloor && baseY > 0.015) {
         const leg = new THREE.Mesh(
           new THREE.CylinderGeometry(0.009, 0.012, baseY, 8),
           rodMat
@@ -197,13 +204,13 @@ export function buildCableTray3DGroup(
   }
 
   // Corner junction boxes so 90° elbows look crisp & solid
-  for (let i = 1; i < tray.points.length - 1; i++) {
-    const pt = tray.points[i];
+  for (let i = 1; i < path.length - 1; i++) {
+    const pt = path[i];
     const corner = new THREE.Mesh(
       new THREE.BoxGeometry(tray.width * 1.04, tray.height, tray.width * 1.04),
       trayMat
     );
-    corner.position.set(pt.x, baseY + tray.height / 2, pt.y);
+    corner.position.set(pt.x, pt.z + tray.height / 2, pt.y);
     group.add(corner);
   }
 

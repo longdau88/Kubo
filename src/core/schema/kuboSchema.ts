@@ -283,6 +283,8 @@ export interface CableTrayElement {
   name: string;
   /** Ordered 2D centerline vertices on the floor plan (meters) */
   points: Point2D[];
+  /** Optional 3D centerline vertices; x/y are plan coordinates and z is height above the slab */
+  points3D?: Point3D[];
   /** Tray width in meters (e.g. 0.20 for 200x100 ELV mesh, 0.10 for 100x100 power trunking) */
   width: number;
   /** Tray side wall depth in meters (e.g. 0.10 for 100mm height) */

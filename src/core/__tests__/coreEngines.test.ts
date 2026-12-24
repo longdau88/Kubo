@@ -120,6 +120,49 @@ import {
 } from '../site/siteInfraCatalog';
 
 describe('Kubo BIM-lite Core Engines', () => {
+  it('measures and builds cable tray routes with vertical 3D segments', () => {
+    const tray = {
+      id: 'tray-3d-test',
+      type: 'power_trunk' as const,
+      name: '3D tray',
+      points: [{ x: 0, y: 0 }, { x: 3, y: 4 }, { x: 3, y: 4 }],
+      points3D: [
+        { x: 0, y: 0, z: 2 },
+        { x: 3, y: 4, z: 2 },
+        { x: 3, y: 4, z: 5 },
+      ],
+      width: 0.1,
+      height: 0.1,
+      elevation: 2,
+      color: '#64748b',
+      unitPricePerMeter: 1000,
+      drops: [],
+      phase: 'new' as const,
+    };
+
+    expect(cableTrayLengthMeters(tray)).toBe(8);
+    expect(buildCableTray3DGroup(tray, { ceilingHeight: 3 }).children.length).toBeGreaterThan(2);
+  });
+
+  it('keeps a 3D cable tray route aligned when its elevation is edited', () => {
+    useKuboStore.getState().loadSampleProject();
+    const tray = useKuboStore.getState().addCableTray3D(
+      [
+        { x: 0, y: 0, z: 2 },
+        { x: 1, y: 0, z: 2.5 },
+      ],
+      'power_trunk'
+    );
+    expect(tray).not.toBeNull();
+    if (!tray) return;
+
+    useKuboStore.getState().updateCableTray(tray.id, { elevation: 3 });
+    const updatedTray = useKuboStore.getState().project.floors[0].cableTrays?.find(
+      (item) => item.id === tray.id
+    );
+    expect(updatedTray?.points3D?.map((point) => point.z)).toEqual([3, 3.5]);
+  });
+
   it('auto-detects all 3 closed rooms including T-junction partitions with exact floor areas', () => {
     const sample = createSampleApartmentProject();
     const floor = sample.floors[0];
@@ -1165,6 +1208,11 @@ describe('Kubo BIM-lite Core Engines', () => {
       );
       const bb = new THREE.Box3().setFromObject(grp);
       expect(bb.isEmpty()).toBe(false);
+      let operableLeaves = 0;
+      grp.traverse((object) => {
+        if (object.userData.walkDoorMechanism) operableLeaves++;
+      });
+      expect(operableLeaves > 0).toBe(preset.id !== 'arch');
     }
 
     for (const preset of WINDOW_PRESETS) {
