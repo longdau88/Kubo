@@ -73,4 +73,44 @@ describe('Material Takeoff (BOM) & Export Engine', () => {
     expect(rows.filter((row) => row.includes(selectedItem.name))).toHaveLength(1);
     expect(rows.at(-1)).toContain(selectedItem.totalPrice);
   });
+
+  it('keeps cable-tray straight joints as pieces and counts tray runs in 3m sticks consistently', () => {
+    const project = createSampleApartmentProject();
+    project.floors[0].cableTrays = [
+      {
+        id: 'tray-long',
+        type: 'power_trunk',
+        typeName: 'Máng cáp động lực',
+        name: 'Máng cáp động lực #1',
+        points: [
+          { x: 0, y: 0 },
+          { x: 6.5, y: 0 },
+        ],
+        width: 0.2,
+        height: 0.1,
+        elevation: 2.4,
+        color: '#F59E0B',
+        unitPricePerMeter: 200000,
+        phase: 'new',
+      },
+    ];
+
+    const summary = calculateMaterialTakeoff(project, { wastePercent: 5 });
+    const trayRun = summary.items.find(
+      (item) => item.group === 'mep_tray' && item.unit === 'cây (3m)'
+    );
+    const straightJoints = summary.items.find(
+      (item) => item.group === 'mep_tray' && item.name.startsWith('Nối thẳng')
+    );
+
+    expect(trayRun).toBeDefined();
+    expect(trayRun!.netQuantity).toBeCloseTo(6.5 / 3, 2);
+    expect(trayRun!.orderQuantity).toBeGreaterThanOrEqual(trayRun!.netQuantity);
+    expect(trayRun!.unitPrice).toBe(600000);
+
+    expect(straightJoints).toBeDefined();
+    expect(straightJoints!.unit).toBe('cái');
+    expect(straightJoints!.netQuantity).toBe(2);
+    expect(straightJoints!.orderQuantity).toBe(2);
+  });
 });

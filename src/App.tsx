@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { TopBar } from './components/TopBar';
@@ -9,56 +9,76 @@ import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { KuboErrorBoundary } from './components/KuboErrorBoundary';
-import { useKuboStore } from './store/useKuboStore';
+import { lazyWithChunkRecovery } from './core/runtime/chunkRecovery';
+import { flushWorkspaceSessionNow, useKuboStore } from './store/useKuboStore';
 import { useAuthStore } from './store/useAuthStore';
 
+const flushBeforeChunkReload = () => {
+  flushWorkspaceSessionNow();
+};
+
 // Lazy-load the Site Masterplan suite so initial Building Studio load stays super fast
-const SiteInfraLibraryPanel = lazy(() =>
-  import('./components/SiteInfraLibraryPanel').then((m) => ({ default: m.SiteInfraLibraryPanel }))
+const SiteInfraLibraryPanel = lazyWithChunkRecovery(
+  () => import('./components/SiteInfraLibraryPanel').then((m) => ({ default: m.SiteInfraLibraryPanel })),
+  flushBeforeChunkReload
 );
-const SiteCanvas2D = lazy(() =>
-  import('./components/SiteCanvas2D').then((m) => ({ default: m.SiteCanvas2D }))
+const SiteCanvas2D = lazyWithChunkRecovery(
+  () => import('./components/SiteCanvas2D').then((m) => ({ default: m.SiteCanvas2D })),
+  flushBeforeChunkReload
 );
-const SiteViewport3D = lazy(() =>
-  import('./components/SiteViewport3D').then((m) => ({ default: m.SiteViewport3D }))
+const SiteViewport3D = lazyWithChunkRecovery(
+  () => import('./components/SiteViewport3D').then((m) => ({ default: m.SiteViewport3D })),
+  flushBeforeChunkReload
 );
-const SiteInspectorBOQPanel = lazy(() =>
-  import('./components/SiteInspectorBOQPanel').then((m) => ({ default: m.SiteInspectorBOQPanel }))
+const SiteInspectorBOQPanel = lazyWithChunkRecovery(
+  () => import('./components/SiteInspectorBOQPanel').then((m) => ({ default: m.SiteInspectorBOQPanel })),
+  flushBeforeChunkReload
 );
 
-const SiteUnderlayModal = lazy(() =>
-  import('./components/SiteUnderlayModal').then((m) => ({ default: m.SiteUnderlayModal }))
+const SiteUnderlayModal = lazyWithChunkRecovery(
+  () => import('./components/SiteUnderlayModal').then((m) => ({ default: m.SiteUnderlayModal })),
+  flushBeforeChunkReload
 );
 
-const CameraScanModal = lazy(() =>
-  import('./components/CameraScanModal').then((m) => ({ default: m.CameraScanModal }))
+const CameraScanModal = lazyWithChunkRecovery(
+  () => import('./components/CameraScanModal').then((m) => ({ default: m.CameraScanModal })),
+  flushBeforeChunkReload
 );
-const ProjectManagerModal = lazy(() =>
-  import('./components/ProjectManagerModal').then((m) => ({ default: m.ProjectManagerModal }))
+const ProjectManagerModal = lazyWithChunkRecovery(
+  () => import('./components/ProjectManagerModal').then((m) => ({ default: m.ProjectManagerModal })),
+  flushBeforeChunkReload
 );
-const ImportModelModal = lazy(() =>
-  import('./components/ImportModelModal').then((m) => ({ default: m.ImportModelModal }))
+const ImportModelModal = lazyWithChunkRecovery(
+  () => import('./components/ImportModelModal').then((m) => ({ default: m.ImportModelModal })),
+  flushBeforeChunkReload
 );
-const BlueprintUnderlayPanel = lazy(() =>
-  import('./components/BlueprintUnderlayPanel').then((m) => ({ default: m.BlueprintUnderlayPanel }))
+const BlueprintUnderlayPanel = lazyWithChunkRecovery(
+  () => import('./components/BlueprintUnderlayPanel').then((m) => ({ default: m.BlueprintUnderlayPanel })),
+  flushBeforeChunkReload
 );
-const FloorplanImportModal = lazy(() =>
-  import('./components/FloorplanImportModal').then((m) => ({ default: m.FloorplanImportModal }))
+const FloorplanImportModal = lazyWithChunkRecovery(
+  () => import('./components/FloorplanImportModal').then((m) => ({ default: m.FloorplanImportModal })),
+  flushBeforeChunkReload
 );
-const ElectricalPanelModal = lazy(() =>
-  import('./components/ElectricalPanelModal').then((m) => ({ default: m.ElectricalPanelModal }))
+const ElectricalPanelModal = lazyWithChunkRecovery(
+  () => import('./components/ElectricalPanelModal').then((m) => ({ default: m.ElectricalPanelModal })),
+  flushBeforeChunkReload
 );
-const AuthModal = lazy(() =>
-  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+const AuthModal = lazyWithChunkRecovery(
+  () => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
+  flushBeforeChunkReload
 );
-const AdminConsoleModal = lazy(() =>
-  import('./components/AdminConsoleModal').then((m) => ({ default: m.AdminConsoleModal }))
+const AdminConsoleModal = lazyWithChunkRecovery(
+  () => import('./components/AdminConsoleModal').then((m) => ({ default: m.AdminConsoleModal })),
+  flushBeforeChunkReload
 );
-const ProjectTrackingModal = lazy(() =>
-  import('./components/ProjectTrackingModal').then((m) => ({ default: m.ProjectTrackingModal }))
+const ProjectTrackingModal = lazyWithChunkRecovery(
+  () => import('./components/ProjectTrackingModal').then((m) => ({ default: m.ProjectTrackingModal })),
+  flushBeforeChunkReload
 );
-const MaterialTakeoffModal = lazy(() =>
-  import('./components/MaterialTakeoffModal').then((m) => ({ default: m.MaterialTakeoffModal }))
+const MaterialTakeoffModal = lazyWithChunkRecovery(
+  () => import('./components/MaterialTakeoffModal').then((m) => ({ default: m.MaterialTakeoffModal })),
+  flushBeforeChunkReload
 );
 
 export const App: React.FC = () => {

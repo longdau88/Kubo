@@ -320,8 +320,33 @@ export const SiteCanvas2D: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
+  const canvasSizeRef = useRef(canvasSize);
+  canvasSizeRef.current = canvasSize;
   // Default scale 4.5 px/m fits ~180m across an 800px viewport cleanly
   const [view, setView] = useState({ panX: 0, panY: 0, scale: 4.5 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const scrX = e.clientX - rect.left;
+      const scrY = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.16 : 0.86;
+      const { width, height } = canvasSizeRef.current;
+      setView((v) => {
+        const beforeX = (scrX - width / 2 - v.panX) / v.scale;
+        const beforeY = (scrY - height / 2 - v.panY) / v.scale;
+        const nextScale = Math.max(0.6, Math.min(140, v.scale * factor));
+        const nextPanX = scrX - width / 2 - beforeX * nextScale;
+        const nextPanY = scrY - height / 2 - beforeY * nextScale;
+        return { scale: nextScale, panX: nextPanX, panY: nextPanY };
+      });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, []);
 
   // Underlay image loader
   const [underlayImg, setUnderlayImg] = useState<HTMLImageElement | null>(null);
@@ -1334,13 +1359,14 @@ export const SiteCanvas2D: React.FC = () => {
     const scr = getPointerScreen(e);
     const rawWorld = screenToWorld(scr.x, scr.y);
 
-    if (panDragRef.current) {
-      const dx = e.clientX - panDragRef.current.startX;
-      const dy = e.clientY - panDragRef.current.startY;
+    const panDrag = panDragRef.current;
+    if (panDrag) {
+      const nextPanX = panDrag.origPanX + (e.clientX - panDrag.startX);
+      const nextPanY = panDrag.origPanY + (e.clientY - panDrag.startY);
       setView((v) => ({
         ...v,
-        panX: panDragRef.current!.origPanX + dx,
-        panY: panDragRef.current!.origPanY + dy,
+        panX: nextPanX,
+        panY: nextPanY,
       }));
       return;
     }
@@ -1422,17 +1448,6 @@ export const SiteCanvas2D: React.FC = () => {
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.16 : 0.86;
-    const scr = getPointerScreen(e);
-    const before = screenToWorld(scr.x, scr.y);
-    const nextScale = Math.max(0.6, Math.min(140, view.scale * factor));
-    const nextPanX = scr.x - canvasSize.width / 2 - before.x * nextScale;
-    const nextPanY = scr.y - canvasSize.height / 2 - before.y * nextScale;
-    setView({ scale: nextScale, panX: nextPanX, panY: nextPanY });
-  };
-
   // Compute clean graphic scale bar length (e.g. 5m, 10m, 25m, 50m, 100m)
   const scaleBarMeters = useMemo(() => {
     const targetMeters = 110 / Math.max(0.5, view.scale);
@@ -1459,8 +1474,8 @@ export const SiteCanvas2D: React.FC = () => {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onDoubleClick={handleDoubleClick}
-        onWheel={handleWheel}
         onContextMenu={(e) => {
           e.preventDefault();
           if (zonePolyDraft.length >= 3) {

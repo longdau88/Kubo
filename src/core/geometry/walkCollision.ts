@@ -194,8 +194,17 @@ export function isWalkPositionBlocked(
       const end = path[i];
       const nearest = pointToSegmentDistanceXZ(x, z, start, end);
       if (nearest.distance >= WALKER_RADIUS + tray.width / 2) continue;
-      const lower = floorElevation + start.z + (end.z - start.z) * nearest.t;
-      const upper = floorElevation + Math.max(start.z, end.z) + tray.height;
+      const isVerticalSegment = Math.hypot(end.x - start.x, end.y - start.y) < 1e-4;
+      let lower: number;
+      let upper: number;
+      if (isVerticalSegment) {
+        lower = floorElevation + Math.min(start.z, end.z);
+        upper = floorElevation + Math.max(start.z, end.z) + tray.height;
+      } else {
+        const segZ = start.z + (end.z - start.z) * nearest.t;
+        lower = floorElevation + segZ;
+        upper = floorElevation + segZ + tray.height;
+      }
       if (isVerticalOverlap(lower, upper, collisionFloorY)) return true;
     }
 

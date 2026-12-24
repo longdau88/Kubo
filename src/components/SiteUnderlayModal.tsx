@@ -90,6 +90,7 @@ export const SiteUnderlayModal: React.FC = () => {
   const [manualRightLimitPct, setManualRightLimitPct] = useState<number | null>(null);
   const [lineSensitivity, setLineSensitivity] = useState(6);
   const [afterTraceUnderlay, setAfterTraceUnderlay] = useState<'keep_dim' | 'hide'>('keep_dim');
+  const [applyMode, setApplyMode] = useState<'replace' | 'merge'>('replace');
   const [excludedZoneCodes, setExcludedZoneCodes] = useState<string[]>([]);
   const [imageTracePreview, setImageTracePreview] = useState<SiteVectorizeResult | null>(null);
   const [isTracing, setIsTracing] = useState(false);
@@ -115,6 +116,13 @@ export const SiteUnderlayModal: React.FC = () => {
   const underlay = site?.underlay ?? null;
   const dxfLineCount = site?.dxfLines?.length ?? 0;
   const isCadActive = Boolean(dxfDoc && underlay);
+  const existingSiteCount =
+    (site?.zones.length ?? 0) + (site?.routes.length ?? 0) + (site?.devices.length ?? 0);
+
+  useEffect(() => {
+    if (!siteUnderlayModalOpen) return;
+    setApplyMode(existingSiteCount > 0 ? 'merge' : 'replace');
+  }, [siteUnderlayModalOpen, existingSiteCount]);
 
   // Resolve underlay Data URL (inline or hydrated from mediaStorage memory/IndexedDB, live-updating on CAD layer changes)
   const [resolvedImgUrl, setResolvedImgUrl] = useState<string | null>(null);
@@ -342,6 +350,7 @@ export const SiteUnderlayModal: React.FC = () => {
     setManualRightLimitPct(null);
     setExcludedZoneCodes([]);
     setDxfDoc(null);
+    setTab('image');
     try {
       const res = await compressImageFile(file, { maxEdge: 2600, quality: 0.88, preferPng: true });
       const defaultWidth = 250;
@@ -381,6 +390,7 @@ export const SiteUnderlayModal: React.FC = () => {
         return;
       }
       setDxfDoc(doc);
+      setTab('dxf');
       setSelectedLayers(doc.layers);
       setDxfUnit('auto');
       syncCadUnderlayImage(doc, file.name, 'auto', doc.layers, false);
@@ -460,7 +470,7 @@ export const SiteUnderlayModal: React.FC = () => {
       devices: tracePreview.devices,
       dxfLines: extractVectorSketch ? tracePreview.dxfLines : undefined,
       dxfFileName: extractVectorSketch ? `${isCadActive ? '' : 'phac-hoa-'}${underlay.name}` : undefined,
-      mode: 'replace',
+      mode: applyMode,
       underlayMode: afterTraceUnderlay,
     });
   };
@@ -487,7 +497,7 @@ export const SiteUnderlayModal: React.FC = () => {
         devices: built.devices.length > 0 ? built.devices : tracePreview?.devices ?? [],
         dxfLines: extractVectorSketch ? tracePreview?.dxfLines : undefined,
         dxfFileName: extractVectorSketch ? `ai-phac-hoa-${underlay.name}` : undefined,
-        mode: 'replace',
+        mode: applyMode,
         underlayMode: afterTraceUnderlay,
       });
     } catch (err) {
@@ -541,10 +551,17 @@ export const SiteUnderlayModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => (isCadActive ? dxfInputRef.current?.click() : imgInputRef.current?.click())}
-              className="h-7 px-2 rounded-lg border border-surface-border bg-surface-panel text-[11px] font-semibold text-brand-400 cursor-pointer"
+              onClick={() => imgInputRef.current?.click()}
+              className="h-7 px-2 rounded-lg border border-surface-border bg-surface-panel text-[11px] font-semibold text-brand-400 hover:border-brand-500 cursor-pointer"
             >
-              {isCadActive ? 'Đổi file CAD' : 'Đổi ảnh'}
+              Đổi ảnh
+            </button>
+            <button
+              type="button"
+              onClick={() => dxfInputRef.current?.click()}
+              className="h-7 px-2 rounded-lg border border-violet-500/40 bg-violet-500/10 text-[11px] font-semibold text-violet-300 hover:bg-violet-600 hover:text-white cursor-pointer"
+            >
+              Nạp CAD
             </button>
             <button
               type="button"
@@ -981,6 +998,47 @@ export const SiteUnderlayModal: React.FC = () => {
               </span>
             </label>
           </div>
+
+          {/* Merge vs Replace existing Site Masterplan */}
+          {existingSiteCount > 0 && (
+            <div className="space-y-1.5 pt-1 border-t border-emerald-500/20">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-ink-secondary">
+                  Tổng mặt bằng cũ ({site?.zones.length ?? 0} nhà, {site?.routes.length ?? 0} cáp,{' '}
+                  {site?.devices.length ?? 0} TB):
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setApplyMode('merge')}
+                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold cursor-pointer ${
+                      applyMode === 'merge'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-surface-panel text-ink-secondary border border-surface-border'
+                    }`}
+                  >
+                    Cập nhật / Gộp thêm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setApplyMode('replace')}
+                    className={`h-6 px-2 rounded-md text-[10.5px] font-semibold cursor-pointer ${
+                      applyMode === 'replace'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-surface-panel text-ink-secondary border border-surface-border'
+                    }`}
+                  >
+                    Thay thế toàn bộ
+                  </button>
+                </div>
+              </div>
+              <p className="text-[10px] text-ink-muted">
+                {applyMode === 'merge'
+                  ? 'Giữ nguyên dữ liệu Tổng mặt bằng cũ và các tầng chi tiết bên trong nhà trùng mã; chỉ bổ sung/cập nhật đối tượng mới.'
+                  : 'Xóa toàn bộ khối nhà, tuyến cáp và thiết bị cũ trên Tổng mặt bằng để dựng lại từ file mới.'}
+              </p>
+            </div>
+          )}
 
           {/* Underlay Handling After Reconstruction */}
           <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-emerald-500/20">

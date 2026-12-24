@@ -74,6 +74,7 @@ import {
 } from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import { CableTrayTypeManager } from './CableTrayTypeManager';
+import { CableTrayPresetPicker } from './CableTrayPresetPicker';
 import type {
   CeilingViewMode,
   CustomModelAsset,
@@ -261,6 +262,7 @@ function getSelectionTransformFrame(
     const item = (floor.cableTrays ?? []).find((entry) => entry.id === selection.id);
     if (!item) return null;
     const path = getCableTrayPath3D(item);
+    if (path.length === 0) return null;
     const center = path.reduce<THREE.Vector3>(
       (sum, point) => sum.add(new THREE.Vector3(point.x, floorElevation + point.z, point.y)),
       new THREE.Vector3()
@@ -348,6 +350,7 @@ function commitSelectionTransform(
     return { x: roundToMm(transformed.x), y: roundToMm(transformed.z) };
   };
   const safeScale = (value: number) => Math.max(0.05, Math.min(20, value));
+  const endYaw = new THREE.Euler().setFromQuaternion(end.quaternion, 'YXZ').y;
 
   if (selection.type === 'furniture') {
     const item = (floor.furniture ?? []).find((entry) => entry.id === selection.id);
@@ -359,13 +362,14 @@ function commitSelectionTransform(
         item.position.y
       )
     );
+    const nextHeight = roundToMm(item.height * safeScale(scale.y));
     store.updateFurniture(item.id, {
       position: { x: roundToMm(transformed.x), y: roundToMm(transformed.z) },
-      elevationOffset: roundToMm(transformed.y - floorElevation - (item.height * scale.y) / 2),
+      elevationOffset: roundToMm(Math.max(0, transformed.y - floorElevation - nextHeight / 2)),
       width: roundToMm(item.width * safeScale(scale.x)),
       depth: roundToMm(item.depth * safeScale(scale.z)),
-      height: roundToMm(item.height * safeScale(scale.y)),
-      rotation: -end.rotation.y,
+      height: nextHeight,
+      rotation: -endYaw,
     });
     return;
   }
@@ -386,7 +390,7 @@ function commitSelectionTransform(
       width: roundToMm(item.width * safeScale(scale.x)),
       depth: roundToMm(item.depth * safeScale(scale.z)),
       height,
-      rotation: -end.rotation.y,
+      rotation: -endYaw,
     });
     return;
   }
@@ -403,12 +407,28 @@ function commitSelectionTransform(
         z: roundToMm(Math.max(0.02, transformed.y - floorElevation)),
       };
     });
+    const drops = (item.drops ?? []).map((drop) => {
+      const transformedDrop = transformWorld(
+        new THREE.Vector3(drop.position.x, floorElevation + drop.targetElevation, drop.position.y)
+      );
+      return {
+        ...drop,
+        position: { x: roundToMm(transformedDrop.x), y: roundToMm(transformedDrop.z) },
+        targetElevation: roundToMm(Math.max(0.02, transformedDrop.y - floorElevation)),
+      };
+    });
+    const nextPlanRotation =
+      item.planRotationDegrees !== undefined
+        ? (((item.planRotationDegrees - (endYaw * 180) / Math.PI) % 360) + 360) % 360
+        : undefined;
     store.updateCableTray(item.id, {
       points3D,
       points: points3D.map(({ x, y }) => ({ x, y })),
+      drops,
       elevation: points3D[0]?.z ?? item.elevation,
       width: roundToMm(item.width * safeScale((scale.x + scale.z) / 2)),
       height: roundToMm(item.height * safeScale(scale.y)),
+      ...(nextPlanRotation !== undefined ? { planRotationDegrees: nextPlanRotation } : {}),
     });
     return;
   }
@@ -463,11 +483,14 @@ function commitSelectionTransform(
       ? ((transformed.x - wall.start.x) * dx + (transformed.z - wall.start.y) * dy) /
         Math.sqrt(wallLengthSquared)
       : item.offsetFromStart;
+    const nextWidth = roundToMm(item.width * safeScale(scale.x));
+    const nextHeight = roundToMm(item.height * safeScale(scale.y));
+    const maxOffset = Math.max(nextWidth / 2, wallLength(wall) - nextWidth / 2);
     store.updateOpening(item.id, {
-      offsetFromStart: roundToMm(Math.max(item.width / 2, Math.min(wallLength(wall) - item.width / 2, offset))),
-      sillHeight: roundToMm(Math.max(0, transformed.y - floorElevation - (item.height * scale.y) / 2)),
-      width: roundToMm(item.width * safeScale(scale.x)),
-      height: roundToMm(item.height * safeScale(scale.y)),
+      offsetFromStart: roundToMm(Math.max(nextWidth / 2, Math.min(maxOffset, offset))),
+      sillHeight: roundToMm(Math.max(0, transformed.y - floorElevation - nextHeight / 2)),
+      width: nextWidth,
+      height: nextHeight,
     });
     return;
   }
@@ -1090,6 +1113,7 @@ export const Viewport3D: React.FC = () => {
   );
   const [walkStartPicking, setWalkStartPicking] = useState(false);
   const [walkDoorNotice, setWalkDoorNotice] = useState('');
+  const [orbitDoorToggleNonce, setOrbitDoorToggleNonce] = useState(0);
   const [walkViewFov, setWalkViewFov] = useState(WALK_DEFAULT_FOV);
   const [walkCameraMode, setWalkCameraMode] = useState<'firstPerson' | 'thirdPerson'>('firstPerson');
   const [transformMode, setTransformMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
@@ -1264,6 +1288,7 @@ export const Viewport3D: React.FC = () => {
     setOpeningPreview(null);
     setPinPreview(null);
     setTrayDraftPoints([]);
+    setWalkStartPicking(false);
     setFloatingBadge(null);
     labelWorldPosRef.current = null;
   }, []);
@@ -1358,6 +1383,7 @@ export const Viewport3D: React.FC = () => {
     controlsRef.current = controls;
 
     const transformProxy = new THREE.Object3D();
+    transformProxy.rotation.order = 'YXZ';
     scene.add(transformProxy);
     transformProxyRef.current = transformProxy;
     const transformControls = new TransformControls(camera, renderer.domElement);
@@ -2295,6 +2321,12 @@ export const Viewport3D: React.FC = () => {
     ro.observe(container);
 
     const projected = new THREE.Vector3();
+    const walkCamRaycaster = new THREE.Raycaster();
+    const walkCamPivot = new THREE.Vector3();
+    const walkCamDesired = new THREE.Vector3();
+    const walkCamDir = new THREE.Vector3();
+    let smoothedThirdPersonDist = 3.2;
+    let smoothedWalkFloorY: number | null = null;
     let lastFrameMs = performance.now();
     let rafId = 0;
     const animate = (nowMs: number) => {
@@ -2306,6 +2338,8 @@ export const Viewport3D: React.FC = () => {
       }
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
+
+      updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
 
       if (walkModeRef.current) {
         const keys = walkKeysRef.current;
@@ -2334,11 +2368,17 @@ export const Viewport3D: React.FC = () => {
         }
 
         const walkPosition = walkPositionRef.current;
+        if (smoothedWalkFloorY === null || Math.abs(walkPosition.floorY - smoothedWalkFloorY) > 1.5) {
+          smoothedWalkFloorY = walkPosition.floorY;
+        } else {
+          smoothedWalkFloorY += (walkPosition.floorY - smoothedWalkFloorY) * Math.min(1, dt * 14);
+        }
+        const renderFloorY = smoothedWalkFloorY;
         const avatar = walkAvatarRef.current;
         const isThirdPerson = walkCameraModeRef.current === 'thirdPerson';
         if (avatar) {
           avatar.root.visible = isThirdPerson;
-          avatar.root.position.set(walkPosition.x, walkPosition.floorY, walkPosition.z);
+          avatar.root.position.set(walkPosition.x, renderFloorY, walkPosition.z);
           avatar.root.rotation.y = yaw;
           if (isThirdPerson) {
             const stride = fwd || strafe ? Math.sin(nowMs * 0.013) * 0.52 : 0;
@@ -2349,23 +2389,45 @@ export const Viewport3D: React.FC = () => {
           }
         }
 
-        updateWalkDoorAnimations(modelGroup, openWalkDoorIdsRef.current, dt);
         const pitch = walkEulerRef.current.pitch;
-        const eyeY = walkPosition.floorY + WALKER_EYE_HEIGHT;
+        const eyeY = renderFloorY + WALKER_EYE_HEIGHT;
         const pitchCos = Math.cos(pitch);
         if (isThirdPerson) {
-          const backDistance = 3.2;
-          camera.position.set(
-            walkPosition.x + Math.sin(yaw) * backDistance,
-            walkPosition.floorY + 2.25 + Math.max(-0.75, Math.min(0.75, Math.tan(pitch) * 0.8)),
-            walkPosition.z + Math.cos(yaw) * backDistance
+          const desiredBack = 3.2;
+          walkCamPivot.set(walkPosition.x, renderFloorY + 1.55, walkPosition.z);
+          walkCamDesired.set(
+            walkPosition.x + Math.sin(yaw) * desiredBack,
+            renderFloorY + 2.25 + Math.max(-0.75, Math.min(0.75, Math.tan(pitch) * 0.8)),
+            walkPosition.z + Math.cos(yaw) * desiredBack
           );
+          walkCamDir.copy(walkCamDesired).sub(walkCamPivot);
+          const maxCamDist = walkCamDir.length();
+          let targetDist = maxCamDist;
+          if (maxCamDist > 0.05) {
+            walkCamDir.divideScalar(maxCamDist);
+            walkCamRaycaster.set(walkCamPivot, walkCamDir);
+            walkCamRaycaster.near = 0.05;
+            walkCamRaycaster.far = maxCamDist;
+            const hits = walkCamRaycaster.intersectObjects(modelGroup.children, true);
+            for (const hit of hits) {
+              if (!hit.object.visible) continue;
+              targetDist = Math.max(0.45, hit.distance - 0.28);
+              break;
+            }
+          }
+          const lerpSpeed = targetDist < smoothedThirdPersonDist ? 18 : 7;
+          smoothedThirdPersonDist +=
+            (targetDist - smoothedThirdPersonDist) * Math.min(1, dt * lerpSpeed);
+          camera.position
+            .copy(walkCamPivot)
+            .addScaledVector(walkCamDir, Math.min(maxCamDist, smoothedThirdPersonDist));
           camera.lookAt(
             walkPosition.x - Math.sin(yaw) * 0.7,
-            walkPosition.floorY + 1.35 + Math.max(-1.5, Math.min(1.5, Math.tan(pitch) * 2.2)),
+            renderFloorY + 1.35 + Math.max(-1.5, Math.min(1.5, Math.tan(pitch) * 2.2)),
             walkPosition.z - Math.cos(yaw) * 0.7
           );
         } else {
+          smoothedThirdPersonDist = 3.2;
           camera.position.set(walkPosition.x, eyeY, walkPosition.z);
           camera.lookAt(
             walkPosition.x - Math.sin(yaw) * pitchCos,
@@ -2374,6 +2436,7 @@ export const Viewport3D: React.FC = () => {
           );
         }
       } else {
+        smoothedWalkFloorY = null;
         controls.update();
       }
       renderer.render(scene, camera);
@@ -2595,8 +2658,32 @@ export const Viewport3D: React.FC = () => {
       controlsRef.current.target.y += deltaY;
       controlsRef.current.update();
     }
+    if (walkModeRef.current) {
+      const currentPos = walkPositionRef.current;
+      const nextFloorY = getWalkSurfaceElevation(floor, floorElevation, currentPos.x, currentPos.z);
+      if (
+        isWalkPositionBlocked(
+          floor,
+          floorElevation,
+          currentPos.x,
+          currentPos.z,
+          nextFloorY,
+          openWalkDoorIdsRef.current
+        )
+      ) {
+        const respawn = findWalkSpawnPoint(
+          floor,
+          floorElevation,
+          { x: currentPos.x, y: currentPos.z },
+          openWalkDoorIdsRef.current
+        );
+        walkPositionRef.current = respawn ?? { x: currentPos.x, z: currentPos.z, floorY: nextFloorY };
+      } else {
+        walkPositionRef.current = { x: currentPos.x, z: currentPos.z, floorY: nextFloorY };
+      }
+    }
     prevElevationRef.current = floorElevation;
-  }, [floorElevation]);
+  }, [floor, floorElevation]);
 
   // Update background color when toggling Sunlight Mode
   useEffect(() => {
@@ -3766,44 +3853,36 @@ export const Viewport3D: React.FC = () => {
 
         {activeTool === 'cable_tray' && (
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 rounded-xl p-1.5 shadow-md max-w-full">
-            {cableTrayPresets.map((preset) => (
-              <button
-                key={preset.type}
-                type="button"
-                title={[
-                  preset.description,
-                  preset.heightRangeMm ? `Chiều cao H: ${preset.heightRangeMm} mm` : '',
-                  preset.thicknessRangeMm ? `Độ dày: ${preset.thicknessRangeMm} mm` : '',
-                  preset.defaultUnitPrice === 0 ? 'Chưa có đơn giá' : '',
-                ].filter(Boolean).join(' • ')}
-                onClick={() => setActiveCableTrayType(preset.type, false)}
-                className={`h-6 px-2 rounded-md text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
-                  activeCableTrayType === preset.type
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-ink-secondary hover:bg-surface-elevated'
-                }`}
-              >
-                {preset.shortName}
-                <span className="font-mono opacity-80">{preset.specLabel}</span>
-              </button>
-            ))}
+            <CableTrayPresetPicker
+              presets={cableTrayPresets}
+              activeType={activeCableTrayType}
+              onSelect={(type) => setActiveCableTrayType(type, false)}
+            />
             <CableTrayTypeManager />
             {(['x', 'y', 'z'] as const).map((axis) => (
               <label key={axis} className="flex items-center gap-1 text-[10px] text-ink-muted">
                 {axis.toUpperCase()}
                 <input
+                  key={`${axis}-${trayDraftCoordinates[axis]}`}
                   type="number"
                   step={0.1}
-                  value={trayDraftCoordinates[axis]}
-                  onChange={(event) =>
+                  min={axis === 'z' ? 0.02 : undefined}
+                  defaultValue={trayDraftCoordinates[axis]}
+                  onBlur={(event) => {
+                    const parsed = Number(event.currentTarget.value);
+                    if (!Number.isFinite(parsed)) {
+                      event.currentTarget.value = String(trayDraftCoordinates[axis]);
+                      return;
+                    }
+                    const nextVal = axis === 'z' ? roundToMm(Math.max(0.02, parsed)) : roundToMm(parsed);
                     setTrayDraftCoordinates((point) => ({
                       ...point,
-                      [axis]:
-                        axis === 'z'
-                          ? Math.max(0.02, Number(event.currentTarget.value) || 0.02)
-                          : Number(event.currentTarget.value) || 0,
-                    }))
-                  }
+                      [axis]: nextVal,
+                    }));
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                  }}
                   className="w-16 h-6 px-1 rounded border border-surface-border bg-surface-elevated text-[10px] font-mono text-ink-primary"
                 />
               </label>
@@ -3913,6 +3992,49 @@ export const Viewport3D: React.FC = () => {
                   {mode.label}
                 </button>
               ))}
+              {(() => {
+                void orbitDoorToggleNonce;
+                const operableDoorIds: string[] = [];
+                if (selection.type === 'opening') {
+                  const op = floor.openings.find((o) => o.id === selection.id);
+                  if (op?.type === 'door') operableDoorIds.push(op.id);
+                } else if (selection.type === 'furniture') {
+                  const furn = (floor.furniture ?? []).find((f) => f.id === selection.id);
+                  if (furn && !furn.customModelId) {
+                    if (furn.presetId === 'server_rack_42u' || furn.presetId === 'server_rack_27u') {
+                      operableDoorIds.push(`furniture:${furn.id}:front`, `furniture:${furn.id}:rear`);
+                    } else if (
+                      furn.presetId === 'ups_cabinet' ||
+                      furn.presetId === 'electrical_panel' ||
+                      furn.presetId === 'battery_cabinet' ||
+                      furn.presetId === 'plc_fire_panel'
+                    ) {
+                      operableDoorIds.push(`furniture:${furn.id}:front`);
+                    }
+                  }
+                }
+                if (operableDoorIds.length === 0) return null;
+                const anyOpen = operableDoorIds.some((id) => openWalkDoorIdsRef.current.has(id));
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      for (const id of operableDoorIds) {
+                        if (anyOpen) openWalkDoorIdsRef.current.delete(id);
+                        else openWalkDoorIdsRef.current.add(id);
+                      }
+                      setOrbitDoorToggleNonce((n) => n + 1);
+                    }}
+                    className={`h-6 px-2 rounded-md text-[10px] font-semibold cursor-pointer border-l border-surface-border ml-0.5 ${
+                      anyOpen
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-emerald-500 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    {anyOpen ? 'Đóng cửa' : 'Mở cửa'}
+                  </button>
+                );
+              })()}
             </div>
           )}
 

@@ -6,8 +6,10 @@ import {
   getCableTrayPlanRotationDegrees,
   getCableTrayPreset,
   getCableTrayStraightJoints,
+  rotateCableTrayDrops,
   rotateCableTrayPlan,
 } from '../mep/cableTrayCatalog';
+import * as THREE from 'three';
 import { loadDeviceCableTrayTypes } from '../mep/cableTrayTypeStorage';
 import { createEmptyProject, type CableTrayTypeDefinition } from '../schema/kuboSchema';
 import { calculateFloorBOQ } from '../boq/boqEngine';
@@ -150,10 +152,66 @@ describe('custom cable-tray types', () => {
     const group = buildCableTray3DGroup(tray, { ceilingHeight: 3 });
     const jointGroups: string[] = [];
     group.traverse((object) => {
-      if (object.userData.kuboType === 'cable_tray_joint') jointGroups.push(object.uuid);
+      if (object.userData.kuboType === 'cable_tray' && object.userData.isStraightJoint) {
+        jointGroups.push(object.uuid);
+      }
     });
 
     expect(jointGroups).toHaveLength(2);
+  });
+
+  it('rotates cable tray drops around the same plan center and aligns vertical risers with horizontal runs', () => {
+    const route = [
+      { x: 0, y: 0, z: 2.4 },
+      { x: 2, y: 0, z: 2.4 },
+    ];
+    const drops = [{ id: 'd1', position: { x: 2, y: 0 }, targetElevation: 1.8 }];
+    const rotatedDrops = rotateCableTrayDrops(drops, route, 90, 0);
+    expect(rotatedDrops[0].position.x).toBeCloseTo(1);
+    expect(rotatedDrops[0].position.y).toBeCloseTo(1);
+
+    // At 45deg plan angle, a horizontal segment and a vertical riser must share the same side axis
+    const tray = {
+      id: 'riser-45',
+      type: 'power_trunk',
+      name: 'Riser 45',
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      points3D: [
+        { x: 0, y: 0, z: 2.4 },
+        { x: 1, y: 1, z: 2.4 },
+        { x: 1, y: 1, z: 0.2 },
+      ],
+      planRotationDegrees: 45,
+      width: 0.2,
+      height: 0.1,
+      elevation: 2.4,
+      color: '#EF4444',
+      unitPricePerMeter: 0,
+      phase: 'new' as const,
+    };
+    const group = buildCableTray3DGroup(tray, { ceilingHeight: 3 });
+    const horizSide = new THREE.Vector3(0, 0, 1).applyQuaternion(group.children[0].quaternion);
+    const vertSide = new THREE.Vector3(0, 0, 1).applyQuaternion(group.children[1].quaternion);
+    expect(Math.abs(horizSide.dot(vertSide))).toBeCloseTo(1, 3);
+  });
+
+  it('updates and deletes custom cable-tray types in both project and device storage', () => {
+    expect(useKuboStore.getState().addCustomCableTrayType(customType)).toBe(true);
+    useKuboStore.getState().setActiveCableTrayType(customType.type, false);
+
+    const updated = { ...customType, name: 'Updated Ladder 400×100', width: 0.4, defaultUnitPrice: 410000 };
+    expect(useKuboStore.getState().updateCustomCableTrayType(updated)).toBe(true);
+    expect(useKuboStore.getState().project.customCableTrayTypes?.[0].name).toBe('Updated Ladder 400×100');
+    expect(loadDeviceCableTrayTypes()[0].defaultUnitPrice).toBe(410000);
+
+    expect(useKuboStore.getState().deleteCustomCableTrayType(customType.type)).toBe(true);
+    expect(useKuboStore.getState().project.customCableTrayTypes).toHaveLength(0);
+    expect(loadDeviceCableTrayTypes()).toHaveLength(0);
+    expect(useKuboStore.getState().activeCableTrayType).toBe('elv_mesh');
   });
 
   it('includes the eight specified standard sizes with unpriced BOQ entries', () => {

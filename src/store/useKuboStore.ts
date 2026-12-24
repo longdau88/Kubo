@@ -941,6 +941,8 @@ interface KuboStoreState {
   deviceCableTrayTypes: CableTrayTypeDefinition[];
   setActiveCableTrayType: (type: CableTrayType, activateTool?: boolean) => void;
   addCustomCableTrayType: (definition: CableTrayTypeDefinition) => boolean;
+  updateCustomCableTrayType: (definition: CableTrayTypeDefinition) => boolean;
+  deleteCustomCableTrayType: (type: CableTrayType) => boolean;
   addCableTray: (points: Point2D[], type?: CableTrayType) => CableTrayElement | null;
   addCableTray3D: (points: Point3D[], type?: CableTrayType) => CableTrayElement | null;
   updateCableTray: (id: string, patch: Partial<CableTrayElement>, options?: { skipHistory?: boolean }) => void;
@@ -2609,6 +2611,73 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       return true;
     },
 
+    updateCustomCableTrayType: (definition) => {
+      const state = get();
+      if (!definition.type.startsWith('custom-')) {
+        triggerToast('Mã chủng loại máng tùy chỉnh không hợp lệ.');
+        return false;
+      }
+      const nextDeviceTypes = state.deviceCableTrayTypes.some((item) => item.type === definition.type)
+        ? state.deviceCableTrayTypes.map((item) => (item.type === definition.type ? definition : item))
+        : [...state.deviceCableTrayTypes, definition];
+      try {
+        saveDeviceCableTrayTypes(nextDeviceTypes);
+      } catch (error) {
+        console.error('Could not update the device cable-tray catalog.', error);
+        triggerToast('Không cập nhật được danh mục máng trên thiết bị.');
+        return false;
+      }
+
+      const existingProjectTypes = state.project.customCableTrayTypes ?? [];
+      const nextProjectTypes = existingProjectTypes.some((item) => item.type === definition.type)
+        ? existingProjectTypes.map((item) => (item.type === definition.type ? definition : item))
+        : [...existingProjectTypes, definition];
+
+      const hist = pushHistory();
+      set({
+        ...hist,
+        deviceCableTrayTypes: nextDeviceTypes,
+        project: {
+          ...state.project,
+          customCableTrayTypes: nextProjectTypes,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã cập nhật ${definition.name}.`);
+      return true;
+    },
+
+    deleteCustomCableTrayType: (type) => {
+      if (!type.startsWith('custom-')) return false;
+      const state = get();
+      const nextDeviceTypes = state.deviceCableTrayTypes.filter((item) => item.type !== type);
+      try {
+        saveDeviceCableTrayTypes(nextDeviceTypes);
+      } catch (error) {
+        console.error('Could not delete from the device cable-tray catalog.', error);
+        triggerToast('Không xóa được chủng loại máng trên thiết bị.');
+        return false;
+      }
+
+      const existingProjectTypes = state.project.customCableTrayTypes ?? [];
+      const nextProjectTypes = existingProjectTypes.filter((item) => item.type !== type);
+      const hist = pushHistory();
+      set({
+        ...hist,
+        deviceCableTrayTypes: nextDeviceTypes,
+        activeCableTrayType: state.activeCableTrayType === type ? 'elv_mesh' : state.activeCableTrayType,
+        project: {
+          ...state.project,
+          customCableTrayTypes: nextProjectTypes,
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast('Đã xóa chủng loại máng tùy chỉnh.');
+      return true;
+    },
+
     addCableTray: (points, type) => {
       if (points.length < 2) return null;
       const trayType = type ?? get().activeCableTrayType;
@@ -3509,7 +3578,35 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const site = project.site ?? createEmptySiteMasterplan(project.name);
       const hist = pushHistory();
 
-      const nextZones = mode === 'merge' ? [...site.zones, ...zones] : zones;
+      const nextZones =
+        mode === 'merge'
+          ? (() => {
+              const merged = [...site.zones];
+              const byCode = new Map<string, number>();
+              merged.forEach((z, idx) => {
+                const key = z.code.trim().toUpperCase();
+                if (key) byCode.set(key, idx);
+              });
+              for (const incoming of zones) {
+                const key = incoming.code.trim().toUpperCase();
+                const existingIdx = key ? byCode.get(key) : undefined;
+                if (existingIdx !== undefined) {
+                  const prev = merged[existingIdx];
+                  const preserveFloors = prev.floors && prev.floors.length > 0;
+                  merged[existingIdx] = {
+                    ...incoming,
+                    id: prev.id,
+                    floors: preserveFloors ? prev.floors : incoming.floors,
+                    floorCount: preserveFloors ? Math.max(prev.floorCount, prev.floors.length) : incoming.floorCount,
+                  };
+                } else {
+                  if (key) byCode.set(key, merged.length);
+                  merged.push(incoming);
+                }
+              }
+              return merged;
+            })()
+          : zones;
       const nextRoutes = mode === 'merge' ? [...site.routes, ...routes] : routes;
       const nextDevices = mode === 'merge' ? [...site.devices, ...devices] : devices;
       const nextDxfLines =
@@ -3545,7 +3642,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           updatedAt: new Date().toISOString(),
         },
         isDirty: true,
-        selection: zones[0] ? { type: 'site_zone', id: zones[0].id } : null,
+        selection: nextZones[0] ? { type: 'site_zone', id: nextZones[0].id } : null,
         activeTool: 'select',
         siteUnderlayModalOpen: false,
         cameraFitNonce: get().cameraFitNonce + 1,
@@ -3558,7 +3655,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       if (dxfLines && dxfLines.length > 0) parts.push(`${dxfLines.length} nét phác vector`);
       triggerToast(
         parts.length > 0
-          ? `Đã phác dựng Tổng mặt bằng: ${parts.join(', ')}`
+          ? `${mode === 'merge' ? 'Đã gộp / cập nhật' : 'Đã phác dựng'} Tổng mặt bằng: ${parts.join(', ')}`
           : 'Đã cập nhật Tổng mặt bằng'
       );
     },

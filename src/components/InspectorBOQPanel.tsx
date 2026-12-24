@@ -43,6 +43,7 @@ import {
   getCableTrayCatalog,
   getCableTrayPreset,
   getCableTrayPlanRotationDegrees,
+  rotateCableTrayDrops,
   rotateCableTrayPlan,
 } from '../core/mep/cableTrayCatalog';
 import {
@@ -229,6 +230,118 @@ export const InspectorBOQPanel: React.FC = () => {
     selection?.type === 'cable_tray'
       ? (floor.cableTrays ?? []).find((t) => t.id === selection.id)
       : undefined;
+
+  const [trayWidthDraft, setTrayWidthDraft] = useState('');
+  const [trayHeightDraft, setTrayHeightDraft] = useState('');
+  const [trayElevDraft, setTrayElevDraft] = useState('');
+  const [trayRotDraft, setTrayRotDraft] = useState('');
+
+  const selectedTrayCurrentDeg = useMemo(() => {
+    if (!selectedCableTray) return 0;
+    const route =
+      selectedCableTray.points3D ??
+      selectedCableTray.points.map((point) => ({
+        ...point,
+        z: selectedCableTray.elevation,
+      }));
+    return Number(
+      getCableTrayPlanRotationDegrees(route, selectedCableTray.planRotationDegrees).toFixed(1)
+    );
+  }, [selectedCableTray]);
+
+  useEffect(() => {
+    if (!selectedCableTray) return;
+    setTrayWidthDraft(String(Math.round(selectedCableTray.width * 1000)));
+    setTrayHeightDraft(String(Math.round(selectedCableTray.height * 1000)));
+    setTrayElevDraft(String(selectedCableTray.elevation));
+    setTrayRotDraft(String(selectedTrayCurrentDeg));
+  }, [
+    selectedCableTray?.id,
+    selectedCableTray?.width,
+    selectedCableTray?.height,
+    selectedCableTray?.elevation,
+    selectedTrayCurrentDeg,
+  ]);
+
+  const commitTrayWidth = () => {
+    if (!selectedCableTray) return;
+    const parsed = Number(trayWidthDraft);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setTrayWidthDraft(String(Math.round(selectedCableTray.width * 1000)));
+      return;
+    }
+    const clampedM = roundToMm(Math.max(0.03, Math.min(1.5, parsed / 1000)));
+    updateCableTray(selectedCableTray.id, { width: clampedM });
+    setTrayWidthDraft(String(Math.round(clampedM * 1000)));
+  };
+
+  const commitTrayHeight = () => {
+    if (!selectedCableTray) return;
+    const parsed = Number(trayHeightDraft);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setTrayHeightDraft(String(Math.round(selectedCableTray.height * 1000)));
+      return;
+    }
+    const clampedM = roundToMm(Math.max(0.025, Math.min(0.6, parsed / 1000)));
+    updateCableTray(selectedCableTray.id, { height: clampedM });
+    setTrayHeightDraft(String(Math.round(clampedM * 1000)));
+  };
+
+  const commitTrayElevation = () => {
+    if (!selectedCableTray) return;
+    const parsed = Number(trayElevDraft);
+    if (!Number.isFinite(parsed)) {
+      setTrayElevDraft(String(selectedCableTray.elevation));
+      return;
+    }
+    const clamped = roundToMm(Math.max(0.02, Math.min(15, parsed)));
+    updateCableTray(selectedCableTray.id, { elevation: clamped });
+    setTrayElevDraft(String(clamped));
+  };
+
+  const applyTrayRotation = (targetDegrees: number) => {
+    if (!selectedCableTray || !Number.isFinite(targetDegrees)) return;
+    const route =
+      selectedCableTray.points3D ??
+      selectedCableTray.points.map((point) => ({
+        ...point,
+        z: selectedCableTray.elevation,
+      }));
+    const currentDegrees = getCableTrayPlanRotationDegrees(
+      route,
+      selectedCableTray.planRotationDegrees
+    );
+    const normalizedTarget = ((targetDegrees % 360) + 360) % 360;
+    const points3D = rotateCableTrayPlan(route, normalizedTarget, currentDegrees);
+    const drops = rotateCableTrayDrops(
+      selectedCableTray.drops,
+      route,
+      normalizedTarget,
+      currentDegrees
+    );
+    updateCableTray(selectedCableTray.id, {
+      points3D,
+      points: points3D.map(({ x, y }) => ({ x, y })),
+      drops,
+      planRotationDegrees: normalizedTarget,
+    });
+    setTrayRotDraft(String(Number(normalizedTarget.toFixed(1))));
+  };
+
+  const commitTrayRotation = () => {
+    if (!selectedCableTray) return;
+    const trimmed = trayRotDraft.trim();
+    if (!trimmed) {
+      setTrayRotDraft(String(selectedTrayCurrentDeg));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setTrayRotDraft(String(selectedTrayCurrentDeg));
+      return;
+    }
+    applyTrayRotation(parsed);
+  };
   const selectedRaisedFloor =
     selection?.type === 'raised_floor'
       ? (floor.raisedFloors ?? []).find((rf) => rf.id === selection.id)
@@ -1747,14 +1860,16 @@ export const InspectorBOQPanel: React.FC = () => {
                     <input
                       type="number"
                       step={50}
-                      min={50}
-                      max={600}
-                      value={Math.round(selectedCableTray.width * 1000)}
-                      onChange={(e) =>
-                        updateCableTray(selectedCableTray.id, {
-                          width: roundToMm(Math.max(0.05, (Number(e.target.value) || 100) / 1000)),
-                        })
-                      }
+                      min={30}
+                      max={1500}
+                      value={trayWidthDraft}
+                      onChange={(e) => setTrayWidthDraft(e.target.value)}
+                      onBlur={commitTrayWidth}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
                     />
                   </div>
@@ -1762,15 +1877,17 @@ export const InspectorBOQPanel: React.FC = () => {
                     <label className="block text-[10px] text-ink-muted mb-0.5">Cao (mm)</label>
                     <input
                       type="number"
-                      step={20}
-                      min={40}
-                      max={200}
-                      value={Math.round(selectedCableTray.height * 1000)}
-                      onChange={(e) =>
-                        updateCableTray(selectedCableTray.id, {
-                          height: roundToMm(Math.max(0.04, (Number(e.target.value) || 100) / 1000)),
-                        })
-                      }
+                      step={10}
+                      min={25}
+                      max={600}
+                      value={trayHeightDraft}
+                      onChange={(e) => setTrayHeightDraft(e.target.value)}
+                      onBlur={commitTrayHeight}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
                     />
                   </div>
@@ -1780,25 +1897,41 @@ export const InspectorBOQPanel: React.FC = () => {
                       type="number"
                       step={0.05}
                       min={0.02}
-                      max={8}
-                      value={selectedCableTray.elevation}
-                      onChange={(e) =>
-                        updateCableTray(selectedCableTray.id, {
-                          elevation: roundToMm(Math.max(0.02, Number(e.target.value) || 2.3)),
-                        })
-                      }
+                      max={15}
+                      value={trayElevDraft}
+                      onChange={(e) => setTrayElevDraft(e.target.value)}
+                      onBlur={commitTrayElevation}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-full h-9 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="cable-tray-rotation"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    Góc xoay mặt bằng (°)
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="cable-tray-rotation"
+                      className="text-xs font-semibold text-ink-secondary"
+                    >
+                      Góc xoay mặt bằng (°)
+                    </label>
+                    <div className="flex items-center gap-1">
+                      {[-90, -45, 45, 90].map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => applyTrayRotation(selectedTrayCurrentDeg + delta)}
+                          className="h-6 px-1.5 rounded-md border border-surface-border bg-surface-elevated hover:border-brand-500 text-[10px] font-mono font-semibold text-ink-secondary hover:text-ink-primary cursor-pointer"
+                        >
+                          {delta > 0 ? `+${delta}°` : `${delta}°`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <input
                     id="cable-tray-rotation"
                     aria-label="Góc xoay mặt bằng (độ)"
@@ -1806,41 +1939,18 @@ export const InspectorBOQPanel: React.FC = () => {
                     min={0}
                     max={360}
                     step={1}
-                    value={Number(
-                      getCableTrayPlanRotationDegrees(
-                        selectedCableTray.points3D ??
-                          selectedCableTray.points.map((point) => ({
-                            ...point,
-                            z: selectedCableTray.elevation,
-                          })),
-                        selectedCableTray.planRotationDegrees
-                      ).toFixed(1)
-                    )}
-                    onChange={(event) => {
-                      if (event.currentTarget.value === '') return;
-                      const targetDegrees = Number(event.currentTarget.value);
-                      if (!Number.isFinite(targetDegrees)) return;
-                      const route =
-                        selectedCableTray.points3D ??
-                        selectedCableTray.points.map((point) => ({
-                          ...point,
-                          z: selectedCableTray.elevation,
-                        }));
-                      const currentDegrees = getCableTrayPlanRotationDegrees(
-                        route,
-                        selectedCableTray.planRotationDegrees
-                      );
-                      const points3D = rotateCableTrayPlan(route, targetDegrees, currentDegrees);
-                      updateCableTray(selectedCableTray.id, {
-                        points3D,
-                        points: points3D.map(({ x, y }) => ({ x, y })),
-                        planRotationDegrees: ((targetDegrees % 360) + 360) % 360,
-                      });
+                    value={trayRotDraft}
+                    onChange={(event) => setTrayRotDraft(event.currentTarget.value)}
+                    onBlur={commitTrayRotation}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.currentTarget.blur();
+                      }
                     }}
                     className="w-full h-9 px-3 rounded-xl border border-surface-border bg-surface-elevated text-xs font-mono font-semibold text-ink-primary"
                   />
                   <p className="text-[10px] text-ink-muted">
-                    Xoay tuyến trên mặt bằng, giữ nguyên cao độ; đoạn đứng sẽ xoay theo góc này.
+                    Nhập góc rồi nhấn Enter hoặc bấm nút ±45°/±90°; các đầu rẽ nhánh và đoạn đứng xoay đồng bộ.
                   </p>
                 </div>
 
@@ -1857,19 +1967,29 @@ export const InspectorBOQPanel: React.FC = () => {
                       <span className="self-center text-[10px] text-ink-muted">P{index + 1}</span>
                       {(['x', 'y', 'z'] as const).map((axis) => (
                         <input
-                          key={axis}
+                          key={`${axis}-${point[axis]}`}
                           aria-label={`Điểm ${index + 1}, ${axis.toUpperCase()}`}
                           type="number"
                           step={0.05}
-                          value={point[axis]}
-                          onChange={(event) => {
+                          min={axis === 'z' ? 0.02 : undefined}
+                          defaultValue={point[axis]}
+                          onBlur={(event) => {
+                            const parsed = Number(event.currentTarget.value);
+                            if (!Number.isFinite(parsed)) {
+                              event.currentTarget.value = String(point[axis]);
+                              return;
+                            }
+                            const value = axis === 'z' ? roundToMm(Math.max(0.02, parsed)) : roundToMm(parsed);
                             const next3D = points.map((current) => ({ ...current }));
-                            next3D[index][axis] = Number(event.currentTarget.value) || 0;
+                            next3D[index][axis] = value;
                             updateCableTray(selectedCableTray.id, {
                               points3D: next3D,
                               points: next3D.map(({ x, y }) => ({ x, y })),
                               elevation: next3D[0]?.z ?? selectedCableTray.elevation,
                             });
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') event.currentTarget.blur();
                           }}
                           className="w-full h-7 px-1.5 rounded border border-surface-border bg-surface-elevated text-[10px] font-mono text-ink-primary"
                         />

@@ -69,6 +69,8 @@ export const TopBar: React.FC = () => {
     setProjectModalMode,
     setImportModelModalOpen,
     setFloorplanImportModalOpen,
+    setSiteUnderlayModalOpen,
+    enterSiteMasterplan,
     setMaterialTakeoffModalOpen,
     rightPanelOpen,
     toggleRightPanel,
@@ -99,6 +101,8 @@ export const TopBar: React.FC = () => {
       setProjectModalMode: s.setProjectModalMode,
       setImportModelModalOpen: s.setImportModelModalOpen,
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
+      setSiteUnderlayModalOpen: s.setSiteUnderlayModalOpen,
+      enterSiteMasterplan: s.enterSiteMasterplan,
       setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
@@ -291,6 +295,22 @@ export const TopBar: React.FC = () => {
                     Lưu dự án vào máy
                   </span>
                   <kbd className="text-[10px] font-mono text-ink-muted">Ctrl+S</kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    enterSiteMasterplan();
+                    setSiteUnderlayModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left"
+                >
+                  <MapIcon className="w-4 h-4 text-sky-500" />
+                  <div>
+                    <div>Import / Cập nhật Tổng mặt bằng (Ảnh / .DWG / .DXF)</div>
+                    <div className="text-[10px] text-ink-muted">Nạp mới, thay thế hoặc gộp cập nhật vào Tổng mặt bằng cũ</div>
+                  </div>
                 </button>
 
                 <button

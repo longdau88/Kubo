@@ -13,12 +13,15 @@ interface BuildTrayOptions {
 }
 
 function getCableTrayFrame(tangent: THREE.Vector3, planRotationDegrees?: number): THREE.Matrix4 {
-  const verticalRun = Math.abs(tangent.y) > 0.7;
   const side = new THREE.Vector3(-tangent.z, 0, tangent.x);
-  if (side.lengthSq() < 1e-6) side.set(0, 0, 1);
-  else side.normalize();
-  if (verticalRun && planRotationDegrees !== undefined) {
-    side.applyAxisAngle(new THREE.Vector3(0, 1, 0), (planRotationDegrees * Math.PI) / 180);
+  if (side.lengthSq() < 1e-6) {
+    side.set(0, 0, 1);
+    if (planRotationDegrees !== undefined && Number.isFinite(planRotationDegrees)) {
+      // Plan 2D (x, y) maps to 3D (X, Z), so +deg in plan equals -deg around Three.js +Y axis.
+      side.applyAxisAngle(new THREE.Vector3(0, 1, 0), -(planRotationDegrees * Math.PI) / 180);
+    }
+  } else {
+    side.normalize();
   }
   const up = side.clone().cross(tangent).normalize();
   return new THREE.Matrix4().makeBasis(tangent, up, side);
@@ -72,7 +75,6 @@ export function buildCableTray3DGroup(
 
   const wallT = Math.min(0.014, tray.width * 0.08);
   const baseY = tray.elevation;
-  const isUnderfloor = baseY < 0.35;
   const path = getCableTrayPath3D(tray);
 
   for (let i = 0; i < path.length - 1; i++) {
@@ -181,15 +183,17 @@ export function buildCableTray3DGroup(
       segGroup.add(innerCable);
     }
 
-    // Ceiling suspension hanger rods (for overhead trays) or support feet (for underfloor trays)
+    // Ceiling suspension hanger rods (for overhead segments) or support feet (for underfloor segments)
+    const segY = (a.z + b.z) / 2;
+    const segUnderfloor = segY < 0.35;
     const hangerSpacing = 1.4;
     const hangerCount = Math.max(1, Math.floor(segLen / hangerSpacing));
     for (let hIdx = 0; hIdx < hangerCount; hIdx++) {
       const t = (hIdx + 0.5) / hangerCount;
       const lx = -segLen / 2 + t * segLen;
 
-      if (!verticalRun && !isUnderfloor && ceilingHeight > baseY + tray.height + 0.08) {
-        const rodH = ceilingHeight - baseY;
+      if (!verticalRun && !segUnderfloor && ceilingHeight > segY + tray.height + 0.08) {
+        const rodH = ceilingHeight - segY;
         const rodGeo = new THREE.CylinderGeometry(0.005, 0.005, rodH, 6);
         for (const side of [-1, 1]) {
           const rod = new THREE.Mesh(rodGeo, rodMat);
@@ -203,12 +207,12 @@ export function buildCableTray3DGroup(
         );
         strut.position.set(lx, -0.01, 0);
         segGroup.add(strut);
-      } else if (!verticalRun && isUnderfloor && baseY > 0.015) {
+      } else if (!verticalRun && segUnderfloor && segY > 0.015) {
         const leg = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.009, 0.012, baseY, 8),
+          new THREE.CylinderGeometry(0.009, 0.012, segY, 8),
           rodMat
         );
-        leg.position.set(lx, -baseY / 2, 0);
+        leg.position.set(lx, -segY / 2, 0);
         segGroup.add(leg);
       }
     }
@@ -257,7 +261,7 @@ export function buildCableTray3DGroup(
       bottomPlate.position.y = plateThickness / 2;
       bottomPlate.castShadow = !transparent;
       jointGroup.add(bottomPlate);
-      jointGroup.userData = { kuboType: 'cable_tray_joint', kuboId: tray.id };
+      jointGroup.userData = { kuboType: 'cable_tray', kuboId: tray.id, isStraightJoint: true };
       group.add(jointGroup);
     }
   }
@@ -273,11 +277,34 @@ export function buildCableTray3DGroup(
     group.add(corner);
   }
 
-  // Vertical drop-down chutes connecting tray to Racks / UPS / Electrical Panel
+  // Vertical drop-down / riser chutes connecting tray to Racks / UPS / Electrical Panel
   for (const drop of tray.drops ?? []) {
-    const dropTop = baseY + tray.height * 0.5;
-    const dropBottom = Math.max(0.02, Math.min(drop.targetElevation, dropTop - 0.05));
-    const dropH = Math.max(0.08, dropTop - dropBottom);
+    let trayZ = baseY;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      const t =
+        lenSq > 1e-8
+          ? Math.max(0, Math.min(1, ((drop.position.x - a.x) * dx + (drop.position.y - a.y) * dy) / lenSq))
+          : 0;
+      const px = a.x + dx * t;
+      const py = a.y + dy * t;
+      const distSq = (drop.position.x - px) ** 2 + (drop.position.y - py) ** 2;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        trayZ = a.z + (b.z - a.z) * t;
+      }
+    }
+
+    const trayAnchorY = trayZ + tray.height * 0.5;
+    const targetY = Math.max(0.02, drop.targetElevation);
+    const dropBottom = Math.max(0.02, Math.min(trayAnchorY, targetY));
+    const dropTop = Math.max(dropBottom + 0.08, Math.max(trayAnchorY, targetY));
+    const dropH = dropTop - dropBottom;
     const chuteSize = Math.max(0.08, Math.min(0.16, tray.width * 0.85));
 
     const chute = new THREE.Mesh(
@@ -288,12 +315,12 @@ export function buildCableTray3DGroup(
     chute.castShadow = !transparent;
     group.add(chute);
 
-    // Top flange collar at tray entry
+    // Flange collar at tray entry
     const collar = new THREE.Mesh(
       new THREE.BoxGeometry(chuteSize * 1.25, 0.03, chuteSize * 1.25),
       rodMat
     );
-    collar.position.set(drop.position.x, dropTop, drop.position.y);
+    collar.position.set(drop.position.x, trayAnchorY, drop.position.y);
     group.add(collar);
   }
 

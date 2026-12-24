@@ -57,6 +57,7 @@ import {
 } from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
 import { CableTrayTypeManager } from './CableTrayTypeManager';
+import { CableTrayPresetPicker } from './CableTrayPresetPicker';
 import type {
   FurnitureElement,
   FurniturePresetId,
@@ -498,7 +499,27 @@ export const Canvas2D: React.FC = () => {
   }, [activeTool, raisedFloorDrawMode]);
 
   useEffect(() => {
+    if (
+      placingTrayDropForId &&
+      (selection?.type !== 'cable_tray' || selection.id !== placingTrayDropForId)
+    ) {
+      setPlacingTrayDropForId(null);
+    }
+  }, [placingTrayDropForId, selection]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+      if (isEditable || document.querySelector('[role="dialog"]')) {
+        return;
+      }
+
       if (e.key === 'Escape') {
         setDrawStart(null);
         setRoomStart(null);
@@ -520,6 +541,8 @@ export const Canvas2D: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [trayPoints, addCableTray, rfPolyPoints, addRaisedFloorPolygon]);
+
+  const isSelectInteractive = activeTool === 'select' && !placingTrayDropForId;
 
   const worldToScreen = (p: Point2D): Point2D => ({
     x: viewSize.width / 2 + (p.x + pan.x) * scale,
@@ -998,14 +1021,14 @@ export const Canvas2D: React.FC = () => {
       <g
         key={op.id}
         transform={`translate(${screenC.x}, ${screenC.y}) rotate(${deg})`}
-        pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
+        pointerEvents={isSelectInteractive ? 'auto' : 'none'}
         onClick={(e) => {
-          if (activeTool !== 'select') return;
+          if (!isSelectInteractive) return;
           e.stopPropagation();
           setSelection({ type: 'opening', id: op.id });
           if (window.innerWidth < 1024) setMobileSheetOpen(true);
         }}
-        className={activeTool === 'select' ? 'cursor-pointer' : ''}
+        className={isSelectInteractive ? 'cursor-pointer' : ''}
       >
         {/* Mask wall behind opening */}
         <rect
@@ -1266,9 +1289,9 @@ export const Canvas2D: React.FC = () => {
       <g
         key={isGhost ? 'structure-ghost' : st.id}
         transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
-        pointerEvents={isGhost ? 'none' : activeTool === 'select' ? 'auto' : 'none'}
+        pointerEvents={isGhost ? 'none' : isSelectInteractive ? 'auto' : 'none'}
         onPointerDown={(e) => {
-          if (isGhost || activeTool !== 'select' || e.button !== 0) return;
+          if (isGhost || !isSelectInteractive || e.button !== 0) return;
           e.stopPropagation();
           setSelection({ type: 'structure', id: st.id });
           dragHistoryPushedRef.current = false;
@@ -1280,12 +1303,12 @@ export const Canvas2D: React.FC = () => {
           });
         }}
         onClick={(e) => {
-          if (isGhost || activeTool !== 'select') return;
+          if (isGhost || !isSelectInteractive) return;
           e.stopPropagation();
           setSelection({ type: 'structure', id: st.id });
           if (window.innerWidth < 1024) setMobileSheetOpen(true);
         }}
-        className={!isGhost && activeTool === 'select' ? 'cursor-move' : ''}
+        className={!isGhost && isSelectInteractive ? 'cursor-move' : ''}
       >
         {st.shape === 'round' ? (
           <>
@@ -1395,9 +1418,9 @@ export const Canvas2D: React.FC = () => {
       <g
         key={isGhost ? 'furniture-ghost' : item.id}
         transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
-        pointerEvents={isGhost ? 'none' : activeTool === 'select' ? 'auto' : 'none'}
+        pointerEvents={isGhost ? 'none' : isSelectInteractive ? 'auto' : 'none'}
         onPointerDown={(e) => {
-          if (isGhost || activeTool !== 'select' || e.button !== 0) return;
+          if (isGhost || !isSelectInteractive || e.button !== 0) return;
           e.stopPropagation();
           setSelection({ type: 'furniture', id: item.id });
           dragHistoryPushedRef.current = false;
@@ -2012,32 +2035,12 @@ export const Canvas2D: React.FC = () => {
         )}
 
         {activeTool === 'cable_tray' && (
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1 px-2 py-1 rounded-xl bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 shadow-md">
-            {cableTrayPresets.map((preset) => (
-              <button
-                key={preset.type}
-                type="button"
-                title={[
-                  preset.description,
-                  preset.heightRangeMm ? `Chiều cao H: ${preset.heightRangeMm} mm` : '',
-                  preset.thicknessRangeMm ? `Độ dày: ${preset.thicknessRangeMm} mm` : '',
-                  preset.defaultUnitPrice === 0 ? 'Chưa có đơn giá' : '',
-                ].filter(Boolean).join(' • ')}
-                onClick={() => setActiveCableTrayType(preset.type, true)}
-                className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                  activeCableTrayType === preset.type
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-surface-elevated text-ink-secondary hover:text-ink-primary'
-                }`}
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: preset.defaultColor }}
-                />
-                <span>{preset.shortName}</span>
-                <span className="font-mono opacity-80">{preset.specLabel}</span>
-              </button>
-            ))}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-xl bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 shadow-md">
+            <CableTrayPresetPicker
+              presets={cableTrayPresets}
+              activeType={activeCableTrayType}
+              onSelect={(type) => setActiveCableTrayType(type, true)}
+            />
             <CableTrayTypeManager />
             {trayPoints.length >= 2 && (
               <button
@@ -2172,7 +2175,7 @@ export const Canvas2D: React.FC = () => {
           const wPx = ul.widthMeters * scale;
           const hPx = ul.heightMeters * scale;
           const deg = (ul.rotation * 180) / Math.PI;
-          const canDragUnderlay = !ul.locked && activeTool === 'select' && !underlayCalibrating;
+          const canDragUnderlay = !ul.locked && isSelectInteractive && !underlayCalibrating;
           return (
             <g
               transform={`translate(${center.x}, ${center.y}) rotate(${deg})`}
@@ -2764,10 +2767,10 @@ export const Canvas2D: React.FC = () => {
             return (
               <g
                 key={tray.id}
-                pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
-                className={activeTool === 'select' ? 'cursor-pointer' : ''}
+                pointerEvents={isSelectInteractive ? 'auto' : 'none'}
+                className={isSelectInteractive ? 'cursor-pointer' : ''}
                 onClick={(e) => {
-                  if (activeTool !== 'select') return;
+                  if (!isSelectInteractive) return;
                   e.stopPropagation();
                   setSelection({ type: 'cable_tray', id: tray.id });
                   if (window.innerWidth < 1024) setMobileSheetOpen(true);
@@ -3008,14 +3011,14 @@ export const Canvas2D: React.FC = () => {
               <g
                 key={pin.id}
                 transform={`translate(${p.x}, ${p.y})`}
-                pointerEvents={activeTool === 'select' ? 'auto' : 'none'}
+                pointerEvents={isSelectInteractive ? 'auto' : 'none'}
                 onClick={(e) => {
-                  if (activeTool !== 'select') return;
+                  if (!isSelectInteractive) return;
                   e.stopPropagation();
                   setSelection({ type: 'pin', id: pin.id });
                   if (window.innerWidth < 1024) setMobileSheetOpen(true);
                 }}
-                className={activeTool === 'select' ? 'cursor-pointer' : ''}
+                className={isSelectInteractive ? 'cursor-pointer' : ''}
               >
                 {pin.severity !== 'info' && (
                   <circle r={15} fill={color} fillOpacity={0.22} />

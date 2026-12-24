@@ -363,6 +363,39 @@ export function rotateCableTrayPlan(
   }));
 }
 
+export function rotateCableTrayDrops<T extends { position: { x: number; y: number } }>(
+  drops: T[] | undefined,
+  points: Point3D[],
+  targetDegrees: number,
+  currentDegrees = getCableTrayPlanRotationDegrees(points)
+): T[] {
+  if (!drops || drops.length === 0) return [];
+  if (points.length < 2 || !Number.isFinite(targetDegrees)) {
+    return drops.map((drop) => ({ ...drop, position: { ...drop.position } }));
+  }
+  const normalizedTarget = ((targetDegrees % 360) + 360) % 360;
+  const delta = ((normalizedTarget - currentDegrees) * Math.PI) / 180;
+  const center = points.reduce(
+    (sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }),
+    { x: 0, y: 0 }
+  );
+  const cos = Math.cos(delta);
+  const sin = Math.sin(delta);
+  return drops.map((drop) => ({
+    ...drop,
+    position: {
+      x:
+        Math.round(
+          (center.x + (drop.position.x - center.x) * cos - (drop.position.y - center.y) * sin) * 1000
+        ) / 1000,
+      y:
+        Math.round(
+          (center.y + (drop.position.x - center.x) * sin + (drop.position.y - center.y) * cos) * 1000
+        ) / 1000,
+    },
+  }));
+}
+
 export function cableTrayLengthMeters(tray: CableTrayPathSource): number {
   if (tray.points3D && tray.points3D.length >= 2) {
     let total = 0;

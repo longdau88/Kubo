@@ -6,6 +6,7 @@ import type {
 } from '../schema/kuboSchema';
 import * as XLSX from '@e965/xlsx';
 import { calculateFloorsBOQ, formatVND } from './boqEngine';
+import { CABLE_TRAY_SECTION_LENGTH_METERS } from '../mep/cableTrayCatalog';
 
 export type MaterialGroupKey =
   | 'demolition'
@@ -350,15 +351,30 @@ export function calculateMaterialTakeoff(
 
   // 8. Indoor MEP / ELV Cable Trays (grouped from BOQ lineItems)
   for (const line of boq.lineItems.filter((l) => l.category === 'cable_tray')) {
-    const sticks = line.quantity / 2.5;
+    if (line.unit === 'cái' || line.id.startsWith('boq-tray-straight-joints-')) {
+      pushItem('mep_tray', {
+        name: line.name,
+        spec: `Bản mã / kẹp nối thẳng đoạn ${CABLE_TRAY_SECTION_LENGTH_METERS}m`,
+        netQuantity: line.quantity,
+        wastePercent: 0,
+        orderQuantity: Math.ceil(line.quantity),
+        unit: 'cái',
+        unitPrice: line.unitPrice,
+        note: line.formulaNote,
+      });
+      continue;
+    }
+
+    const sectionLen = CABLE_TRAY_SECTION_LENGTH_METERS;
+    const sticks = line.quantity / sectionLen;
     pushItem('mep_tray', {
       name: line.name,
-      spec: 'Cây tiêu chuẩn dài 2.5m (mạ kẽm / sơn tĩnh điện)',
-      netQuantity: line.quantity,
+      spec: `Cây tiêu chuẩn dài ${sectionLen}m (mạ kẽm / sơn tĩnh điện)`,
+      netQuantity: round2(sticks),
       wastePercent: wastePct,
       orderQuantity: applyWaste(sticks, wastePct, true),
-      unit: 'cây (2.5m)',
-      unitPrice: Math.round(line.unitPrice * 2.5),
+      unit: `cây (${sectionLen}m)`,
+      unitPrice: Math.round(line.unitPrice * sectionLen),
       note: `${line.quantity.toFixed(2)} m thực tế • ${line.formulaNote}`,
     });
   }

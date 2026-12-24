@@ -340,6 +340,9 @@ export function disposeObject3DDeep(
   const disposedGeos = new Set<THREE.BufferGeometry>();
   const disposedMats = new Set<THREE.Material>();
   root.traverse((obj) => {
+    if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+      (obj as THREE.InstancedMesh).dispose();
+    }
     const mesh = obj as THREE.Mesh;
     if (mesh.geometry && !mesh.userData?.__sharedPrototypeGeometry && !disposedGeos.has(mesh.geometry)) {
       disposedGeos.add(mesh.geometry);

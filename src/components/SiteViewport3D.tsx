@@ -218,10 +218,8 @@ export const SiteViewport3D: React.FC = () => {
         x: roundToMm(drag.object.position.x),
         y: roundToMm(drag.object.position.z),
       };
-      const rotation = THREE.MathUtils.euclideanModulo(
-        Math.PI / 2 - drag.object.rotation.y,
-        Math.PI * 2
-      );
+      const yaw = new THREE.Euler().setFromQuaternion(drag.object.quaternion, 'YXZ').y;
+      const rotation = THREE.MathUtils.euclideanModulo(Math.PI / 2 - yaw, Math.PI * 2);
       const rotationDelta = Math.atan2(
         Math.sin(rotation - drag.rotation),
         Math.cos(rotation - drag.rotation)
@@ -311,6 +309,7 @@ export const SiteViewport3D: React.FC = () => {
       if (raycaster.intersectObject(transformHelper, true).length === 0) return;
 
       transformPointerCapturedRef.current = true;
+      pointerStartedOnTransform = true;
       suspendOrbitForTransform();
       try {
         renderer.domElement.setPointerCapture(e.pointerId);
@@ -320,6 +319,7 @@ export const SiteViewport3D: React.FC = () => {
     };
     let downX = 0;
     let downY = 0;
+    let pointerStartedOnTransform = false;
 
     const findSiteHit = (clientX: number, clientY: number) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -347,6 +347,9 @@ export const SiteViewport3D: React.FC = () => {
       downY = e.clientY;
     };
     const onUp = (e: PointerEvent) => {
+      const wasTransformClick = pointerStartedOnTransform || transformPointerCapturedRef.current;
+      pointerStartedOnTransform = false;
+      if (wasTransformClick) return;
       if (e.button !== 0 || Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
       const hit = findSiteHit(e.clientX, e.clientY);
       setSelection(hit);
@@ -761,7 +764,16 @@ export const SiteViewport3D: React.FC = () => {
     transformControls.showY = deviceTransformMode === 'rotate';
     transformControls.showZ = deviceTransformMode === 'translate';
     transformControls.enabled = true;
-  }, [deviceTransformMode, modelNonce, phaseFilter, selection, site.devices]);
+  }, [
+    deviceTransformMode,
+    mediaNonce,
+    modelNonce,
+    phaseFilter,
+    project.customModels,
+    selection,
+    site,
+    sunlightMode,
+  ]);
 
   const fitCamera3D = () => {
     const rig = rigRef.current;

@@ -170,4 +170,32 @@ describe('walk collision', () => {
 
     expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(false);
   });
+
+  it('blocks walking through a downward vertical cable-tray riser', () => {
+    const floor = makeFloor();
+    floor.cableTrays = [
+      {
+        id: 'down-riser',
+        type: 'power_trunk',
+        name: 'Downward riser',
+        points: [
+          { x: 0, y: 0 },
+          { x: 0, y: 0 },
+        ],
+        points3D: [
+          { x: 0, y: 0, z: 2.4 },
+          { x: 0, y: 0, z: 0.1 },
+        ],
+        width: 0.2,
+        height: 0.1,
+        elevation: 2.4,
+        color: '#ef4444',
+        unitPricePerMeter: 0,
+        phase: 'new',
+      },
+    ];
+
+    expect(isWalkPositionBlocked(floor, 0, 0, 0, 0, new Set())).toBe(true);
+    expect(isWalkPositionBlocked(floor, 0, 1.5, 0, 0, new Set())).toBe(false);
+  });
 });
