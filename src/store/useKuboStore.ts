@@ -148,6 +148,8 @@ export function getActiveFloor(project: KuboProject, activeFloorIndex: number): 
     ...floor,
     furniture: floor.furniture ?? [],
     structures: floor.structures ?? [],
+    cableTrays: floor.cableTrays ?? [],
+    raisedFloors: floor.raisedFloors ?? [],
     underlay: floor.underlay ?? null,
   };
 }
@@ -162,6 +164,8 @@ function recalculateElevations(floors: FloorLevel[]): FloorLevel[] {
       elevation: nextElevation,
       furniture: f.furniture ?? [],
       structures: f.structures ?? [],
+      cableTrays: f.cableTrays ?? [],
+      raisedFloors: f.raisedFloors ?? [],
       underlay: f.underlay ?? null,
     };
   });
@@ -221,6 +225,8 @@ function sanitizeImportedProject(parsed: KuboProject): KuboProject {
       pins: safePins,
       furniture: Array.isArray(fl?.furniture) ? fl.furniture : [],
       structures: Array.isArray(fl?.structures) ? fl.structures : [],
+      cableTrays: Array.isArray(fl?.cableTrays) ? fl.cableTrays : [],
+      raisedFloors: Array.isArray(fl?.raisedFloors) ? fl.raisedFloors : [],
       underlay: safeUnderlay,
     };
   });

@@ -1,0 +1,129 @@
+// Production PostgreSQL Schema Reference (Supabase / Neon / On-Premise Postgres)
+// Tables are also auto-bootstrapped identically by server/src/db/migrations.ts
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id        String    @id @default(uuid())
+  name      String
+  code      String    @unique
+  createdAt DateTime  @default(now()) @map("created_at")
+  users     User[]
+  projects  Project[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String          @id @default(uuid())
+  orgId        String          @map("org_id")
+  email        String          @unique
+  passwordHash String          @map("password_hash")
+  fullName     String          @map("full_name")
+  systemRole   String          @default("member") @map("system_role") // super_admin | org_admin | member
+  isActive     Boolean         @default(true) @map("is_active")
+  createdAt    DateTime        @default(now()) @map("created_at")
+  org          Organization    @relation(fields: [orgId], references: [id])
+  memberships  ProjectMember[]
+
+  @@index([orgId])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model Project {
+  id         String            @id @default(uuid())
+  orgId      String            @map("org_id")
+  createdBy  String            @map("created_by")
+  code       String?
+  name       String
+  clientName String            @default("") @map("client_name")
+  address    String            @default("")
+  status     String            @default("draft") // draft | survey | design | approved | archived
+  version    Int               @default(1)
+  payload    Json
+  createdAt  DateTime          @default(now()) @map("created_at")
+  updatedAt  DateTime          @updatedAt @map("updated_at")
+  deletedAt  DateTime?         @map("deleted_at")
+  org        Organization      @relation(fields: [orgId], references: [id])
+  members    ProjectMember[]
+  revisions  ProjectRevision[]
+  shareLinks ShareLink[]
+
+  @@index([orgId, deletedAt])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  userId    String   @map("user_id")
+  role      String   // owner | editor | field_inspector | viewer
+  grantedBy String?  @map("granted_by")
+  createdAt DateTime @default(now()) @map("created_at")
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+  @@map("project_members")
+}
+
+model ProjectRevision {
+  id            String   @id @default(uuid())
+  projectId     String   @map("project_id")
+  versionNumber Int      @map("version_number")
+  label         String
+  snapshot      Json
+  createdBy     String   @map("created_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, versionNumber])
+  @@map("project_revisions")
+}
+
+model ShareLink {
+  id        String    @id @default(uuid())
+  projectId String    @map("project_id")
+  token     String    @unique
+  pinHash   String?   @map("pin_hash")
+  expiresAt DateTime? @map("expires_at")
+  createdBy String    @map("created_by")
+  createdAt DateTime  @default(now()) @map("created_at")
+  revokedAt DateTime? @map("revoked_at")
+  project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("share_links")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  projectId String?  @map("project_id")
+  actorId   String   @map("actor_id")
+  action    String
+  diffMeta  Json?    @map("diff_meta")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([projectId, createdAt])
+  @@map("audit_logs")
+}

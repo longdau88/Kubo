@@ -3,19 +3,43 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
   Clock,
+  Cloud,
+  CloudUpload,
+  Copy,
   Download,
   FilePlus2,
   FolderOpen,
+  History,
   Home,
   Layers,
+  Link2,
+  RefreshCw,
   Save,
   Server,
+  Shield,
   Trash2,
   Upload,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useKuboStore, type SavedProjectEntry } from '../store/useKuboStore';
+import { useAuthStore } from '../store/useAuthStore';
+import {
+  kuboApi,
+  type CloudProjectMember,
+  type CloudProjectRevision,
+  type CloudShareLink,
+  type ProjectRole,
+} from '../core/api/kuboApiClient';
 import { hydrateProjectForExport } from '../core/export/projectExporter';
+
+const PROJECT_ROLE_META: Record<ProjectRole, { label: string; cls: string }> = {
+  owner: { label: 'Chủ dự án', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/40' },
+  editor: { label: 'Chỉnh sửa', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40' },
+  field_inspector: { label: 'Giám sát HT', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/40' },
+  viewer: { label: 'Chỉ xem', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/40' },
+};
 
 function formatSavedTime(iso: string): string {
   try {
@@ -84,15 +108,52 @@ export const ProjectManagerModal: React.FC = () => {
     }))
   );
 
+  const {
+    user,
+    cloudProjects,
+    cloudLoading,
+    activeCloudBinding,
+    setAuthModalOpen,
+    refreshCloudProjects,
+    openCloudProject,
+    saveCurrentProjectToCloud,
+    deleteCloudProject,
+  } = useAuthStore(
+    useShallow((s) => ({
+      user: s.user,
+      cloudProjects: s.cloudProjects,
+      cloudLoading: s.cloudLoading,
+      activeCloudBinding: s.activeCloudBinding,
+      setAuthModalOpen: s.setAuthModalOpen,
+      refreshCloudProjects: s.refreshCloudProjects,
+      openCloudProject: s.openCloudProject,
+      saveCurrentProjectToCloud: s.saveCurrentProjectToCloud,
+      deleteCloudProject: s.deleteCloudProject,
+    }))
+  );
+
   const [newName, setNewName] = useState('Công trình khảo sát mới');
   const [newClient, setNewClient] = useState('');
   const [newAddress, setNewAddress] = useState('');
   const [newCeiling, setNewCeiling] = useState('2.8');
   const [importError, setImportError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'new' | 'open' | 'cloud'>('open');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
+
+  // Per-project RBAC / Revisions / Share Link drawer state
+  const [managingProjectId, setManagingProjectId] = useState<string | null>(null);
+  const [projectMembers, setProjectMembers] = useState<CloudProjectMember[]>([]);
+  const [projectRevisions, setProjectRevisions] = useState<CloudProjectRevision[]>([]);
+  const [projectShares, setProjectShares] = useState<CloudShareLink[]>([]);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<ProjectRole>('editor');
+  const [revisionLabel, setRevisionLabel] = useState('');
+  const [sharePin, setSharePin] = useState('');
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Only initialize the New Project form when opening or switching to 'new' mode
-  // (NOT when savedProjects.length changes after clicking "Lưu trước"!)
+  // Sync modal tab when opened
   useEffect(() => {
     if (projectModalMode === 'new') {
       const count = useKuboStore.getState().savedProjects.length;
@@ -100,9 +161,35 @@ export const ProjectManagerModal: React.FC = () => {
       setNewClient('');
       setNewAddress('');
       setNewCeiling('2.8');
+      setActiveTab('new');
+    } else if (projectModalMode === 'open') {
+      setActiveTab(user ? 'cloud' : 'open');
+      if (user) void refreshCloudProjects();
     }
     setImportError(null);
-  }, [projectModalMode]);
+    setCloudError(null);
+    setManagingProjectId(null);
+  }, [projectModalMode, user, refreshCloudProjects]);
+
+  const loadProjectManageData = async (pid: string, role: ProjectRole) => {
+    setCloudError(null);
+    try {
+      const [mRes, rRes] = await Promise.all([
+        kuboApi.listMembers(pid),
+        kuboApi.listRevisions(pid),
+      ]);
+      setProjectMembers(mRes.data?.members ?? []);
+      setProjectRevisions(rRes.data?.revisions ?? []);
+      if (role === 'owner') {
+        const sRes = await kuboApi.listShareLinks(pid);
+        setProjectShares(sRes.data?.shareLinks ?? []);
+      } else {
+        setProjectShares([]);
+      }
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Không tải được chi tiết phân quyền.');
+    }
+  };
 
   if (!projectModalMode) return null;
 
@@ -149,9 +236,9 @@ export const ProjectManagerModal: React.FC = () => {
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
             <button
               type="button"
-              onClick={() => setProjectModalMode('new')}
+              onClick={() => setActiveTab('new')}
               className={`h-9 px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap ${
-                projectModalMode === 'new'
+                activeTab === 'new'
                   ? 'bg-brand-600 text-white border-brand-600'
                   : 'bg-surface-elevated text-ink-secondary border-surface-border hover:text-ink-primary'
               }`}
@@ -161,18 +248,44 @@ export const ProjectManagerModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setProjectModalMode('open')}
+              onClick={() => {
+                setActiveTab('cloud');
+                if (user) void refreshCloudProjects();
+              }}
               className={`h-9 px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap ${
-                projectModalMode === 'open'
+                activeTab === 'cloud'
+                  ? 'bg-brand-600 text-white border-brand-600'
+                  : 'bg-surface-elevated text-ink-secondary border-surface-border hover:text-ink-primary'
+              }`}
+            >
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span>Dự án Cloud</span>
+              {user && (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                    activeTab === 'cloud'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-brand-500/15 text-brand-500'
+                  }`}
+                >
+                  {cloudProjects.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('open')}
+              className={`h-9 px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap ${
+                activeTab === 'open'
                   ? 'bg-brand-600 text-white border-brand-600'
                   : 'bg-surface-elevated text-ink-secondary border-surface-border hover:text-ink-primary'
               }`}
             >
               <FolderOpen className="w-4 h-4 shrink-0" />
-              <span>Dự án đã lưu</span>
+              <span>Lưu trên máy</span>
               <span
                 className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                  projectModalMode === 'open'
+                  activeTab === 'open'
                     ? 'bg-white/20 text-white'
                     : 'bg-brand-500/15 text-brand-500'
                 }`}
@@ -212,7 +325,7 @@ export const ProjectManagerModal: React.FC = () => {
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {projectModalMode === 'new' ? (
+          {activeTab === 'new' ? (
             <form onSubmit={handleCreateSubmit} className="space-y-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-ink-secondary">Tên công trình / Dự án *</label>
@@ -279,6 +392,506 @@ export const ProjectManagerModal: React.FC = () => {
                 </button>
               </div>
             </form>
+          ) : activeTab === 'cloud' ? (
+            <div className="space-y-4">
+              {cloudError && (
+                <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/12 text-xs text-rose-400 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{cloudError}</span>
+                </div>
+              )}
+
+              {!user ? (
+                <div className="rounded-2xl border border-dashed border-surface-border p-8 text-center space-y-3">
+                  <Cloud className="w-10 h-10 text-brand-400 mx-auto" />
+                  <div className="text-sm font-bold text-ink-primary">
+                    Đăng nhập để quản lý dự án & phân quyền trên Cloud
+                  </div>
+                  <p className="text-xs text-ink-muted max-w-md mx-auto">
+                    Lưu dự án lên máy chủ, mời kỹ sư / giám sát / chủ đầu tư với quyền chi tiết (Chủ dự án, Chỉnh sửa, Giám sát hiện trường, Chỉ xem) và quản lý lịch sử phiên bản.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProjectModalMode(null);
+                      setAuthModalOpen(true);
+                    }}
+                    className="h-9 px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Đăng nhập Kubo Cloud
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Cloud Sync Action Strip */}
+                  <div className="p-3 rounded-xl border border-brand-500/35 bg-brand-500/8 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-ink-primary truncate">
+                        Đang mở: {projectName}
+                      </div>
+                      <div className="text-[11px] text-ink-muted">
+                        {activeCloudBinding
+                          ? `Đã liên kết Cloud • v${activeCloudBinding.version} • Vai trò: ${PROJECT_ROLE_META[activeCloudBinding.myRole].label}`
+                          : 'Dự án đang ở trên máy — bấm để lưu lên Cloud & phân quyền'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(!activeCloudBinding || activeCloudBinding.myRole !== 'viewer') && (
+                        <button
+                          type="button"
+                          disabled={cloudBusy}
+                          onClick={async () => {
+                            setCloudError(null);
+                            setCloudBusy(true);
+                            try {
+                              await saveCurrentProjectToCloud(false);
+                            } catch (err) {
+                              setCloudError(
+                                err instanceof Error ? err.message : 'Không thể lưu lên Cloud.'
+                              );
+                            } finally {
+                              setCloudBusy(false);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          <span>
+                            {activeCloudBinding ? `Đồng bộ v${activeCloudBinding.version + 1}` : 'Lưu lên Cloud'}
+                          </span>
+                        </button>
+                      )}
+                      {activeCloudBinding && (
+                        <button
+                          type="button"
+                          disabled={cloudBusy}
+                          onClick={async () => {
+                            setCloudError(null);
+                            setCloudBusy(true);
+                            try {
+                              await saveCurrentProjectToCloud(true);
+                            } catch (err) {
+                              setCloudError(
+                                err instanceof Error ? err.message : 'Không thể tạo bản sao Cloud.'
+                              );
+                            } finally {
+                              setCloudBusy(false);
+                            }
+                          }}
+                          className="h-8 px-2.5 rounded-lg border border-surface-border bg-surface-panel hover:border-brand-500 text-xs font-semibold text-ink-primary cursor-pointer"
+                        >
+                          Lưu bản mới
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void refreshCloudProjects()}
+                        title="Làm mới danh sách Cloud"
+                        className="h-8 w-8 rounded-lg border border-surface-border bg-surface-panel flex items-center justify-center text-ink-secondary hover:text-ink-primary cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${cloudLoading ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Cloud Projects List */}
+                  {cloudProjects.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-surface-border p-8 text-center space-y-2">
+                      <Cloud className="w-8 h-8 text-ink-muted mx-auto opacity-60" />
+                      <div className="text-sm font-semibold text-ink-primary">
+                        Chưa có dự án nào trên Cloud mà bạn được phân quyền
+                      </div>
+                      <p className="text-xs text-ink-muted">
+                        Bấm <strong>Lưu lên Cloud</strong> ở trên để tải dự án hiện tại lên máy chủ, hoặc nhờ Chủ dự án phân quyền cho tài khoản <code className="font-mono">{user.email}</code>.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {cloudProjects.map((cp) => {
+                        const roleMeta = PROJECT_ROLE_META[cp.myRole];
+                        const isManaging = managingProjectId === cp.id;
+                        const isActive = activeCloudBinding?.cloudId === cp.id;
+                        return (
+                          <div
+                            key={cp.id}
+                            className={`rounded-xl border transition-colors ${
+                              isActive
+                                ? 'border-brand-500 bg-brand-500/8'
+                                : 'border-surface-border bg-surface-elevated/60'
+                            }`}
+                          >
+                            <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-bold text-ink-primary truncate">
+                                    {cp.name}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${roleMeta.cls}`}
+                                  >
+                                    {roleMeta.label}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-[10px] text-ink-muted">
+                                    v{cp.version}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-muted">
+                                  <span className="flex items-center gap-1">
+                                    <Users className="w-3 h-3 text-brand-400" />
+                                    {cp.memberCount} thành viên
+                                  </span>
+                                  <span className="flex items-center gap-1">
+                                    <Clock className="w-3 h-3" />
+                                    {formatSavedTime(cp.updatedAt)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={cloudBusy}
+                                  onClick={async () => {
+                                    setCloudError(null);
+                                    setCloudBusy(true);
+                                    try {
+                                      await openCloudProject(cp.id);
+                                      setProjectModalMode(null);
+                                    } catch (err) {
+                                      setCloudError(
+                                        err instanceof Error ? err.message : 'Không thể mở dự án Cloud.'
+                                      );
+                                    } finally {
+                                      setCloudBusy(false);
+                                    }
+                                  }}
+                                  className="h-8 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Mở
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isManaging) {
+                                      setManagingProjectId(null);
+                                    } else {
+                                      setManagingProjectId(cp.id);
+                                      void loadProjectManageData(cp.id, cp.myRole);
+                                    }
+                                  }}
+                                  title="Phân quyền thành viên, lịch sử phiên bản & chia sẻ"
+                                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                    isManaging
+                                      ? 'bg-amber-600 text-white border-amber-500'
+                                      : 'border-surface-border bg-surface-panel text-ink-secondary hover:text-ink-primary'
+                                  }`}
+                                >
+                                  <Shield className="w-3.5 h-3.5" />
+                                  <span>Phân quyền</span>
+                                </button>
+                                {cp.myRole === 'owner' && (
+                                  <button
+                                    type="button"
+                                    disabled={cloudBusy}
+                                    onClick={async () => {
+                                      setCloudError(null);
+                                      setCloudBusy(true);
+                                      try {
+                                        await deleteCloudProject(cp.id);
+                                      } catch (err) {
+                                        setCloudError(
+                                          err instanceof Error ? err.message : 'Không thể xóa dự án.'
+                                        );
+                                      } finally {
+                                        setCloudBusy(false);
+                                      }
+                                    }}
+                                    title="Xóa dự án (chỉ Chủ dự án)"
+                                    className="h-8 w-8 rounded-lg border border-surface-border bg-surface-panel hover:bg-rose-600 hover:border-rose-500 text-ink-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Inline RBAC Members + Revisions + Share Links Panel */}
+                            {isManaging && (
+                              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-surface-border/80 space-y-3 bg-surface-panel/60 rounded-b-xl">
+                                {/* 1. RBAC Members */}
+                                <div className="space-y-2">
+                                  <div className="text-[11px] font-bold text-ink-primary flex items-center gap-1.5">
+                                    <Users className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Phân quyền Thành viên ({projectMembers.length})</span>
+                                  </div>
+
+                                  {cp.myRole === 'owner' && (
+                                    <form
+                                      onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        if (!inviteEmail.trim()) return;
+                                        setCloudError(null);
+                                        try {
+                                          const res = await kuboApi.upsertMember(
+                                            cp.id,
+                                            inviteEmail.trim(),
+                                            inviteRole
+                                          );
+                                          setProjectMembers(res.data?.members ?? []);
+                                          setInviteEmail('');
+                                          showToast('Đã cấp quyền thành viên dự án');
+                                          void refreshCloudProjects();
+                                        } catch (err) {
+                                          setCloudError(
+                                            err instanceof Error ? err.message : 'Không thể phân quyền.'
+                                          );
+                                        }
+                                      }}
+                                      className="flex flex-wrap items-center gap-1.5"
+                                    >
+                                      <input
+                                        type="email"
+                                        required
+                                        value={inviteEmail}
+                                        onChange={(e) => setInviteEmail(e.target.value)}
+                                        placeholder="Email thành viên (VD: viewer@kubo.vn)"
+                                        className="flex-1 min-w-[180px] h-8 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono text-ink-primary"
+                                      />
+                                      <select
+                                        value={inviteRole}
+                                        onChange={(e) => setInviteRole(e.target.value as ProjectRole)}
+                                        className="h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary cursor-pointer"
+                                      >
+                                        <option value="viewer">Chỉ xem (Viewer)</option>
+                                        <option value="field_inspector">Giám sát hiện trường</option>
+                                        <option value="editor">Chỉnh sửa (Editor)</option>
+                                        <option value="owner">Chủ dự án (Owner)</option>
+                                      </select>
+                                      <button
+                                        type="submit"
+                                        className="h-8 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <UserPlus className="w-3.5 h-3.5" /> Cấp quyền
+                                      </button>
+                                    </form>
+                                  )}
+
+                                  <div className="space-y-1">
+                                    {projectMembers.map((m) => (
+                                      <div
+                                        key={m.id}
+                                        className="px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-elevated/60 flex items-center justify-between gap-2 text-xs"
+                                      >
+                                        <div className="min-w-0">
+                                          <span className="font-semibold text-ink-primary">{m.full_name}</span>{' '}
+                                          <span className="font-mono text-[10.5px] text-ink-muted">({m.email})</span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          {cp.myRole === 'owner' ? (
+                                            <>
+                                              <select
+                                                value={m.role}
+                                                onChange={async (e) => {
+                                                  setCloudError(null);
+                                                  try {
+                                                    const res = await kuboApi.updateMemberRole(
+                                                      cp.id,
+                                                      m.user_id,
+                                                      e.target.value as ProjectRole
+                                                    );
+                                                    setProjectMembers(res.data?.members ?? []);
+                                                  } catch (err) {
+                                                    setCloudError(
+                                                      err instanceof Error ? err.message : 'Lỗi đổi quyền.'
+                                                    );
+                                                  }
+                                                }}
+                                                className="h-7 px-1.5 rounded border border-surface-border bg-surface-panel text-[11px] font-semibold text-ink-primary cursor-pointer"
+                                              >
+                                                <option value="viewer">Chỉ xem</option>
+                                                <option value="field_inspector">Giám sát HT</option>
+                                                <option value="editor">Chỉnh sửa</option>
+                                                <option value="owner">Chủ dự án</option>
+                                              </select>
+                                              <button
+                                                type="button"
+                                                onClick={async () => {
+                                                  setCloudError(null);
+                                                  try {
+                                                    const res = await kuboApi.removeMember(cp.id, m.user_id);
+                                                    setProjectMembers(res.data?.members ?? []);
+                                                    void refreshCloudProjects();
+                                                  } catch (err) {
+                                                    setCloudError(
+                                                      err instanceof Error ? err.message : 'Không thể gỡ thành viên.'
+                                                    );
+                                                  }
+                                                }}
+                                                className="p-1 text-rose-400 hover:bg-rose-500/20 rounded cursor-pointer"
+                                                title="Gỡ khỏi dự án"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${PROJECT_ROLE_META[m.role].cls}`}
+                                            >
+                                              {PROJECT_ROLE_META[m.role].label}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {/* 2. Revisions Snapshot */}
+                                <div className="space-y-1.5 pt-2 border-t border-surface-border/70">
+                                  <div className="text-[11px] font-bold text-ink-primary flex items-center gap-1.5">
+                                    <History className="w-3.5 h-3.5 text-sky-400" />
+                                    <span>Lịch sử Phiên bản ({projectRevisions.length})</span>
+                                  </div>
+                                  {(cp.myRole === 'owner' || cp.myRole === 'editor') && (
+                                    <form
+                                      onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        if (!revisionLabel.trim()) return;
+                                        setCloudError(null);
+                                        try {
+                                          await kuboApi.createRevision(cp.id, revisionLabel.trim());
+                                          setRevisionLabel('');
+                                          const rRes = await kuboApi.listRevisions(cp.id);
+                                          setProjectRevisions(rRes.data?.revisions ?? []);
+                                          showToast('Đã chốt phiên bản (snapshot)');
+                                        } catch (err) {
+                                          setCloudError(
+                                            err instanceof Error ? err.message : 'Không thể chốt phiên bản.'
+                                          );
+                                        }
+                                      }}
+                                      className="flex items-center gap-1.5"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={revisionLabel}
+                                        onChange={(e) => setRevisionLabel(e.target.value)}
+                                        placeholder="Nhãn chốt phiên bản (VD: PA1-v3 gửi CĐT)"
+                                        className="flex-1 h-7 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs text-ink-primary"
+                                      />
+                                      <button
+                                        type="submit"
+                                        className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Chốt bản
+                                      </button>
+                                    </form>
+                                  )}
+                                  {projectRevisions.length > 0 && (
+                                    <div className="space-y-1">
+                                      {projectRevisions.slice(0, 5).map((rev) => (
+                                        <div
+                                          key={rev.id}
+                                          className="px-2.5 py-1 rounded-lg bg-surface-elevated/50 border border-surface-border flex items-center justify-between text-[11px]"
+                                        >
+                                          <span className="truncate">
+                                            <strong className="font-mono text-sky-400">v{rev.version_number}</strong>{' '}
+                                            — {rev.label}
+                                          </span>
+                                          {(cp.myRole === 'owner' || cp.myRole === 'editor') && (
+                                            <button
+                                              type="button"
+                                              onClick={async () => {
+                                                await kuboApi.restoreRevision(cp.id, rev.id);
+                                                await openCloudProject(cp.id);
+                                                setProjectModalMode(null);
+                                              }}
+                                              className="px-2 py-0.5 rounded bg-surface-panel border border-surface-border hover:border-sky-500 text-[10px] font-semibold cursor-pointer shrink-0"
+                                            >
+                                              Khôi phục
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* 3. Read-only Client Share Link (Owner only) */}
+                                {cp.myRole === 'owner' && (
+                                  <div className="space-y-1.5 pt-2 border-t border-surface-border/70">
+                                    <div className="text-[11px] font-bold text-ink-primary flex items-center gap-1.5">
+                                      <Link2 className="w-3.5 h-3.5 text-emerald-400" />
+                                      <span>Link Chia sẻ Chỉ xem cho Chủ đầu tư / TVGS</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="text"
+                                        value={sharePin}
+                                        onChange={(e) => setSharePin(e.target.value)}
+                                        placeholder="Mã PIN tùy chọn (4–8 số)"
+                                        className="w-44 h-7 px-2.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-mono text-ink-primary"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          setCloudError(null);
+                                          try {
+                                            await kuboApi.createShareLink(cp.id, {
+                                              pin: sharePin.trim() || undefined,
+                                              expiresInDays: 14,
+                                            });
+                                            setSharePin('');
+                                            const sRes = await kuboApi.listShareLinks(cp.id);
+                                            setProjectShares(sRes.data?.shareLinks ?? []);
+                                            showToast('Đã tạo link chia sẻ chỉ xem (hạn 14 ngày)');
+                                          } catch (err) {
+                                            setCloudError(
+                                              err instanceof Error ? err.message : 'Lỗi tạo link.'
+                                            );
+                                          }
+                                        }}
+                                        className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        + Tạo link
+                                      </button>
+                                    </div>
+                                    {projectShares.map((lnk) => {
+                                      const shareUrl = `${window.location.origin}/api/v1/share/${lnk.token}`;
+                                      return (
+                                        <div
+                                          key={lnk.id}
+                                          className="px-2.5 py-1 rounded-lg bg-surface-elevated/50 border border-surface-border flex items-center justify-between gap-2 text-[10.5px]"
+                                        >
+                                          <span className="font-mono text-emerald-400 truncate">
+                                            {shareUrl} {lnk.pin_hash ? '(Có PIN)' : ''}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              void navigator.clipboard?.writeText(shareUrl);
+                                              showToast('Đã sao chép link chia sẻ');
+                                            }}
+                                            className="p-1 text-ink-secondary hover:text-ink-primary cursor-pointer shrink-0"
+                                            title="Sao chép"
+                                          >
+                                            <Copy className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             <div className="space-y-5">
               {/* Local Saved Projects List */}

@@ -10,6 +10,7 @@ import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { KuboErrorBoundary } from './components/KuboErrorBoundary';
 import { useKuboStore } from './store/useKuboStore';
+import { useAuthStore } from './store/useAuthStore';
 
 // Lazy-load the Site Masterplan suite so initial Building Studio load stays super fast
 const SiteInfraLibraryPanel = lazy(() =>
@@ -46,6 +47,9 @@ const FloorplanImportModal = lazy(() =>
 );
 const ElectricalPanelModal = lazy(() =>
   import('./components/ElectricalPanelModal').then((m) => ({ default: m.ElectricalPanelModal }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
 );
 
 export const App: React.FC = () => {
@@ -85,6 +89,13 @@ export const App: React.FC = () => {
     }))
   );
 
+  const authModalOpen = useAuthStore((s) => s.authModalOpen);
+  const hydrateSession = useAuthStore((s) => s.hydrateSession);
+
+  useEffect(() => {
+    void hydrateSession();
+  }, [hydrateSession]);
+
   useEffect(() => {
     document.documentElement.classList.toggle('sunlight-mode', sunlightMode);
   }, [sunlightMode]);
@@ -119,6 +130,7 @@ export const App: React.FC = () => {
         modalState.importModelModalOpen ||
         modalState.floorplanImportModalOpen ||
         modalState.electricalModalOpen ||
+        useAuthStore.getState().authModalOpen ||
         Boolean(document.querySelector('[role="dialog"]'));
       if (hasOpenModal) {
         return;
@@ -360,6 +372,7 @@ export const App: React.FC = () => {
           {importModelModalOpen && <ImportModelModal />}
           {floorplanImportModalOpen && <FloorplanImportModal />}
           {electricalModalOpen && <ElectricalPanelModal />}
+          {authModalOpen && <AuthModal />}
           {underlayPanelOpen && <BlueprintUnderlayPanel />}
           {siteUnderlayModalOpen && <SiteUnderlayModal />}
         </Suspense>

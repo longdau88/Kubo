@@ -4,6 +4,7 @@ import {
   Box,
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Columns2,
   Download,
   FileCode2,
@@ -11,6 +12,7 @@ import {
   FileSpreadsheet,
   FolderOpen,
   LayoutGrid,
+  LogIn,
   Map as MapIcon,
   Moon,
   PanelRightClose,
@@ -20,9 +22,11 @@ import {
   Sun,
   Undo2,
   Upload,
+  User as UserIcon,
 } from 'lucide-react';
 import { KuboLogo } from './KuboLogo';
 import { getActiveFloor, useKuboStore, type ViewMode } from '../store/useKuboStore';
+import { useAuthStore } from '../store/useAuthStore';
 import { calculateFloorBOQ, calculateFloorsBOQ, exportBOQToCSV } from '../core/boq/boqEngine';
 import { exportFloorToDXF } from '../core/export/dxfExporter';
 import { hydrateProjectForExport } from '../core/export/projectExporter';
@@ -97,6 +101,14 @@ export const TopBar: React.FC = () => {
   );
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+
+  const { user, activeCloudBinding, setAuthModalOpen } = useAuthStore(
+    useShallow((s) => ({
+      user: s.user,
+      activeCloudBinding: s.activeCloudBinding,
+      setAuthModalOpen: s.setAuthModalOpen,
+    }))
+  );
 
   const floor = getActiveFloor(project, activeFloorIndex);
   const slug =
@@ -405,8 +417,51 @@ export const TopBar: React.FC = () => {
         ))}
       </div>
 
-      {/* RIGHT ZONE: Unit + Sunlight Mode (sm+) + Desktop Right Panel Toggle + Mobile BOQ */}
+      {/* RIGHT ZONE: Cloud Account + Unit + Sunlight Mode (sm+) + Desktop Right Panel Toggle + Mobile BOQ */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {activeCloudBinding && (
+          <button
+            type="button"
+            onClick={() => setProjectModalMode('open')}
+            title={`Dự án Cloud v${activeCloudBinding.version} — Vai trò: ${activeCloudBinding.myRole}`}
+            className={`hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+              activeCloudBinding.myRole === 'viewer'
+                ? 'border-slate-500/40 bg-slate-500/15 text-slate-300'
+                : activeCloudBinding.myRole === 'field_inspector'
+                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>
+              v{activeCloudBinding.version} •{' '}
+              {activeCloudBinding.myRole === 'owner'
+                ? 'Chủ dự án'
+                : activeCloudBinding.myRole === 'editor'
+                  ? 'Chỉnh sửa'
+                  : activeCloudBinding.myRole === 'field_inspector'
+                    ? 'Giám sát'
+                    : 'Chỉ xem'}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setAuthModalOpen(true)}
+          title={user ? `Tài khoản: ${user.fullName} (${user.email})` : 'Đăng nhập Kubo Cloud để lưu & phân quyền dự án'}
+          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            user
+              ? 'border-brand-500/45 bg-brand-600/15 text-brand-400 hover:bg-brand-600 hover:text-white'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-ink-primary hover:border-brand-500'
+          }`}
+        >
+          {user ? <UserIcon className="w-3.5 h-3.5 shrink-0" /> : <LogIn className="w-3.5 h-3.5 shrink-0" />}
+          <span className="hidden md:inline max-w-[100px] truncate">
+            {user ? user.fullName : 'Đăng nhập'}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => setDisplayUnit(project.displayUnit === 'm' ? 'mm' : 'm')}

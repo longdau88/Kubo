@@ -1,0 +1,131 @@
+import type { NextFunction, Request, Response } from 'express';
+import type { AppEnv } from '../config/env.js';
+import type { AuthService } from '../services/auth.service.js';
+import { sendSuccess } from '../utils/apiResponse.js';
+
+const REFRESH_COOKIE_NAME = 'kubo_refresh_token';
+
+export class AuthController {
+  constructor(
+    private readonly authService: AuthService,
+    private readonly cfg: AppEnv
+  ) {}
+
+  private setRefreshCookie(res: Response, refreshToken: string): void {
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: this.cfg.NODE_ENV === 'production',
+      maxAge: this.cfg.JWT_REFRESH_EXPIRES_DAYS * 24 * 60 * 60 * 1000,
+      path: '/api/v1/auth',
+    });
+  }
+
+  login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { email, password } = req.body;
+      const session = await this.authService.login(email, password);
+      this.setRefreshCookie(res, session.refreshToken);
+      sendSuccess(
+        res,
+        { user: session.user, accessToken: session.accessToken },
+        'Đăng nhập thành công'
+      );
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  register = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { email, password, fullName } = req.body;
+      const session = await this.authService.register({ email, password, fullName });
+      this.setRefreshCookie(res, session.refreshToken);
+      sendSuccess(
+        res,
+        { user: session.user, accessToken: session.accessToken },
+        'Đăng ký tài khoản thành công',
+        201
+      );
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  refresh = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+      const session = await this.authService.refresh(cookieToken);
+      this.setRefreshCookie(res, session.refreshToken);
+      sendSuccess(
+        res,
+        { user: session.user, accessToken: session.accessToken },
+        'Làm mới phiên đăng nhập thành công'
+      );
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  logout = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+      await this.authService.logout(cookieToken);
+      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      sendSuccess(res, null, 'Đã đăng xuất');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  me = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const user = await this.authService.getMe(req.authUser!.sub);
+      sendSuccess(res, { user }, 'Lấy thông tin tài khoản thành công');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  changePassword = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { currentPassword, newPassword } = req.body;
+      await this.authService.changePassword(req.authUser!.sub, currentPassword, newPassword);
+      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      sendSuccess(res, null, 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  listUsers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const users = await this.authService.listOrgUsers(req.authUser!);
+      sendSuccess(res, { users }, 'Danh sách nhân sự công ty');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  createUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const user = await this.authService.adminCreateUser(req.authUser!, req.body);
+      sendSuccess(res, { user }, 'Đã tạo tài khoản nhân sự mới', 201);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  updateUser = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const user = await this.authService.adminUpdateUser(
+        req.authUser!,
+        String(req.params.userId),
+        req.body
+      );
+      sendSuccess(res, { user }, 'Đã cập nhật thông tin nhân sự');
+    } catch (err) {
+      next(err);
+    }
+  };
+}

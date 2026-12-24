@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kubo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kubo
+      POSTGRES_PASSWORD: kubo_change_me_2026
+      POSTGRES_DB: kubo_studio
+    ports:
+      - "5432:5432"
+    volumes:
+      - kubo_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kubo -d kubo_studio"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: kubo-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: kubo_minio
+      MINIO_ROOT_PASSWORD: kubo_minio_change_me
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - kubo_minio_data:/data
+
+  kubo-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kubo-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://kubo:kubo_change_me_2026@postgres:5432/kubo_studio
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-access-secret-in-production-32chars}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-this-refresh-secret-in-production-32chars}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@kubo.vn}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-KuboAdmin@2026}
+    ports:
+      - "4000:4000"
+
+volumes:
+  kubo_pg_data:
+  kubo_minio_data:

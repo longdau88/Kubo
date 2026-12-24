@@ -2286,6 +2286,14 @@ describe('Kubo BIM-lite Core Engines', () => {
     const rfDxf = exportFloorToDXF(useKuboStore.getState().project, rfFloor);
     expect(rfDxf).toContain('KUBO_RAISED_FLOOR');
 
+    // 2c. Verify importProjectJson (used by both .kubo.json & Cloud open) preserves raisedFloors, cableTrays & electrical
+    const roundTrip = useKuboStore.getState().importProjectJson(JSON.stringify(pa1));
+    expect(roundTrip.ok).toBe(true);
+    const loadedPa1 = useKuboStore.getState().project;
+    expect(loadedPa1.floors[0].raisedFloors?.length).toBe(1);
+    expect(loadedPa1.floors[0].cableTrays?.length).toBe(3);
+    expect(loadedPa1.electrical?.circuits.length).toBeGreaterThan(20);
+
     const clearances = evaluateTcvn9250Clearances(pa1.floors[0]);
     expect(clearances.length).toBe(7);
     for (const c of clearances) {
