@@ -620,7 +620,7 @@ export interface BOQLineItem {
   name: string;
   category: MaterialCategory;
   quantity: number;
-  unit: 'm2' | 'm3' | 'm' | 'bộ';
+  unit: 'm2' | 'm3' | 'm' | 'bộ' | 'cái';
   unitPrice: number;
   totalPrice: number;
   formulaNote: string;

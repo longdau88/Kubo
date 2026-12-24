@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CABLE_TRAY_SECTION_LENGTH_METERS,
+  cableTrayStraightJointCount,
   getCableTrayCatalog,
   getCableTrayPlanRotationDegrees,
   getCableTrayPreset,
+  getCableTrayStraightJoints,
   rotateCableTrayPlan,
 } from '../mep/cableTrayCatalog';
 import { loadDeviceCableTrayTypes } from '../mep/cableTrayTypeStorage';
@@ -111,6 +114,46 @@ describe('custom cable-tray types', () => {
     expect(rotated.children[0].quaternion.angleTo(unrotated.children[0].quaternion)).toBeCloseTo(
       Math.PI / 2
     );
+  });
+
+  it('places straight joints every 3 m within each straight run', () => {
+    const straightTray = {
+      points: [{ x: 0, y: 0 }, { x: 6.5, y: 0 }],
+      elevation: 2.4,
+    };
+    const joints = getCableTrayStraightJoints(straightTray);
+
+    expect(CABLE_TRAY_SECTION_LENGTH_METERS).toBe(3);
+    expect(joints.map((joint) => joint.point.x)).toEqual([3, 6]);
+    expect(cableTrayStraightJointCount(straightTray)).toBe(2);
+    expect(
+      cableTrayStraightJointCount({
+        points: [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 }],
+        elevation: 2.4,
+      })
+    ).toBe(0);
+  });
+
+  it('renders 3D joint bands at the fixed tray segment breaks', () => {
+    const tray = {
+      id: 'long-tray',
+      type: 'power_trunk',
+      name: 'Long tray',
+      points: [{ x: 0, y: 0 }, { x: 6.5, y: 0 }],
+      width: 0.1,
+      height: 0.1,
+      elevation: 2.25,
+      color: '#EF4444',
+      unitPricePerMeter: 0,
+      phase: 'new' as const,
+    };
+    const group = buildCableTray3DGroup(tray, { ceilingHeight: 3 });
+    const jointGroups: string[] = [];
+    group.traverse((object) => {
+      if (object.userData.kuboType === 'cable_tray_joint') jointGroups.push(object.uuid);
+    });
+
+    expect(jointGroups).toHaveLength(2);
   });
 
   it('includes the eight specified standard sizes with unpriced BOQ entries', () => {
@@ -267,5 +310,27 @@ describe('custom cable-tray types', () => {
     );
     expect(trayLine?.formulaNote).toContain('Chiều cao H 30–35 mm');
     expect(trayLine?.formulaNote).toContain('Chưa có đơn giá');
+  });
+
+  it('adds unpriced straight joints to the BOQ for long cable-tray routes', () => {
+    const state = useKuboStore.getState();
+    state.setActiveCableTrayType('power_trunk', false);
+    state.addCableTray([
+      { x: 0, y: 0 },
+      { x: 6.5, y: 0 },
+    ]);
+
+    const project = useKuboStore.getState().project;
+    const jointLine = calculateFloorBOQ(project.floors[0], project.materials, 'all').lineItems.find(
+      (item) => item.id === 'boq-tray-straight-joints-power_trunk'
+    );
+    expect(jointLine).toMatchObject({
+      quantity: 2,
+      unit: 'cái',
+      unitPrice: 0,
+      totalPrice: 0,
+    });
+    expect(jointLine?.formulaNote).toContain('3 m');
+    expect(jointLine?.formulaNote).toContain('Chưa có đơn giá');
   });
 });

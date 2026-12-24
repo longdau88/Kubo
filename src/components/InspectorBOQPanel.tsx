@@ -37,7 +37,9 @@ import {
 } from '../core/architecture/architecturalCatalog';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
 import {
+  CABLE_TRAY_SECTION_LENGTH_METERS,
   cableTrayLengthMeters,
+  cableTrayStraightJointCount,
   getCableTrayCatalog,
   getCableTrayPreset,
   getCableTrayPlanRotationDegrees,
@@ -1932,6 +1934,10 @@ export const InspectorBOQPanel: React.FC = () => {
                     </div>
                   </div>
                 </div>
+                <p className="text-[11px] text-ink-muted">
+                  Nối thẳng: {cableTrayStraightJointCount(selectedCableTray)} cái (
+                  {CABLE_TRAY_SECTION_LENGTH_METERS} m/đoạn)
+                </p>
 
                 {/* Vertical Drops into Racks / Panels */}
                 <div className="space-y-1.5">

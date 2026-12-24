@@ -34,9 +34,11 @@ import {
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
+  CABLE_TRAY_SECTION_LENGTH_METERS,
   cableTrayLengthMeters,
   getCableTrayCatalog,
   getCableTrayPreset,
+  getCableTrayStraightJoints,
 } from '../core/mep/cableTrayCatalog';
 import { evaluateTcvn9250Clearances } from '../core/mep/powerPanelEngine';
 import {
@@ -2746,6 +2748,9 @@ export const Canvas2D: React.FC = () => {
             const polyStr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');
             const bandPx = Math.max(8, tray.width * scale);
             const trayColor = isSelected ? '#2563EB' : tray.color;
+            const isMesh =
+              tray.isMesh ?? getCableTrayPreset(tray.type, cableTrayPresets).isMesh;
+            const straightJoints = getCableTrayStraightJoints(tray);
             const firstSegMid = {
               x: (screenPts[0].x + screenPts[1].x) / 2,
               y: (screenPts[0].y + screenPts[1].y) / 2,
@@ -2784,9 +2789,35 @@ export const Canvas2D: React.FC = () => {
                   fill="none"
                   stroke={trayColor}
                   strokeWidth={isSelected ? 2.6 : 1.8}
-                  strokeDasharray={tray.type === 'elv_mesh' ? '5 3' : undefined}
+                  strokeDasharray={isMesh ? '5 3' : undefined}
                   strokeLinejoin="miter"
                 />
+                {straightJoints.map((joint, index) => {
+                  const p = worldToScreen({ x: joint.point.x, y: joint.point.y });
+                  const tangentPoint = worldToScreen({
+                    x: joint.point.x + joint.tangent.x,
+                    y: joint.point.y + joint.tangent.y,
+                  });
+                  const angle =
+                    (Math.atan2(tangentPoint.y - p.y, tangentPoint.x - p.x) * 180) / Math.PI;
+                  return (
+                    <g
+                      key={`${tray.id}-straight-joint-${index}`}
+                      transform={`translate(${p.x}, ${p.y}) rotate(${angle})`}
+                      pointerEvents="none"
+                    >
+                      <title>Nối thẳng máng (đoạn {CABLE_TRAY_SECTION_LENGTH_METERS} m)</title>
+                      <line
+                        x1={0}
+                        y1={-bandPx / 2}
+                        x2={0}
+                        y2={bandPx / 2}
+                        stroke="#F8FAFC"
+                        strokeWidth={Math.max(2, Math.min(5, bandPx * 0.25))}
+                      />
+                    </g>
+                  );
+                })}
                 {/* Vertical drop-down terminal squares (matching green/red boxes on Drawing 1!) */}
                 {(tray.drops ?? []).map((drop) => {
                   const dp = worldToScreen(drop.position);

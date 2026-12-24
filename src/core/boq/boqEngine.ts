@@ -9,8 +9,10 @@ import type {
 } from '../schema/kuboSchema';
 import { polygonArea, polygonPerimeter, wallLength } from '../geometry/geometryEngine';
 import {
+  CABLE_TRAY_SECTION_LENGTH_METERS,
   cableTrayFittingCount,
   cableTrayLengthMeters,
+  cableTrayStraightJointCount,
   getCableTrayPreset,
 } from '../mep/cableTrayCatalog';
 
@@ -64,6 +66,7 @@ export function calculateFloorsBOQ(
       totalCost: number;
       count: number;
       name: string;
+      straightJointCount: number;
       heightRangeMm?: string;
       thicknessRangeMm?: string;
       hasUnpriced: boolean;
@@ -208,6 +211,7 @@ export function calculateFloorsBOQ(
       const len = cableTrayLengthMeters(tray);
       if (len <= 0.01) continue;
       const fittings = cableTrayFittingCount(tray);
+      const straightJointCount = cableTrayStraightJointCount(tray);
       const cost = Math.round(len * Math.max(0, tray.unitPricePerMeter));
       cableTrayLength += len;
       cableTrayTotal += cost;
@@ -218,6 +222,7 @@ export function calculateFloorsBOQ(
         existing.fittings += fittings;
         existing.totalCost += cost;
         existing.count += 1;
+        existing.straightJointCount += straightJointCount;
         existing.hasUnpriced ||= tray.unitPricePerMeter <= 0;
       } else {
         trayGroups.set(tray.type, {
@@ -226,6 +231,7 @@ export function calculateFloorsBOQ(
           totalCost: cost,
           count: 1,
           name: tray.typeName ?? preset.name,
+          straightJointCount,
           heightRangeMm: tray.heightRangeMm ?? preset.heightRangeMm,
           thicknessRangeMm: tray.thicknessRangeMm ?? preset.thicknessRangeMm,
           hasUnpriced: tray.unitPricePerMeter <= 0,
@@ -431,6 +437,19 @@ export function calculateFloorsBOQ(
         .filter(Boolean)
         .join(' • '),
     });
+    if (agg.straightJointCount > 0) {
+      lineItems.push({
+        id: `boq-tray-straight-joints-${trayType}`,
+        code: `HM-${String(idx++).padStart(2, '0')}`,
+        name: `Nối thẳng cho ${agg.name}`,
+        category: 'cable_tray',
+        quantity: agg.straightJointCount,
+        unit: 'cái',
+        unitPrice: 0,
+        totalPrice: 0,
+        formulaNote: `Đặt tại mối ghép giữa các đoạn máng ${CABLE_TRAY_SECTION_LENGTH_METERS} m • Chưa có đơn giá`,
+      });
+    }
   }
 
   // 8. Interior Furniture & MEP Equipment Package

@@ -1,11 +1,27 @@
 import * as THREE from 'three';
 import type { CableTrayElement, Point2D, RaisedFloorZone, RoomSpace } from '../schema/kuboSchema';
-import { getCableTrayPath3D, getCableTrayPreset } from './cableTrayCatalog';
+import {
+  getCableTrayPath3D,
+  getCableTrayPreset,
+  getCableTrayStraightJoints,
+} from './cableTrayCatalog';
 
 interface BuildTrayOptions {
   ceilingHeight: number;
   isSelected?: boolean;
   opacityOverride?: number;
+}
+
+function getCableTrayFrame(tangent: THREE.Vector3, planRotationDegrees?: number): THREE.Matrix4 {
+  const verticalRun = Math.abs(tangent.y) > 0.7;
+  const side = new THREE.Vector3(-tangent.z, 0, tangent.x);
+  if (side.lengthSq() < 1e-6) side.set(0, 0, 1);
+  else side.normalize();
+  if (verticalRun && planRotationDegrees !== undefined) {
+    side.applyAxisAngle(new THREE.Vector3(0, 1, 0), (planRotationDegrees * Math.PI) / 180);
+  }
+  const up = side.clone().cross(tangent).normalize();
+  return new THREE.Matrix4().makeBasis(tangent, up, side);
 }
 
 /**
@@ -70,14 +86,7 @@ export function buildCableTray3DGroup(
 
     const tangent = direction.normalize();
     const verticalRun = Math.abs(tangent.y) > 0.7;
-    const side = new THREE.Vector3(-tangent.z, 0, tangent.x);
-    if (side.lengthSq() < 1e-6) side.set(0, 0, 1);
-    else side.normalize();
-    if (verticalRun && tray.planRotationDegrees !== undefined) {
-      side.applyAxisAngle(new THREE.Vector3(0, 1, 0), (tray.planRotationDegrees * Math.PI) / 180);
-    }
-    const up = side.clone().cross(tangent).normalize();
-    const frame = new THREE.Matrix4().makeBasis(tangent, up, side);
+    const frame = getCableTrayFrame(tangent, tray.planRotationDegrees);
 
     const segGroup = new THREE.Group();
     segGroup.position.copy(start).add(end).multiplyScalar(0.5);
@@ -205,6 +214,52 @@ export function buildCableTray3DGroup(
     }
 
     group.add(segGroup);
+  }
+
+  const straightJoints = getCableTrayStraightJoints(tray);
+  if (straightJoints.length > 0) {
+    const plateThickness = Math.min(0.006, Math.max(0.003, tray.height * 0.1));
+    const bandLength = Math.max(0.025, Math.min(0.06, tray.width * 0.2));
+    const jointMat = new THREE.MeshStandardMaterial({
+      color: isSelected ? 0x93c5fd : 0xcbd5e1,
+      roughness: 0.35,
+      metalness: 0.78,
+      transparent,
+      opacity: finalOpacity,
+    });
+    const sidePlateGeo = new THREE.BoxGeometry(bandLength, tray.height, plateThickness);
+    const bottomPlateGeo = new THREE.BoxGeometry(
+      bandLength,
+      plateThickness,
+      tray.width + plateThickness * 2
+    );
+
+    for (const joint of straightJoints) {
+      const jointGroup = new THREE.Group();
+      jointGroup.position.set(joint.point.x, joint.point.z, joint.point.y);
+      const tangent = new THREE.Vector3(joint.tangent.x, joint.tangent.z, joint.tangent.y);
+      jointGroup.quaternion.setFromRotationMatrix(
+        getCableTrayFrame(tangent, tray.planRotationDegrees)
+      );
+
+      for (const side of [-1, 1]) {
+        const plate = new THREE.Mesh(sidePlateGeo, jointMat);
+        plate.position.set(
+          0,
+          tray.height / 2,
+          side * (tray.width / 2 + plateThickness / 2)
+        );
+        plate.castShadow = !transparent;
+        jointGroup.add(plate);
+      }
+
+      const bottomPlate = new THREE.Mesh(bottomPlateGeo, jointMat);
+      bottomPlate.position.y = plateThickness / 2;
+      bottomPlate.castShadow = !transparent;
+      jointGroup.add(bottomPlate);
+      jointGroup.userData = { kuboType: 'cable_tray_joint', kuboId: tray.id };
+      group.add(jointGroup);
+    }
   }
 
   // Corner junction boxes so 90° elbows look crisp & solid

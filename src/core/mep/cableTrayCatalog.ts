@@ -255,11 +255,78 @@ export function getCableTrayPreset(
 type CableTrayPathSource = Pick<CableTrayElement, 'points'> &
   Partial<Pick<CableTrayElement, 'points3D' | 'elevation'>>;
 
+export const CABLE_TRAY_SECTION_LENGTH_METERS = 3;
+
+export interface CableTrayStraightJointPlacement {
+  point: Point3D;
+  tangent: Point3D;
+}
+
 export function getCableTrayPath3D(tray: CableTrayPathSource): Point3D[] {
   if (tray.points3D && tray.points3D.length >= 2) {
     return tray.points3D;
   }
   return tray.points.map((point) => ({ ...point, z: tray.elevation ?? 0 }));
+}
+
+export function getCableTrayStraightJoints(
+  tray: CableTrayPathSource
+): CableTrayStraightJointPlacement[] {
+  const path = getCableTrayPath3D(tray);
+  const joints: CableTrayStraightJointPlacement[] = [];
+  let runLength = 0;
+  let nextJointDistance = CABLE_TRAY_SECTION_LENGTH_METERS;
+  let previousTangent: Point3D | null = null;
+
+  for (let i = 1; i < path.length; i++) {
+    const start = path[i - 1];
+    const end = path[i];
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const dz = end.z - start.z;
+    const segmentLength = Math.hypot(dx, dy, dz);
+    if (segmentLength < 1e-6) continue;
+
+    const tangent = {
+      x: dx / segmentLength,
+      y: dy / segmentLength,
+      z: dz / segmentLength,
+    };
+    if (
+      previousTangent &&
+      previousTangent.x * tangent.x +
+        previousTangent.y * tangent.y +
+        previousTangent.z * tangent.z <
+        0.9999
+    ) {
+      runLength = 0;
+      nextJointDistance = CABLE_TRAY_SECTION_LENGTH_METERS;
+    }
+
+    const segmentStartDistance = runLength;
+    const segmentEndDistance = segmentStartDistance + segmentLength;
+    while (nextJointDistance < segmentEndDistance - 1e-6) {
+      const t = (nextJointDistance - segmentStartDistance) / segmentLength;
+      joints.push({
+        point: {
+          x: start.x + dx * t,
+          y: start.y + dy * t,
+          z: start.z + dz * t,
+        },
+        tangent,
+      });
+      nextJointDistance += CABLE_TRAY_SECTION_LENGTH_METERS;
+    }
+
+    runLength = segmentEndDistance;
+    previousTangent = tangent;
+  }
+
+  return joints;
+}
+
+export function cableTrayStraightJointCount(tray: CableTrayPathSource): number {
+  return getCableTrayStraightJoints(tray).length;
 }
 
 export function getCableTrayPlanRotationDegrees(points: Point3D[], fallbackDegrees = 0): number {
