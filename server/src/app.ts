@@ -48,7 +48,15 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
     })
   );
   app.use(cookieParser());
-  app.use(express.json({ limit: '15mb' }));
+  const jsonParser = express.json({ limit: '15mb' });
+  app.use((req, res, next) => {
+    // If Vercel's runtime already parsed req.body into a plain object, don't re-read the drained stream
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   // Healthcheck
   app.get('/api/v1/health', (_req, res) => {

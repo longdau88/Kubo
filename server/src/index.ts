@@ -1,9 +1,10 @@
-import { env } from './config/env.js';
+import { loadEnv } from './config/env.js';
 import { createDatabaseClient } from './db/database.js';
 import { runMigrationsAndSeed } from './db/migrations.js';
 import { createApp } from './app.js';
 
 async function bootstrap(): Promise<void> {
+  const env = loadEnv();
   const db = createDatabaseClient(env.DATABASE_URL);
   await runMigrationsAndSeed(db, env);
 

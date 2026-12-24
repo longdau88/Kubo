@@ -56,8 +56,9 @@ export default async function handler(
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
+  const rawDbUrl = (process.env.DATABASE_URL ?? '').trim();
   // On Vercel Serverless, local SQLite files are ephemeral — require a PostgreSQL DATABASE_URL
-  if (process.env.VERCEL && !/^postgres(ql)?:\/\//i.test(process.env.DATABASE_URL ?? '')) {
+  if (process.env.VERCEL && !/^postgres(ql)?:\/\//i.test(rawDbUrl)) {
     res.statusCode = 503;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(
