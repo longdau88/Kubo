@@ -15,9 +15,13 @@ import {
   type CaptureSource,
   type CeilingType,
   type CeilingViewMode,
+  type CommissioningCheckItem,
+  type ConstructionStepItem,
   type CustomModelAsset,
   type DisplayUnit,
   type DoorVariant,
+  type ElectricalCircuitItem,
+  type ElectricalSystemData,
   type FloorLevel,
   type FurnitureElement,
   type FurniturePresetId,
@@ -32,6 +36,7 @@ import {
   type PinPhoto,
   type Point2D,
   type Point3D,
+  type ProjectIssueItem,
   type RoomSpace,
   type SiteBuildingGroup,
   type SiteDxfSegment,
@@ -66,6 +71,10 @@ import {
 import { getDoorPreset, getWindowPreset } from '../core/architecture/architecturalCatalog';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import { cableTrayLengthMeters, getCableTrayPreset } from '../core/mep/cableTrayCatalog';
+import {
+  createBchhCommandServerRoomProject,
+  createBchhElectricalSystem,
+} from '../core/mep/powerPanelEngine';
 import {
   ensureCustomModelLoaded,
   evictCachedCustomModel,
@@ -486,6 +495,8 @@ interface KuboStoreState {
   walkMode3D: boolean;
   laserPanelOpen: boolean;
   scanModalOpen: boolean;
+  electricalModalOpen: boolean;
+  showTcvn9250Overlay: boolean;
   projectModalMode: 'new' | 'open' | null;
   rightPanelOpen: boolean;
   mobileSheetOpen: boolean;
@@ -516,6 +527,8 @@ interface KuboStoreState {
   applyFloorRoofCeiling: (ceilingType: CeilingType, heightM?: number) => void;
   setLaserPanelOpen: (open: boolean) => void;
   setScanModalOpen: (open: boolean) => void;
+  setElectricalModalOpen: (open: boolean) => void;
+  toggleTcvn9250Overlay: () => void;
   setProjectModalMode: (mode: 'new' | 'open' | null) => void;
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
@@ -638,6 +651,34 @@ interface KuboStoreState {
   addCableTrayDrop: (trayId: string, position: Point2D, targetElevation?: number) => CableTrayDrop | null;
   deleteCableTrayDrop: (trayId: string, dropId: string) => void;
   deleteCableTray: (id: string) => void;
+
+  // Electrical Distribution Panel (TĐ.PP), Parallel UPS 1+1, Cable Schedule & Commissioning Tracker
+  ensureElectricalSystem: () => void;
+  updateElectricalConfig: (
+    patch: Partial<
+      Pick<
+        ElectricalSystemData,
+        | 'panelCode'
+        | 'panelDimensionsMm'
+        | 'mainBreakerAmps'
+        | 'upsUnitKva'
+        | 'upsUnitKw'
+        | 'upsCount'
+        | 'upsMaxLoadPercent'
+        | 'coolingUnitKw'
+        | 'coolingActiveCount'
+      >
+    >
+  ) => void;
+  addElectricalCircuit: (circuit: Omit<ElectricalCircuitItem, 'id'>) => void;
+  updateElectricalCircuit: (id: string, patch: Partial<ElectricalCircuitItem>) => void;
+  deleteElectricalCircuit: (id: string) => void;
+  updateConstructionStep: (id: string, patch: Partial<ConstructionStepItem>) => void;
+  updateCommissioningCheck: (id: string, patch: Partial<CommissioningCheckItem>) => void;
+  addProjectIssue: (issue: Omit<ProjectIssueItem, 'id' | 'index'>) => void;
+  updateProjectIssue: (id: string, patch: Partial<ProjectIssueItem>) => void;
+  deleteProjectIssue: (id: string) => void;
+  loadBchhServerRoomProject: (variant?: 'pa1' | 'pa2') => void;
 
   // Blueprint Underlay (per active floor)
   setUnderlayPanelOpen: (open: boolean) => void;
@@ -831,6 +872,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     walkMode3D: false,
     laserPanelOpen: false,
     scanModalOpen: false,
+    electricalModalOpen: false,
+    showTcvn9250Overlay: false,
     projectModalMode: null,
     rightPanelOpen: true,
     mobileSheetOpen: false,
@@ -968,6 +1011,13 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     },
     setLaserPanelOpen: (open) => set({ laserPanelOpen: open }),
     setScanModalOpen: (open) => set({ scanModalOpen: open }),
+    setElectricalModalOpen: (open) => {
+      if (open && !get().project.electrical) {
+        get().ensureElectricalSystem();
+      }
+      set({ electricalModalOpen: open });
+    },
+    toggleTcvn9250Overlay: () => set((s) => ({ showTcvn9250Overlay: !s.showTcvn9250Overlay })),
     setProjectModalMode: (mode) => set({ projectModalMode: mode }),
     setRightPanelOpen: (open) => set({ rightPanelOpen: open }),
     toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
@@ -2348,6 +2398,185 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         cableTrays: (fl.cableTrays ?? []).filter((t) => t.id !== id),
       }));
       set({ ...hist, project: next, isDirty: true, selection: null });
+    },
+
+    // --- ELECTRICAL PANEL (TĐ.PP), PARALLEL UPS 1+1, COMMISSIONING & ISSUES ---
+    ensureElectricalSystem: () => {
+      if (get().project.electrical) return;
+      const next: KuboProject = {
+        ...get().project,
+        electrical: createBchhElectricalSystem(),
+        updatedAt: new Date().toISOString(),
+      };
+      set({ project: next });
+    },
+
+    updateElectricalConfig: (patch) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      const next: KuboProject = {
+        ...get().project,
+        electrical: { ...curr, ...patch },
+        updatedAt: new Date().toISOString(),
+      };
+      set({ project: next, isDirty: true });
+    },
+
+    addElectricalCircuit: (circuit) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      const item: ElectricalCircuitItem = {
+        ...circuit,
+        id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      };
+      set({
+        project: {
+          ...get().project,
+          electrical: { ...curr, circuits: [...curr.circuits, item] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã thêm lộ ${item.breakerCode} (${item.cableCode})`);
+    },
+
+    updateElectricalCircuit: (id, patch) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            circuits: curr.circuits.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteElectricalCircuit: (id) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            circuits: curr.circuits.filter((c) => c.id !== id),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    updateConstructionStep: (id, patch) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            steps: curr.steps.map((st) =>
+              st.id === id
+                ? {
+                    ...st,
+                    ...patch,
+                    completedAt: patch.status === 'done' ? new Date().toISOString() : st.completedAt,
+                  }
+                : st
+            ),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    updateCommissioningCheck: (id, patch) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            checks: curr.checks.map((ch) => (ch.id === id ? { ...ch, ...patch } : ch)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    addProjectIssue: (issue) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      const nextItem: ProjectIssueItem = {
+        ...issue,
+        id: `iss-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        index: curr.issues.length + 1,
+      };
+      set({
+        project: {
+          ...get().project,
+          electrical: { ...curr, issues: [...curr.issues, nextItem] },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast('Đã ghi nhận vấn đề cần xác nhận');
+    },
+
+    updateProjectIssue: (id, patch) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            issues: curr.issues.map((it) => (it.id === id ? { ...it, ...patch } : it)),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    deleteProjectIssue: (id) => {
+      const curr = get().project.electrical ?? createBchhElectricalSystem();
+      set({
+        project: {
+          ...get().project,
+          electrical: {
+            ...curr,
+            issues: curr.issues
+              .filter((it) => it.id !== id)
+              .map((it, idx) => ({ ...it, index: idx + 1 })),
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+    },
+
+    loadBchhServerRoomProject: (variant = 'pa1') => {
+      resetHistoryCoalesce();
+      const proj = normalizeLoadedProject(createBchhCommandServerRoomProject(variant));
+      set({
+        project: proj,
+        workspaceScope: 'building',
+        activeZoneId: null,
+        activeFloorIndex: 0,
+        isDirty: true,
+        lastSavedAt: null,
+        past: [],
+        future: [],
+        selection: null,
+        activeTool: 'select',
+        projectModalMode: null,
+        showTcvn9250Overlay: true,
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
+      triggerToast(
+        `Đã nạp hồ sơ Phòng Máy Chủ Sở Chỉ Huy (${variant === 'pa1' ? 'Phương án 1' : 'Phương án 2'} • Sàn nâng +300 • TĐ.PP V4)`
+      );
     },
 
     // --- BLUEPRINT UNDERLAY (PER ACTIVE FLOOR) ---

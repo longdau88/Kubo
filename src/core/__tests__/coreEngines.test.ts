@@ -20,6 +20,13 @@ import {
 } from '../mep/cableTray3DBuilder';
 import { cableTrayLengthMeters } from '../mep/cableTrayCatalog';
 import {
+  analyzeElectricalSystem,
+  createBchhCommandServerRoomProject,
+  createBchhElectricalSystem,
+  evaluateTcvn9250Clearances,
+  exportElectricalScheduleToCSV,
+} from '../mep/powerPanelEngine';
+import {
   CEILING_PRESETS,
   DOOR_PRESETS,
   WINDOW_PRESETS,
@@ -2220,5 +2227,70 @@ describe('Kubo BIM-lite Core Engines', () => {
     expect(extracted.walls.length).toBeGreaterThanOrEqual(4);
     expect(extracted.cableTrays?.some((t) => t.type === 'elv_mesh')).toBe(true);
     expect(extracted.cableTrays?.some((t) => t.type === 'power_trunk')).toBe(true);
+  });
+
+  it('analyzes BCHH Sở Chỉ Huy TĐ.PP 3-phase balance, UPS 1+1, cable reserve schedule, TCVN 9250 clearances, and PA1/PA2 projects', () => {
+    // 1. Electrical V4 system matches BCHH design specs
+    const elec = createBchhElectricalSystem();
+    const report = analyzeElectricalSystem(elec);
+    expect(report.totalUpsKw).toBeCloseTo(14.3, 1);
+    expect(report.totalUpsKva).toBeGreaterThan(14.5);
+    expect(report.singleUpsLoadPercent).toBeLessThanOrEqual(80);
+    expect(report.parallelUpsLoadPercent).toBeLessThanOrEqual(45);
+    expect(report.checks.singleUpsPass).toBe(true);
+    expect(report.checks.phaseBalancePass).toBe(true);
+    expect(report.checks.mainBreakerPass).toBe(true);
+    expect(report.checks.coolingN1Pass).toBe(true);
+    expect(report.cableAggregates.some((a) => a.fireResistant)).toBe(true);
+    expect(report.totalCableReserveM).toBeGreaterThan(report.totalCableRawM);
+
+    const csv = exportElectricalScheduleToCSV('Phòng Máy Chủ SCH', elec, report);
+    expect(csv).toContain('PMC-TD');
+    expect(csv).toContain('Cu/XLPE/PVC 4x35+E16');
+    expect(csv).toContain('FR 3x2,5');
+
+    // 2. BCHH PA1 & PA2 parametric server rooms + TCVN 9250 clearance verification
+    const pa1 = createBchhCommandServerRoomProject('pa1');
+    const pa2 = createBchhCommandServerRoomProject('pa2');
+    expect(pa1.floors[0].walls.length).toBe(6); // L-notched room
+    expect(pa1.floors[0].rooms[0].raisedFloorHeight).toBeCloseTo(0.3, 2);
+    expect(pa1.floors[0].cableTrays?.some((t) => t.type === 'ups_branch_duct' && t.elevation === 0.16)).toBe(true);
+    expect(pa2.floors[0].furniture?.some((f) => f.name.includes('Góc LiOA'))).toBe(true);
+
+    const clearances = evaluateTcvn9250Clearances(pa1.floors[0]);
+    expect(clearances.length).toBe(7);
+    for (const c of clearances) {
+      expect(c.frontPass).toBe(true);
+      expect(c.rearPass).toBe(true);
+      expect(c.turningDiameterM).toBeCloseTo(1.166, 2);
+    }
+
+    // 3. All 5 new BCHH equipment presets build non-empty 3D geometry
+    for (const presetId of [
+      'battery_cabinet',
+      'lioa_stabilizer',
+      'vertical_cable_ladder',
+      'plc_fire_panel',
+      'floor_grommet',
+    ] as const) {
+      const p = getFurniturePreset(presetId);
+      const grp = buildFurniture3DGroup({
+        id: `test-${presetId}`,
+        presetId,
+        name: p.name,
+        category: p.category,
+        position: { x: 0, y: 0 },
+        elevationOffset: p.defaultElevationOffset ?? 0,
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        rotation: 0,
+        color: p.defaultColor,
+        unitPrice: p.defaultPrice,
+        phase: 'new',
+      });
+      const bb = new THREE.Box3().setFromObject(grp);
+      expect(bb.isEmpty()).toBe(false);
+    }
   });
 });

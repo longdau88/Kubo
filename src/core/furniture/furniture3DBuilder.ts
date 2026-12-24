@@ -416,6 +416,57 @@ export function buildFurniture3DGroup(item: FurnitureElement, options: BuildOpti
       break;
     }
 
+    case 'battery_cabinet': {
+      const bodyMat = makeMat('#312e81', { roughness: 0.5, metalness: 0.45, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w, h, d, 0, h / 2, 0, bodyMat);
+      addBox(group, w + 0.012, 0.045, d + 0.012, 0, h - 0.022, 0, primaryMat);
+      // 4 horizontal battery shelf tiers visible on front face
+      for (let i = 0; i < 4; i++) {
+        addBox(group, w - 0.06, 0.02, 0.02, 0, 0.25 + i * ((h - 0.35) / 4), d / 2 + 0.005, metalMat, false);
+      }
+      // DC breaker indicator box at top
+      addBox(group, 0.12, 0.08, 0.03, 0, h - 0.14, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0xf59e0b }), false);
+      break;
+    }
+
+    case 'lioa_stabilizer': {
+      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
+      addBox(group, w * 0.65, 0.08, 0.02, 0, h - 0.12, d / 2 + 0.006, whiteMat, false);
+      addBox(group, 0.06, 0.06, 0.02, -0.04, h - 0.12, d / 2 + 0.01, metalMat, false);
+      addBox(group, 0.06, 0.06, 0.02, 0.04, h - 0.12, d / 2 + 0.01, metalMat, false);
+      break;
+    }
+
+    case 'vertical_cable_ladder': {
+      // Vertical 300x50 steel cable ladder with side rails, rungs every 0.25m & red firestop collar at ceiling
+      const railW = 0.022;
+      addBox(group, railW, h, d, -w / 2 + railW / 2, h / 2, 0, primaryMat);
+      addBox(group, railW, h, d, w / 2 - railW / 2, h / 2, 0, primaryMat);
+      const rungs = Math.max(4, Math.floor(h / 0.25));
+      for (let i = 1; i < rungs; i++) {
+        addBox(group, w - railW * 2, 0.018, d * 0.7, 0, (h / rungs) * i, 0, primaryMat, false);
+      }
+      // Firestop wall penetration seal collar near top
+      const fireMat = makeMat('#ef4444', { roughness: 0.6, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w + 0.08, 0.07, d + 0.06, 0, h - 0.15, 0, fireMat, false);
+      break;
+    }
+
+    case 'plc_fire_panel': {
+      addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
+      addBox(group, w - 0.08, h * 0.32, 0.02, 0, h * 0.66, d / 2 + 0.008, new THREE.MeshBasicMaterial({ color: 0x0f172a }), false);
+      addBox(group, 0.04, 0.04, 0.02, -w * 0.2, h * 0.3, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0x10b981 }), false);
+      addBox(group, 0.04, 0.04, 0.02, 0, h * 0.3, d / 2 + 0.01, new THREE.MeshBasicMaterial({ color: 0xef4444 }), false);
+      break;
+    }
+
+    case 'floor_grommet': {
+      const frameMat = makeMat('#1e293b', { roughness: 0.5, metalness: 0.5, isSelected, isGhost, isDemolish, opacityOverride });
+      addBox(group, w, h, d, 0, h / 2, 0, frameMat, false);
+      addBox(group, w - 0.03, h + 0.004, d - 0.03, 0, h / 2, 0, primaryMat, false);
+      break;
+    }
+
     default: {
       addBox(group, w, h, d, 0, h / 2, 0, primaryMat);
       break;

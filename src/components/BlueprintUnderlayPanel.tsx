@@ -2,9 +2,12 @@ import React, { useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Box,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Eye,
   EyeOff,
+  FileText,
   ImagePlus,
   Lock,
   RotateCcw,
@@ -17,6 +20,7 @@ import {
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import { compressImageFile } from '../core/models/mediaStorage';
+import { renderPdfFilePageToImage } from '../core/models/pdfDrawingRenderer';
 import { roundToMm } from '../core/geometry/geometryEngine';
 
 export const BlueprintUnderlayPanel: React.FC = () => {
@@ -53,6 +57,10 @@ export const BlueprintUnderlayPanel: React.FC = () => {
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pdfBufferRef = useRef<ArrayBuffer | null>(null);
+  const [pdfFileName, setPdfFileName] = useState('');
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
 
   if (!underlayPanelOpen) return null;
@@ -60,11 +68,51 @@ export const BlueprintUnderlayPanel: React.FC = () => {
   const floor = getActiveFloor(project, activeFloorIndex);
   const underlay = floor.underlay ?? null;
 
+  const applyPdfPageAsUnderlay = async (buffer: ArrayBuffer, name: string, pageNum: number) => {
+    setIsLoading(true);
+    try {
+      const rendered = await renderPdfFilePageToImage(buffer, pageNum, 2200);
+      setPdfPage(rendered.pageNumber);
+      setPdfPageCount(rendered.pageCount);
+      const defaultWidth = underlay?.widthMeters || 12.0;
+      const defaultHeight = roundToMm(defaultWidth / Math.max(0.1, rendered.aspectRatio));
+      setFloorUnderlay({
+        id: `underlay-pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${name} (Tr.${rendered.pageNumber}/${rendered.pageCount})`,
+        widthMeters: defaultWidth,
+        heightMeters: defaultHeight,
+        aspectRatio: rendered.aspectRatio,
+        offsetX: underlay?.offsetX ?? 0,
+        offsetY: underlay?.offsetY ?? 0,
+        rotation: underlay?.rotation ?? 0,
+        opacity: underlay?.opacity ?? 0.48,
+        visible: true,
+        locked: true,
+        showIn3D: underlay?.showIn3D ?? true,
+        dataUrl: rendered.dataUrl,
+      });
+    } catch {
+      showToast('Không thể giải mã trang PDF làm ảnh nền.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleFilePick = async (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      showToast('Vui lòng chọn tệp ảnh (.PNG, .JPG, .WEBP)');
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      const buffer = await file.arrayBuffer();
+      pdfBufferRef.current = buffer;
+      setPdfFileName(file.name);
+      await applyPdfPageAsUnderlay(buffer, file.name, 1);
       return;
     }
+    if (!file.type.startsWith('image/')) {
+      showToast('Vui lòng chọn tệp bản vẽ (.PDF, .PNG, .JPG, .WEBP)');
+      return;
+    }
+    pdfBufferRef.current = null;
+    setPdfPageCount(0);
     setIsLoading(true);
     try {
       const res = await compressImageFile(file, { maxEdge: 2048, quality: 0.86, preferPng: true });
@@ -144,7 +192,7 @@ export const BlueprintUnderlayPanel: React.FC = () => {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.pdf"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -163,10 +211,10 @@ export const BlueprintUnderlayPanel: React.FC = () => {
           >
             <Upload className="w-6 h-6 text-brand-500 mx-auto" />
             <div className="text-xs font-semibold text-ink-primary">
-              {isLoading ? 'Đang xử lý ảnh...' : 'Tải ảnh mặt bằng (.PNG, .JPG, .WEBP)'}
+              {isLoading ? 'Đang xử lý bản vẽ...' : 'Tải bản vẽ nền (.PDF, .PNG, .JPG, .WEBP)'}
             </div>
             <p className="text-[10px] text-ink-muted leading-relaxed">
-              Hỗ trợ ảnh chụp bản vẽ giấy, mặt bằng căn hộ chủ đầu tư hoặc bản scan để đồ lại chính xác bằng tỷ lệ 2 điểm.
+              Hỗ trợ file PDF nhiều trang (chọn từng bản vẽ BV-01..07), ảnh chụp bản vẽ giấy hoặc mặt bằng chủ đầu tư để đồ lại tỷ lệ 2 điểm.
             </p>
           </button>
         </div>
@@ -215,6 +263,38 @@ export const BlueprintUnderlayPanel: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Multi-page PDF Switcher inside Underlay Panel */}
+          {pdfPageCount > 1 && pdfBufferRef.current && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-300">
+                <FileText className="w-3.5 h-3.5" />
+                <span>Trang PDF {pdfPage}/{pdfPageCount}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={pdfPage <= 1 || isLoading}
+                  onClick={() =>
+                    pdfBufferRef.current && void applyPdfPageAsUnderlay(pdfBufferRef.current, pdfFileName, pdfPage - 1)
+                  }
+                  className="h-6 w-6 rounded-md bg-surface-panel border border-surface-border flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={pdfPage >= pdfPageCount || isLoading}
+                  onClick={() =>
+                    pdfBufferRef.current && void applyPdfPageAsUnderlay(pdfBufferRef.current, pdfFileName, pdfPage + 1)
+                  }
+                  className="h-6 w-6 rounded-md bg-surface-panel border border-surface-border flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 2-Point Real-World Scale Calibration CTA */}
           <button

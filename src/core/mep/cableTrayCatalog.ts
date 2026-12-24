@@ -58,7 +58,7 @@ export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
   {
     type: 'underfloor_duct',
     name: 'Máng dưới sàn nâng 150×60',
-    shortName: 'Dưới sàn +150',
+    shortName: 'Dưới sàn',
     specLabel: '150×60',
     width: 0.15,
     height: 0.06,
@@ -66,7 +66,20 @@ export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
     defaultColor: '#F59E0B',
     defaultUnitPrice: 240000,
     isMesh: false,
-    description: 'Máng cáp nguồn / ELV chạy ngầm dưới gầm sàn nâng kỹ thuật +150mm',
+    description: 'Máng cáp nguồn / ELV chạy ngầm dưới gầm sàn nâng kỹ thuật (+50..+110mm)',
+  },
+  {
+    type: 'ups_branch_duct',
+    name: 'Nhánh cáp UPS 80×50 (Vượt máng)',
+    shortName: 'Nhánh UPS',
+    specLabel: '80×50',
+    width: 0.08,
+    height: 0.05,
+    defaultElevation: 0.16,
+    defaultColor: '#EC4899',
+    defaultUnitPrice: 175000,
+    isMesh: false,
+    description: 'Nhánh cáp nguồn UPS 80×50 vượt vuông góc trên máng ELV (cao độ +160..+210mm dưới sàn nâng +300)',
   },
 ];
 

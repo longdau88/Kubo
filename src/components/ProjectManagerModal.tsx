@@ -9,6 +9,7 @@ import {
   Home,
   Layers,
   Save,
+  Server,
   Trash2,
   Upload,
   X,
@@ -61,6 +62,7 @@ export const ProjectManagerModal: React.FC = () => {
     importProjectJson,
     loadSampleProject,
     loadSampleCompoundProject,
+    loadBchhServerRoomProject,
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
@@ -77,6 +79,7 @@ export const ProjectManagerModal: React.FC = () => {
       importProjectJson: s.importProjectJson,
       loadSampleProject: s.loadSampleProject,
       loadSampleCompoundProject: s.loadSampleCompoundProject,
+      loadBchhServerRoomProject: s.loadBchhServerRoomProject,
       showToast: s.showToast,
     }))
   );
@@ -387,8 +390,40 @@ export const ProjectManagerModal: React.FC = () => {
                 )}
               </div>
 
-              {/* Optional Demo Templates */}
-              <div className="pt-3 border-t border-surface-border space-y-2">
+              {/* Project Workspace Templates */}
+              <div className="pt-3 border-t border-surface-border space-y-2.5">
+                <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/8 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                      <Server className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-ink-primary">
+                        Phòng Máy Chủ Sở Chỉ Huy — BCHH (Gói MS-01)
+                      </div>
+                      <div className="text-[11px] text-ink-muted">
+                        Đúng kích thước BV-01..07 (3.35×5.48m), sàn nâng +300, 7 Rack, 2×UPS 20kVA, máng cáp âm sàn & TĐ.PP V4
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => loadBchhServerRoomProject('pa1')}
+                      className="h-8 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      Mở PA1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadBchhServerRoomProject('pa2')}
+                      className="h-8 px-2.5 rounded-lg border border-amber-500/50 bg-amber-500/15 hover:bg-amber-600 hover:text-white text-amber-400 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      Mở PA2
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-brand-500/12 text-brand-500 flex items-center justify-center shrink-0">

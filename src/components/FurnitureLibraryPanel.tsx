@@ -126,6 +126,49 @@ function renderFurnitureMiniGlyph(item: FurnitureCatalogItem): React.ReactNode {
           <text x="20" y="18.5" textAnchor="middle" fill="#F8FAFC" fontSize="6.5" fontWeight="bold">+150</text>
         </svg>
       );
+    case 'battery_cabinet':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="10" y="4" width="20" height="20" rx="2" fill={c} opacity="0.35" stroke={c} strokeWidth="1.6" />
+          <line x1="14" y1="11" x2="26" y2="11" stroke="#FDE047" strokeWidth="1.8" />
+          <line x1="17" y1="16" x2="23" y2="16" stroke="#FDE047" strokeWidth="2.4" />
+        </svg>
+      );
+    case 'lioa_stabilizer':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="11" y="4" width="18" height="20" rx="2" fill={c} opacity="0.38" stroke={c} strokeWidth="1.6" />
+          <circle cx="17" cy="10" r="2.2" fill="#F8FAFC" />
+          <circle cx="23" cy="10" r="2.2" fill="#F8FAFC" />
+          <rect x="14" y="16" width="12" height="4" rx="1" fill="#1E293B" />
+        </svg>
+      );
+    case 'vertical_cable_ladder':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <line x1="13" y1="3" x2="13" y2="25" stroke={c} strokeWidth="2.2" />
+          <line x1="27" y1="3" x2="27" y2="25" stroke={c} strokeWidth="2.2" />
+          {[7, 12, 17, 22].map((y) => (
+            <line key={y} x1="13" y1={y} x2="27" y2={y} stroke="#F8FAFC" strokeWidth="1.4" opacity="0.8" />
+          ))}
+          <rect x="10" y="10" width="20" height="4" fill="#EF4444" opacity="0.55" />
+        </svg>
+      );
+    case 'plc_fire_panel':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="9" y="5" width="22" height="18" rx="2" fill={c} opacity="0.35" stroke={c} strokeWidth="1.6" />
+          <circle cx="16" cy="14" r="2.5" fill="#EF4444" />
+          <rect x="21" y="10" width="7" height="8" rx="1" fill="#38BDF8" opacity="0.8" />
+        </svg>
+      );
+    case 'floor_grommet':
+      return (
+        <svg viewBox="0 0 40 28" className="w-9 h-7">
+          <rect x="8" y="8" width="24" height="12" rx="2" fill={c} opacity="0.4" stroke={c} strokeWidth="1.5" />
+          <line x1="11" y1="14" x2="29" y2="14" stroke="#F8FAFC" strokeWidth="2" strokeDasharray="2 2" />
+        </svg>
+      );
     default:
       return (
         <svg viewBox="0 0 40 28" className="w-9 h-7">

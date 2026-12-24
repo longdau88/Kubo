@@ -16,6 +16,7 @@ import {
   Trash2,
   Undo2,
   X,
+  Zap,
 } from 'lucide-react';
 import { getActiveFloor, useKuboStore } from '../store/useKuboStore';
 import { CEILING_PRESETS, getCeilingPreset } from '../core/architecture/architecturalCatalog';
@@ -85,6 +86,8 @@ export const DesignBar: React.FC = () => {
     underlayPanelOpen,
     setUnderlayPanelOpen,
     setFloorplanImportModalOpen,
+    electricalModalOpen,
+    setElectricalModalOpen,
     activeTool,
     setActiveTool,
     undo,
@@ -117,6 +120,8 @@ export const DesignBar: React.FC = () => {
       underlayPanelOpen: s.underlayPanelOpen,
       setUnderlayPanelOpen: s.setUnderlayPanelOpen,
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
+      electricalModalOpen: s.electricalModalOpen,
+      setElectricalModalOpen: s.setElectricalModalOpen,
       activeTool: s.activeTool,
       setActiveTool: s.setActiveTool,
       undo: s.undo,
@@ -534,16 +539,32 @@ export const DesignBar: React.FC = () => {
           <span className="hidden sm:inline">{hasUnderlay ? 'Ảnh nền ✓' : 'Ảnh nền'}</span>
         </button>
 
-        {/* Import Floorplan (Image / CAD DXF) -> Auto Build Floorplan */}
+        {/* Import Floorplan (PDF / Image / CAD DXF) -> Auto Build Floorplan */}
         <button
           type="button"
           onClick={() => setFloorplanImportModalOpen(true)}
-          title="Import bản vẽ mặt bằng (Ảnh hoặc AutoCAD .DWG / .DXF) để tự động dựng thành mặt bằng 2D & 3D"
+          title="Import bản vẽ mặt bằng (PDF nhiều trang, Ảnh hoặc AutoCAD .DWG / .DXF) để tự động dựng thành mặt bằng 2D & 3D"
           className="h-7 px-2 rounded-lg border border-emerald-500/45 bg-emerald-600/12 hover:bg-emerald-600 hover:text-white text-emerald-400 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
         >
           <MapIcon className="w-3.5 h-3.5 shrink-0" />
           <span className="sm:hidden">Mặt bằng</span>
-          <span className="hidden sm:inline">Import Mặt bằng</span>
+          <span className="hidden sm:inline">Import PDF / CAD</span>
+        </button>
+
+        {/* Electrical Panel (TĐ.PP), Parallel UPS 1+1, Cable Schedule & Commissioning */}
+        <button
+          type="button"
+          onClick={() => setElectricalModalOpen(true)}
+          title="Cân pha 3 pha Tủ điện TĐ.PP, UPS song song 1+1, Bảng tuyến cáp & Tiến độ nghiệm thu B1–B14"
+          className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            electricalModalOpen || Boolean(project.electrical)
+              ? 'border-amber-500/55 bg-amber-500/15 hover:bg-amber-600 hover:text-white text-amber-400'
+              : 'border-surface-border bg-surface-elevated text-ink-secondary hover:text-amber-400 hover:border-amber-500/50'
+          }`}
+        >
+          <Zap className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">TĐ.PP</span>
+          <span className="hidden sm:inline">Điện & UPS (TĐ.PP)</span>
         </button>
           </>
         )}

@@ -7,12 +7,15 @@ import {
   AlertCircle,
   Box,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardPaste,
   Crop,
   Eraser,
   Eye,
   EyeOff,
   FileCode2,
+  FileText,
   FileUp,
   Image as ImageIcon,
   KeyRound,
@@ -53,6 +56,7 @@ import {
   type ImageFloorplanOverlayWall,
   type ImageFloorplanStyle,
 } from '../core/models/floorplanImageExtractor';
+import { renderPdfFilePageToImage } from '../core/models/pdfDrawingRenderer';
 import { disposeObject3DDeep } from '../core/models/customModelLoader';
 import {
   analyzeFloorplanWithGemini,
@@ -189,6 +193,12 @@ export const FloorplanImportModal: React.FC = () => {
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageBaseData, setImageBaseData] = useState<FloorplanBaseData | null>(null);
 
+  // Multi-page PDF engineering drawing states
+  const pdfBufferRef = useRef<ArrayBuffer | null>(null);
+  const [pdfPageNumber, setPdfPageNumber] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
+  const [isRenderingPdf, setIsRenderingPdf] = useState(false);
+
   // 2-Point Scale Calibration on image
   const [calibPts, setCalibPts] = useState<Point2D[]>([]);
   const [calibInputUnit, setCalibInputUnit] = useState<'m' | 'mm'>(
@@ -252,6 +262,10 @@ export const FloorplanImportModal: React.FC = () => {
     setKeepUnderlay(true);
     setIsProcessingImage(false);
     setImageBaseData(null);
+    pdfBufferRef.current = null;
+    setPdfPageNumber(1);
+    setPdfPageCount(0);
+    setIsRenderingPdf(false);
     setCalibPts([]);
     setGeminiAnalysis(null);
     setIsAnalyzingGemini(false);
@@ -351,12 +365,60 @@ export const FloorplanImportModal: React.FC = () => {
       return;
     }
 
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(lower)) {
+      if (file.size > 60 * 1024 * 1024) {
+        setError('File PDF quá lớn (> 60MB). Vui lòng chọn file dưới 60MB.');
+        return;
+      }
+      setIsRenderingPdf(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const rendered = await renderPdfFilePageToImage(buffer, 1, 2200);
+        if (imageUrl && imageIsBlobUrl) URL.revokeObjectURL(imageUrl);
+        pdfBufferRef.current = buffer;
+        setPdfPageNumber(rendered.pageNumber);
+        setPdfPageCount(rendered.pageCount);
+        setDxfDoc(null);
+        clearManualEdits();
+        setCropRect(null);
+        setCropDraft(null);
+        setEditTool('none');
+        setSourceKind('image');
+        setFileName(file.name);
+        setFloorLabel(
+          `${file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()} (Tr.${rendered.pageNumber})`
+        );
+        setImageUrl(rendered.dataUrl);
+        setImageIsBlobUrl(false);
+        setImageAspect(Math.max(0.15, rendered.aspectRatio));
+        setGeminiAnalysis(null);
+        setImageMethod('offline');
+        setCalibPts([]);
+        setPreviewTab('source');
+        if (rendered.pageCount > 1) {
+          showToast(`Đã nạp bản vẽ PDF (${rendered.pageCount} trang) — có thể đổi trang trực tiếp`);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? `Không thể đọc bản vẽ PDF: ${err.message}`
+            : 'Không thể giải mã trang bản vẽ từ file PDF này.'
+        );
+      } finally {
+        setIsRenderingPdf(false);
+      }
+      return;
+    }
+
     if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lower)) {
       if (file.size > 30 * 1024 * 1024) {
         setError('Ảnh quá lớn (> 30MB). Hãy chọn ảnh dưới 30MB.');
         return;
       }
       if (imageUrl && imageIsBlobUrl) URL.revokeObjectURL(imageUrl);
+      pdfBufferRef.current = null;
+      setPdfPageNumber(1);
+      setPdfPageCount(0);
       const blobUrl = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
@@ -381,7 +443,34 @@ export const FloorplanImportModal: React.FC = () => {
       return;
     }
 
-    setError('Định dạng không hỗ trợ. Vui lòng chọn ảnh mặt bằng (.PNG, .JPG, .WEBP) hoặc file CAD (.DWG, .DXF).');
+    setError('Định dạng không hỗ trợ. Vui lòng chọn bản vẽ PDF (.PDF), ảnh mặt bằng (.PNG, .JPG, .WEBP) hoặc file CAD (.DWG, .DXF).');
+  };
+
+  const handleSwitchPdfPage = async (nextPage: number) => {
+    const buffer = pdfBufferRef.current;
+    if (!buffer || isRenderingPdf) return;
+    const clamped = Math.max(1, Math.min(pdfPageCount, nextPage));
+    if (clamped === pdfPageNumber) return;
+    setIsRenderingPdf(true);
+    setError(null);
+    try {
+      const rendered = await renderPdfFilePageToImage(buffer, clamped, 2200);
+      setPdfPageNumber(rendered.pageNumber);
+      setImageUrl(rendered.dataUrl);
+      setImageAspect(Math.max(0.15, rendered.aspectRatio));
+      setFloorLabel(
+        `${fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()} (Tr.${rendered.pageNumber})`
+      );
+      setCropRect(null);
+      setCropDraft(null);
+      setCalibPts([]);
+      setGeminiAnalysis(null);
+      clearManualEdits();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể chuyển trang PDF.');
+    } finally {
+      setIsRenderingPdf(false);
+    }
   };
 
   const handleFileRef = useRef(handleFile);
@@ -1182,7 +1271,7 @@ export const FloorplanImportModal: React.FC = () => {
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-ink-primary truncate">
-                Import Bản vẽ Mặt bằng (Ảnh / AutoCAD .DWG / .DXF) → Dựng Mặt bằng 2D & 3D
+                Import Bản vẽ Mặt bằng (PDF nhiều trang / Ảnh / AutoCAD .DWG / .DXF) → 2D & 3D
               </h2>
               <p className="text-[11px] text-ink-muted truncate">
                 Khoanh vùng mặt bằng, tự động tách tường & cửa, xóa/thêm tường thừa trực tiếp trước khi dựng 3D
@@ -1203,7 +1292,7 @@ export const FloorplanImportModal: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".dxf,.png,.jpg,.jpeg,.webp,.bmp,.dwg"
+            accept=".pdf,.dxf,.dwg,.png,.jpg,.jpeg,.webp,.bmp"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -1234,7 +1323,7 @@ export const FloorplanImportModal: React.FC = () => {
                 }`}
               >
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center">
-                  {isParsingCad ? (
+                  {isParsingCad || isRenderingPdf ? (
                     <Loader2 className="w-7 h-7 text-brand-500 animate-spin" />
                   ) : (
                     <Upload className="w-7 h-7 text-brand-500" />
@@ -1244,9 +1333,11 @@ export const FloorplanImportModal: React.FC = () => {
                   <div className="text-sm font-bold text-ink-primary">
                     {isParsingCad ? (
                       'Đang giải mã bản vẽ AutoCAD (.DWG / .DXF)...'
+                    ) : isRenderingPdf ? (
+                      'Đang render trang bản vẽ kỹ thuật PDF độ phân giải cao...'
                     ) : (
                       <>
-                        Kéo thả bản vẽ mặt bằng, chọn từ máy hoặc bấm{' '}
+                        Kéo thả bản vẽ PDF / Ảnh / CAD, chọn từ máy hoặc bấm{' '}
                         <kbd className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-xs text-emerald-400">
                           Ctrl + V
                         </kbd>{' '}
@@ -1255,8 +1346,9 @@ export const FloorplanImportModal: React.FC = () => {
                     )}
                   </div>
                   <p className="text-xs text-ink-muted mt-1 leading-relaxed max-w-xl mx-auto">
-                    Hỗ trợ mặt bằng dạng <strong>Ảnh (.PNG, .JPG, .WEBP)</strong> — tự lọc nền màu & nội thất, nối khoảng hở cửa hoặc đọc bằng Gemini AI,
-                    và <strong>AutoCAD (.DWG / .DXF)</strong> — khoanh vùng bản vẽ nhiều tầng, gộp nét đôi tường nhiều đoạn, nhận diện cửa (ARC), cột & tên phòng (TEXT/MTEXT).
+                    Hỗ trợ trực tiếp <strong>Bản vẽ PDF nhiều trang (.PDF)</strong> (VD: hồ sơ BV-01..BV-07, chuyển trang ngay trong cửa sổ),{' '}
+                    <strong>Ảnh (.PNG, .JPG, .WEBP)</strong> — tự tách tường + máng cáp ELV/Điện âm sàn, và{' '}
+                    <strong>AutoCAD (.DWG / .DXF)</strong>.
                   </p>
                 </div>
 
@@ -1286,6 +1378,9 @@ export const FloorplanImportModal: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-center gap-1.5 flex-wrap pt-1">
+                  <span className="px-2.5 py-0.5 rounded-md bg-rose-600/20 border border-rose-500/40 text-[10px] font-mono font-bold text-rose-400">
+                    .PDF (Bản vẽ kỹ thuật nhiều trang)
+                  </span>
                   <span className="px-2.5 py-0.5 rounded-md bg-emerald-600/20 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-400">
                     .PNG / .JPG / .WEBP (Ảnh mặt bằng)
                   </span>
@@ -1355,6 +1450,53 @@ export const FloorplanImportModal: React.FC = () => {
                     <span>Đổi file</span>
                   </button>
                 </div>
+
+                {/* Multi-page PDF Page Selector Bar */}
+                {pdfPageCount > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-[11px]">
+                    <div className="flex items-center gap-1.5 text-rose-300 font-semibold min-w-0">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Hồ sơ PDF: Trang {pdfPageNumber} / {pdfPageCount}</span>
+                      {isRenderingPdf && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={pdfPageNumber <= 1 || isRenderingPdf}
+                        onClick={() => void handleSwitchPdfPage(pdfPageNumber - 1)}
+                        className="h-6 px-1.5 rounded-md border border-surface-border bg-surface-panel hover:border-rose-400 disabled:opacity-40 text-ink-primary flex items-center cursor-pointer"
+                        title="Trang trước"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      {pdfPageCount <= 12 &&
+                        Array.from({ length: pdfPageCount }, (_, idx) => idx + 1).map((pg) => (
+                          <button
+                            key={pg}
+                            type="button"
+                            disabled={isRenderingPdf}
+                            onClick={() => void handleSwitchPdfPage(pg)}
+                            className={`h-6 min-w-6 px-1.5 rounded-md font-mono text-[10px] font-bold border cursor-pointer transition-colors ${
+                              pg === pdfPageNumber
+                                ? 'bg-rose-600 text-white border-rose-500'
+                                : 'bg-surface-panel text-ink-secondary border-surface-border hover:border-rose-400'
+                            }`}
+                          >
+                            {pg}
+                          </button>
+                        ))}
+                      <button
+                        type="button"
+                        disabled={pdfPageNumber >= pdfPageCount || isRenderingPdf}
+                        onClick={() => void handleSwitchPdfPage(pdfPageNumber + 1)}
+                        className="h-6 px-1.5 rounded-md border border-surface-border bg-surface-panel hover:border-rose-400 disabled:opacity-40 text-ink-primary flex items-center cursor-pointer"
+                        title="Trang tiếp"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Interactive Edit Toolbar (Crop / Erase Wall / Add Wall / Reset) */}
                 {previewTab !== '3d' && (

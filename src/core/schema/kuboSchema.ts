@@ -101,8 +101,13 @@ export type FurniturePresetId =
   | 'server_rack_42u'
   | 'server_rack_27u'
   | 'ups_cabinet'
+  | 'battery_cabinet'
   | 'electrical_panel'
+  | 'lioa_stabilizer'
   | 'ac_server'
+  | 'vertical_cable_ladder'
+  | 'plc_fire_panel'
+  | 'floor_grommet'
   | 'raised_floor_step'
   | 'custom_model';
 
@@ -257,7 +262,12 @@ export interface BlueprintUnderlay {
   dataUrl?: string;
 }
 
-export type CableTrayType = 'elv_mesh' | 'power_trunk' | 'heavy_tray' | 'underfloor_duct';
+export type CableTrayType =
+  | 'elv_mesh'
+  | 'power_trunk'
+  | 'heavy_tray'
+  | 'underfloor_duct'
+  | 'ups_branch_duct';
 
 export interface CableTrayDrop {
   id: string;
@@ -455,6 +465,84 @@ export interface SiteMasterplan {
   pins: SitePin[];
 }
 
+export type ElectricalPhase = 'L1' | 'L2' | 'L3' | '3P';
+export type CircuitBusGroup = 'mains' | 'ups_feeder' | 'ups_load' | 'grounding';
+
+export interface ElectricalCircuitItem {
+  id: string;
+  /** Circuit breaker symbol e.g. QF0, QF1, ĐH1, Q01 */
+  breakerCode: string;
+  /** Cable route code e.g. W01, W11, C-Q01, C-ĐH1 */
+  cableCode: string;
+  /** Source -> Destination */
+  fromLabel: string;
+  toLabel: string;
+  busGroup: CircuitBusGroup;
+  phase: ElectricalPhase;
+  /** Rated / calculated load power in kW (0 for feeders/spares) */
+  powerKw: number;
+  /** Power factor (default 0.95 for IT/UPS loads, 0.90 for AC/mains) */
+  powerFactor: number;
+  /** Breaker specification e.g. iK60N 2P C16 */
+  breakerSpec: string;
+  /** Breaker rated current In (A) */
+  breakerAmps: number;
+  /** Cable type & cross-section e.g. Cu/PVC/PVC 3x4 */
+  cableSpec: string;
+  /** Measured / design cable length in meters */
+  lengthMeters: number;
+  /** Reserve / slack percentage (default 5%) */
+  reservePercent: number;
+  /** Fire-resistant cable flag (red label e.g. FR 3x2.5 for fire alarm) */
+  fireResistant?: boolean;
+  note?: string;
+}
+
+export interface ConstructionStepItem {
+  id: string;
+  code: string; // B1..B14
+  title: string;
+  description: string;
+  holdPoint: string;
+  status: 'pending' | 'in_progress' | 'done';
+  completedAt?: string;
+}
+
+export interface CommissioningCheckItem {
+  id: string;
+  index: number;
+  item: string;
+  method: string;
+  criteria: string;
+  measuredValue: string;
+  result: 'pending' | 'pass' | 'fail';
+}
+
+export interface ProjectIssueItem {
+  id: string;
+  index: number;
+  title: string;
+  proposal: string;
+  owner: string;
+  status: 'open' | 'confirmed' | 'resolved';
+}
+
+export interface ElectricalSystemData {
+  panelCode: string; // TĐ. PP (PMC-TD)
+  panelDimensionsMm: string; // 1600x700x400 + đế 100
+  mainBreakerAmps: number; // 100A
+  upsUnitKva: number; // 20 kVA
+  upsUnitKw: number; // 20 kW
+  upsCount: number; // 2 (1+1 parallel)
+  upsMaxLoadPercent: number; // 80%
+  coolingUnitKw: number; // 5.28 kW (18,000 BTU)
+  coolingActiveCount: number; // 3 active (+1 standby N+1)
+  circuits: ElectricalCircuitItem[];
+  steps: ConstructionStepItem[];
+  checks: CommissioningCheckItem[];
+  issues: ProjectIssueItem[];
+}
+
 export interface KuboProject {
   schemaVersion: '1.0.0';
   id: string;
@@ -469,6 +557,8 @@ export interface KuboProject {
   customModels?: CustomModelAsset[];
   /** Optional compound / campus-scale site masterplan with multi-building drill-down & ELV infrastructure */
   site?: SiteMasterplan;
+  /** Optional Electrical Distribution Panel (TĐ.PP), Parallel UPS 1+1, Cable Schedule & Commissioning tracker */
+  electrical?: ElectricalSystemData;
   createdAt: string;
   updatedAt: string;
 }

@@ -44,6 +44,9 @@ const BlueprintUnderlayPanel = lazy(() =>
 const FloorplanImportModal = lazy(() =>
   import('./components/FloorplanImportModal').then((m) => ({ default: m.FloorplanImportModal }))
 );
+const ElectricalPanelModal = lazy(() =>
+  import('./components/ElectricalPanelModal').then((m) => ({ default: m.ElectricalPanelModal }))
+);
 
 export const App: React.FC = () => {
   const {
@@ -55,6 +58,7 @@ export const App: React.FC = () => {
     projectModalMode,
     importModelModalOpen,
     floorplanImportModalOpen,
+    electricalModalOpen,
     underlayPanelOpen,
     siteUnderlayModalOpen,
     undo,
@@ -71,6 +75,7 @@ export const App: React.FC = () => {
       projectModalMode: s.projectModalMode,
       importModelModalOpen: s.importModelModalOpen,
       floorplanImportModalOpen: s.floorplanImportModalOpen,
+      electricalModalOpen: s.electricalModalOpen,
       underlayPanelOpen: s.underlayPanelOpen,
       siteUnderlayModalOpen: s.siteUnderlayModalOpen,
       undo: s.undo,
@@ -113,6 +118,7 @@ export const App: React.FC = () => {
         Boolean(modalState.projectModalMode) ||
         modalState.importModelModalOpen ||
         modalState.floorplanImportModalOpen ||
+        modalState.electricalModalOpen ||
         Boolean(document.querySelector('[role="dialog"]'));
       if (hasOpenModal) {
         return;
@@ -351,6 +357,7 @@ export const App: React.FC = () => {
           {projectModalMode && <ProjectManagerModal />}
           {importModelModalOpen && <ImportModelModal />}
           {floorplanImportModalOpen && <FloorplanImportModal />}
+          {electricalModalOpen && <ElectricalPanelModal />}
           {underlayPanelOpen && <BlueprintUnderlayPanel />}
           {siteUnderlayModalOpen && <SiteUnderlayModal />}
         </Suspense>

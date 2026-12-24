@@ -10,6 +10,7 @@ import {
   Maximize2,
   RotateCw,
   ScanLine,
+  ShieldCheck,
   Square,
   ZoomIn,
   ZoomOut,
@@ -37,6 +38,7 @@ import {
   cableTrayLengthMeters,
   getCableTrayPreset,
 } from '../core/mep/cableTrayCatalog';
+import { evaluateTcvn9250Clearances } from '../core/mep/powerPanelEngine';
 import {
   CEILING_PRESETS,
   DOOR_PRESETS,
@@ -138,6 +140,8 @@ export const Canvas2D: React.FC = () => {
     setFloorplanImportModalOpen,
     setProjectModalMode,
     setLaserPanelOpen,
+    showTcvn9250Overlay,
+    toggleTcvn9250Overlay,
   } = useKuboStore(
     useShallow((s) => ({
       project: s.project,
@@ -206,6 +210,8 @@ export const Canvas2D: React.FC = () => {
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
       setProjectModalMode: s.setProjectModalMode,
       setLaserPanelOpen: s.setLaserPanelOpen,
+      showTcvn9250Overlay: s.showTcvn9250Overlay,
+      toggleTcvn9250Overlay: s.toggleTcvn9250Overlay,
     }))
   );
 
@@ -235,6 +241,17 @@ export const Canvas2D: React.FC = () => {
   const visibleCableTrays = useMemo(
     () => (floor.cableTrays ?? []).filter((t) => phaseFilter === 'all' || t.phase === phaseFilter),
     [floor.cableTrays, phaseFilter]
+  );
+  const hasServerRacks = useMemo(
+    () =>
+      visibleFurniture.some(
+        (f) => f.presetId === 'server_rack_42u' || f.presetId === 'server_rack_27u'
+      ),
+    [visibleFurniture]
+  );
+  const tcvnReports = useMemo(
+    () => (showTcvn9250Overlay && hasServerRacks ? evaluateTcvn9250Clearances(floor) : []),
+    [showTcvn9250Overlay, hasServerRacks, floor]
   );
 
   const svgRef = useRef<SVGSVGElement>(null);
@@ -1479,6 +1496,50 @@ export const Canvas2D: React.FC = () => {
           </g>
         )}
 
+        {item.presetId === 'vertical_cable_ladder' && (
+          <g pointerEvents="none">
+            {[-0.3, 0, 0.3].map((f) => (
+              <line
+                key={f}
+                x1={wPx * f}
+                y1={-dPx / 2}
+                x2={wPx * f}
+                y2={dPx / 2}
+                stroke="#F8FAFC"
+                strokeWidth={1.2}
+                strokeOpacity={0.85}
+              />
+            ))}
+            <rect
+              x={-wPx * 0.45}
+              y={-dPx * 0.25}
+              width={wPx * 0.9}
+              height={dPx * 0.5}
+              fill="#EF4444"
+              fillOpacity={0.45}
+            />
+          </g>
+        )}
+
+        {item.presetId === 'battery_cabinet' && (
+          <g pointerEvents="none">
+            <line x1={-wPx * 0.25} y1={-dPx * 0.14} x2={wPx * 0.25} y2={-dPx * 0.14} stroke="#FDE047" strokeWidth={1.8} />
+            <line x1={-wPx * 0.14} y1={dPx * 0.14} x2={wPx * 0.14} y2={dPx * 0.14} stroke="#FDE047" strokeWidth={2.4} />
+          </g>
+        )}
+
+        {item.presetId === 'floor_grommet' && (
+          <g pointerEvents="none">
+            <line x1={-wPx * 0.35} y1={0} x2={wPx * 0.35} y2={0} stroke="#CBD5E1" strokeWidth={2} strokeDasharray="2 2" />
+          </g>
+        )}
+
+        {item.presetId === 'plc_fire_panel' && (
+          <g pointerEvents="none">
+            <circle cx={0} cy={0} r={Math.max(2.5, Math.min(wPx, dPx) * 0.2)} fill="#EF4444" stroke="#FFFFFF" strokeWidth={1} />
+          </g>
+        )}
+
         {item.presetId === 'custom_model' && (
           <g pointerEvents="none">
             <line
@@ -2481,6 +2542,110 @@ export const Canvas2D: React.FC = () => {
           );
         })()}
 
+        {/* TCVN 9250:2012 Clearance & Turning Circle Overlay (BV-05) */}
+        {showTcvn9250Overlay && tcvnReports.length > 0 && (() => {
+          const rackMap = new Map(visibleFurniture.map((f) => [f.id, f]));
+          // Pick representative racks to label cleanly (min front, min rear, any failing, plus first rack)
+          const minFrontId = tcvnReports.reduce((a, b) => (b.frontClearanceM < a.frontClearanceM ? b : a)).rackId;
+          const minRearId = tcvnReports.reduce((a, b) => (b.rearClearanceM < a.rearClearanceM ? b : a)).rackId;
+          const midReport = tcvnReports[Math.floor(tcvnReports.length / 2)];
+          const midRack = midReport ? rackMap.get(midReport.rackId) : null;
+
+          return (
+            <g pointerEvents="none">
+              {tcvnReports.map((rep, idx) => {
+                const rack = rackMap.get(rep.rackId);
+                if (!rack) return null;
+                const { x: fx, y: fy } = rep.frontDir;
+                const halfD = rack.depth / 2;
+                const fStart = worldToScreen({ x: rack.position.x + fx * halfD, y: rack.position.y + fy * halfD });
+                const fEnd = worldToScreen({
+                  x: rack.position.x + fx * (halfD + rep.frontClearanceM),
+                  y: rack.position.y + fy * (halfD + rep.frontClearanceM),
+                });
+                const rStart = worldToScreen({ x: rack.position.x - fx * halfD, y: rack.position.y - fy * halfD });
+                const rEnd = worldToScreen({
+                  x: rack.position.x - fx * (halfD + rep.rearClearanceM),
+                  y: rack.position.y - fy * (halfD + rep.rearClearanceM),
+                });
+                const showFrontBadge = idx === 0 || rep.rackId === minFrontId || !rep.frontPass;
+                const showRearBadge = idx === 0 || rep.rackId === minRearId || !rep.rearPass;
+                const fColor = rep.frontPass ? '#10B981' : '#EF4444';
+                const rColor = rep.rearPass ? '#10B981' : '#EF4444';
+
+                return (
+                  <g key={`tcvn-${rep.rackId}`}>
+                    <line
+                      x1={fStart.x}
+                      y1={fStart.y}
+                      x2={fEnd.x}
+                      y2={fEnd.y}
+                      stroke={fColor}
+                      strokeWidth={showFrontBadge ? 1.8 : 1}
+                      strokeOpacity={showFrontBadge ? 0.9 : 0.35}
+                      strokeDasharray="4 3"
+                    />
+                    <line
+                      x1={rStart.x}
+                      y1={rStart.y}
+                      x2={rEnd.x}
+                      y2={rEnd.y}
+                      stroke={rColor}
+                      strokeWidth={showRearBadge ? 1.8 : 1}
+                      strokeOpacity={showRearBadge ? 0.9 : 0.35}
+                      strokeDasharray="4 3"
+                    />
+                    {showFrontBadge && (
+                      <g transform={`translate(${(fStart.x + fEnd.x) / 2}, ${(fStart.y + fEnd.y) / 2})`}>
+                        <rect x={-34} y={-9} width={68} height={18} rx={5} fill={fColor} fillOpacity={0.94} />
+                        <text x={0} y={3.5} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[9px] font-bold">
+                          Trước {Math.round(rep.frontClearanceM * 1000)} {rep.frontPass ? '✓' : '!'}
+                        </text>
+                      </g>
+                    )}
+                    {showRearBadge && (
+                      <g transform={`translate(${(rStart.x + rEnd.x) / 2}, ${(rStart.y + rEnd.y) / 2})`}>
+                        <rect x={-32} y={-9} width={64} height={18} rx={5} fill={rColor} fillOpacity={0.94} />
+                        <text x={0} y={3.5} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[9px] font-bold">
+                          Sau {Math.round(rep.rearClearanceM * 1000)} {rep.rearPass ? '✓' : '!'}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* Transport Turning Circle (Ø = sqrt(W² + D²) ≈ 1166 mm) in front aisle per BV-05 */}
+              {midReport && midRack && (() => {
+                const radiusM = midReport.turningDiameterM / 2;
+                const centerDist = midRack.depth / 2 + Math.max(radiusM, midReport.frontClearanceM / 2);
+                const tc = worldToScreen({
+                  x: midRack.position.x + midReport.frontDir.x * centerDist,
+                  y: midRack.position.y + midReport.frontDir.y * centerDist,
+                });
+                const rPx = radiusM * scale;
+                return (
+                  <g transform={`translate(${tc.x}, ${tc.y})`}>
+                    <circle
+                      r={rPx}
+                      fill="#EF4444"
+                      fillOpacity={0.08}
+                      stroke="#EF4444"
+                      strokeWidth={1.8}
+                      strokeDasharray="6 4"
+                    />
+                    <line x1={-rPx} y1={0} x2={rPx} y2={0} stroke="#EF4444" strokeWidth={1} strokeOpacity={0.55} />
+                    <rect x={-48} y={-10} width={96} height={20} rx={6} fill="#991B1B" fillOpacity={0.92} />
+                    <text x={0} y={3.5} textAnchor="middle" fill="#FFFFFF" className="font-mono text-[9px] font-bold">
+                      Xoay tủ Ø{(midReport.turningDiameterM * 1000).toFixed(0)}mm
+                    </text>
+                  </g>
+                );
+              })()}
+            </g>
+          );
+        })()}
+
         {/* Site Pins */}
         <g>
           {floor.pins.map((pin) => {
@@ -2767,6 +2932,22 @@ export const Canvas2D: React.FC = () => {
           <Magnet className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden @min-[420px]:inline">Bắt điểm</span>
         </button>
+
+        {(hasServerRacks || showTcvn9250Overlay) && (
+          <button
+            type="button"
+            onClick={toggleTcvn9250Overlay}
+            title="Kiểm tra hành lang thao tác phòng máy chủ TCVN 9250:2012 (Trước ≥ 1000mm, Sau ≥ 600mm, Vòng xoay Ø1166mm)"
+            className={`h-8 px-2 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              showTcvn9250Overlay
+                ? 'bg-rose-600 text-white shadow-xs'
+                : 'text-rose-400 hover:bg-rose-500/15 border border-rose-500/35'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>TCVN 9250</span>
+          </button>
+        )}
 
         <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
 
