@@ -12,6 +12,7 @@ import {
   type CableTrayDrop,
   type CableTrayElement,
   type CableTrayType,
+  type CableTrayTypeDefinition,
   type CaptureSource,
   type CeilingType,
   type CeilingViewMode,
@@ -72,6 +73,10 @@ import {
 import { getDoorPreset, getWindowPreset } from '../core/architecture/architecturalCatalog';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import { cableTrayLengthMeters, getCableTrayPreset } from '../core/mep/cableTrayCatalog';
+import {
+  loadDeviceCableTrayTypes,
+  saveDeviceCableTrayTypes,
+} from '../core/mep/cableTrayTypeStorage';
 import {
   createBchhCommandServerRoomProject,
   createBchhElectricalSystem,
@@ -933,7 +938,9 @@ interface KuboStoreState {
 
   // Indoor 3D MEP / ELV Cable Trays
   activeCableTrayType: CableTrayType;
+  deviceCableTrayTypes: CableTrayTypeDefinition[];
   setActiveCableTrayType: (type: CableTrayType, activateTool?: boolean) => void;
+  addCustomCableTrayType: (definition: CableTrayTypeDefinition) => boolean;
   addCableTray: (points: Point2D[], type?: CableTrayType) => CableTrayElement | null;
   addCableTray3D: (points: Point3D[], type?: CableTrayType) => CableTrayElement | null;
   updateCableTray: (id: string, patch: Partial<CableTrayElement>, options?: { skipHistory?: boolean }) => void;
@@ -1128,6 +1135,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     activeStructureType: 'column',
     activeStructureShape: 'rect',
     activeCableTrayType: 'elv_mesh',
+    deviceCableTrayTypes: loadDeviceCableTrayTypes(),
     raisedFloorDrawMode: 'rect',
     activeRaisedFloorHeight: 0.3,
     activeRaisedFloorTileSize: 0.6,
@@ -2565,10 +2573,50 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         activeTool: activateTool ? 'cable_tray' : s.activeTool,
       })),
 
+    addCustomCableTrayType: (definition) => {
+      const state = get();
+      const existingProjectTypes = state.project.customCableTrayTypes ?? [];
+      if (
+        !definition.type.startsWith('custom-') ||
+        existingProjectTypes.some((item) => item.type === definition.type) ||
+        state.deviceCableTrayTypes.some((item) => item.type === definition.type)
+      ) {
+        triggerToast('Mã chủng loại máng không hợp lệ hoặc đã tồn tại.');
+        return false;
+      }
+
+      const nextDeviceTypes = [...state.deviceCableTrayTypes, definition];
+      try {
+        saveDeviceCableTrayTypes(nextDeviceTypes);
+      } catch (error) {
+        console.error('Could not save the device cable-tray catalog.', error);
+        triggerToast('Không lưu được danh mục máng trên thiết bị.');
+        return false;
+      }
+
+      const hist = pushHistory();
+      set({
+        ...hist,
+        deviceCableTrayTypes: nextDeviceTypes,
+        project: {
+          ...state.project,
+          customCableTrayTypes: [...existingProjectTypes, definition],
+          updatedAt: new Date().toISOString(),
+        },
+        isDirty: true,
+      });
+      triggerToast(`Đã thêm ${definition.name} vào danh mục dự án và thiết bị.`);
+      return true;
+    },
+
     addCableTray: (points, type) => {
       if (points.length < 2) return null;
       const trayType = type ?? get().activeCableTrayType;
-      const preset = getCableTrayPreset(trayType);
+      const current = get();
+      const preset = getCableTrayPreset(trayType, [
+        ...(current.project.customCableTrayTypes ?? []),
+        ...current.deviceCableTrayTypes,
+      ]);
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const { phase } = resolvePhaseForNewElement();
       const cleanPts = points.map((p) => ({ x: roundToMm(p.x), y: roundToMm(p.y) }));
@@ -2585,6 +2633,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const newTray: CableTrayElement = {
         id: `tray-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         type: trayType,
+        typeName: preset.name,
+        isMesh: preset.isMesh,
         name: `${preset.name} #${count}`,
         points: cleanPts,
         width: preset.width,
@@ -2615,7 +2665,11 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     addCableTray3D: (points, type) => {
       if (points.length < 2) return null;
       const trayType = type ?? get().activeCableTrayType;
-      const preset = getCableTrayPreset(trayType);
+      const current = get();
+      const preset = getCableTrayPreset(trayType, [
+        ...(current.project.customCableTrayTypes ?? []),
+        ...current.deviceCableTrayTypes,
+      ]);
       const floor = getActiveFloor(get().project, get().activeFloorIndex);
       const { phase } = resolvePhaseForNewElement();
       const cleanPoints = points.map((point) => ({
@@ -2632,6 +2686,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       const newTray: CableTrayElement = {
         id: `tray-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         type: trayType,
+        typeName: preset.name,
+        isMesh: preset.isMesh,
         name: `${preset.name} #${count}`,
         points: planPoints,
         points3D: cleanPoints,

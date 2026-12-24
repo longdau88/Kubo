@@ -45,7 +45,10 @@ import {
   buildRaisedFloor3DAssembly,
   buildRaisedFloorZone3DGroup,
 } from '../core/mep/cableTray3DBuilder';
-import { CABLE_TRAY_PRESETS, getCableTrayPath3D } from '../core/mep/cableTrayCatalog';
+import {
+  getCableTrayCatalog,
+  getCableTrayPath3D,
+} from '../core/mep/cableTrayCatalog';
 import {
   CEILING_PRESETS,
   DOOR_PRESETS,
@@ -70,6 +73,7 @@ import {
   subscribeMediaUpdated,
 } from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
+import { CableTrayTypeManager } from './CableTrayTypeManager';
 import type {
   CeilingViewMode,
   CustomModelAsset,
@@ -909,6 +913,7 @@ export const Viewport3D: React.FC = () => {
     phaseFilter,
     activeTool,
     activeCableTrayType,
+    deviceCableTrayTypes,
     setActiveCableTrayType,
     addCableTray3D,
     activeFurniturePresetId,
@@ -971,6 +976,7 @@ export const Viewport3D: React.FC = () => {
       phaseFilter: s.phaseFilter,
       activeTool: s.activeTool,
       activeCableTrayType: s.activeCableTrayType,
+      deviceCableTrayTypes: s.deviceCableTrayTypes,
       setActiveCableTrayType: s.setActiveCableTrayType,
       addCableTray3D: s.addCableTray3D,
       activeFurniturePresetId: s.activeFurniturePresetId,
@@ -1029,6 +1035,14 @@ export const Viewport3D: React.FC = () => {
   );
 
   const floor = getActiveFloor(project, activeFloorIndex);
+  const cableTrayPresets = useMemo(
+    () =>
+      getCableTrayCatalog([
+        ...(project.customCableTrayTypes ?? []),
+        ...deviceCableTrayTypes,
+      ]),
+    [project.customCableTrayTypes, deviceCableTrayTypes]
+  );
   const floorElevation = floor.elevation;
 
   const visibleWalls = useMemo(
@@ -1225,6 +1239,13 @@ export const Viewport3D: React.FC = () => {
     updateStructure,
     showToast,
   };
+
+  useEffect(() => {
+    const preset = cableTrayPresets.find((item) => item.type === activeCableTrayType);
+    if (preset) {
+      setTrayDraftCoordinates((point) => ({ ...point, z: preset.defaultElevation }));
+    }
+  }, [activeCableTrayType, cableTrayPresets]);
 
   // Re-render 3D scene automatically when an async IndexedDB custom 3D model or blueprint finishes loading
   useEffect(() => {
@@ -3745,7 +3766,7 @@ export const Viewport3D: React.FC = () => {
 
         {activeTool === 'cable_tray' && (
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 rounded-xl p-1.5 shadow-md max-w-full">
-            {CABLE_TRAY_PRESETS.map((preset) => (
+            {cableTrayPresets.map((preset) => (
               <button
                 key={preset.type}
                 type="button"
@@ -3759,6 +3780,7 @@ export const Viewport3D: React.FC = () => {
                 {preset.shortName}
               </button>
             ))}
+            <CableTrayTypeManager />
             {(['x', 'y', 'z'] as const).map((axis) => (
               <label key={axis} className="flex items-center gap-1 text-[10px] text-ink-muted">
                 {axis.toUpperCase()}

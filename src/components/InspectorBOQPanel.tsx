@@ -37,8 +37,8 @@ import {
 } from '../core/architecture/architecturalCatalog';
 import { polygonArea, polygonPerimeter, roundToMm, wallLength } from '../core/geometry/geometryEngine';
 import {
-  CABLE_TRAY_PRESETS,
   cableTrayLengthMeters,
+  getCableTrayCatalog,
   getCableTrayPreset,
 } from '../core/mep/cableTrayCatalog';
 import {
@@ -89,6 +89,7 @@ const CEILING_COLOR_SWATCHES = [
 export const InspectorBOQPanel: React.FC = () => {
   const {
     project,
+    deviceCableTrayTypes,
     activeFloorIndex,
     phaseFilter,
     boqScope,
@@ -132,6 +133,7 @@ export const InspectorBOQPanel: React.FC = () => {
   } = useKuboStore(
     useShallow((s) => ({
       project: s.project,
+      deviceCableTrayTypes: s.deviceCableTrayTypes,
       activeFloorIndex: s.activeFloorIndex,
       phaseFilter: s.phaseFilter,
       boqScope: s.boqScope,
@@ -188,6 +190,14 @@ export const InspectorBOQPanel: React.FC = () => {
   } | null>(null);
 
   const floor = getActiveFloor(project, activeFloorIndex);
+  const cableTrayPresets = useMemo(
+    () =>
+      getCableTrayCatalog([
+        ...(project.customCableTrayTypes ?? []),
+        ...deviceCableTrayTypes,
+      ]),
+    [project.customCableTrayTypes, deviceCableTrayTypes]
+  );
   const boq = useMemo(() => {
     if (boqScope === 'all_floors' && project.floors.length > 1) {
       return calculateFloorsBOQ(project.floors, project.materials, phaseFilter);
@@ -1698,22 +1708,24 @@ export const InspectorBOQPanel: React.FC = () => {
                     value={selectedCableTray.type}
                     onChange={(e) => {
                       const nextType = e.target.value as CableTrayType;
-                      const preset = getCableTrayPreset(nextType);
+                      const preset = getCableTrayPreset(nextType, [
+                        ...(project.customCableTrayTypes ?? []),
+                        ...deviceCableTrayTypes,
+                      ]);
                       updateCableTray(selectedCableTray.id, {
                         type: nextType,
+                        typeName: preset.name,
+                        isMesh: preset.isMesh,
                         width: preset.width,
                         height: preset.height,
                         color: preset.defaultColor,
                         unitPricePerMeter: preset.defaultUnitPrice,
-                        elevation:
-                          nextType === 'underfloor_duct'
-                            ? preset.defaultElevation
-                            : Math.max(1.8, selectedCableTray.elevation),
+                        elevation: preset.defaultElevation,
                       });
                     }}
                     className="w-full h-9 px-2.5 rounded-xl border border-surface-border bg-surface-elevated text-xs font-semibold text-ink-primary"
                   >
-                    {CABLE_TRAY_PRESETS.map((p) => (
+                    {cableTrayPresets.map((p) => (
                       <option key={p.type} value={p.type}>
                         {p.name}
                       </option>

@@ -23,6 +23,7 @@ export function buildCableTray3DGroup(
   if (!tray.points || tray.points.length < 2) return group;
 
   const preset = getCableTrayPreset(tray.type);
+  const isMesh = tray.isMesh ?? preset.isMesh;
   const isDemolish = tray.phase === 'demolish';
   const baseOpacity = isDemolish ? 0.42 : 1;
   const finalOpacity =
@@ -37,8 +38,8 @@ export function buildCableTray3DGroup(
 
   const trayMat = new THREE.MeshStandardMaterial({
     color: mainColor,
-    roughness: preset.isMesh ? 0.32 : 0.45,
-    metalness: preset.isMesh ? 0.65 : 0.4,
+    roughness: isMesh ? 0.32 : 0.45,
+    metalness: isMesh ? 0.65 : 0.4,
     transparent,
     opacity: finalOpacity,
     emissive: isSelected ? new THREE.Color(0x1d4ed8) : mainColor,
@@ -78,7 +79,7 @@ export function buildCableTray3DGroup(
     segGroup.position.copy(start).add(end).multiplyScalar(0.5);
     segGroup.quaternion.setFromRotationMatrix(frame);
 
-    if (preset.isMesh) {
+    if (isMesh) {
       // ELV Wire-Mesh Basket: longitudinal side rails + bottom rails + cross rungs every 0.14m
       const railR = 0.006;
       const railGeo = new THREE.BoxGeometry(segLen, railR * 2, railR * 2);

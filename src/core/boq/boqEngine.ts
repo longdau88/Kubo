@@ -215,7 +215,7 @@ export function calculateFloorsBOQ(
           fittings,
           totalCost: cost,
           count: 1,
-          name: preset.name,
+          name: tray.typeName ?? preset.name,
         });
       }
     }

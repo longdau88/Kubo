@@ -34,8 +34,8 @@ import {
 } from '../core/geometry/geometryEngine';
 import { getFurniturePreset } from '../core/furniture/furnitureCatalog';
 import {
-  CABLE_TRAY_PRESETS,
   cableTrayLengthMeters,
+  getCableTrayCatalog,
   getCableTrayPreset,
 } from '../core/mep/cableTrayCatalog';
 import { evaluateTcvn9250Clearances } from '../core/mep/powerPanelEngine';
@@ -54,6 +54,7 @@ import {
   subscribeMediaUpdated,
 } from '../core/models/mediaStorage';
 import { CUSTOM_MODEL_DRAG_MIME, FURNITURE_DRAG_MIME } from './FurnitureLibraryPanel';
+import { CableTrayTypeManager } from './CableTrayTypeManager';
 import type {
   FurnitureElement,
   FurniturePresetId,
@@ -126,6 +127,7 @@ export const Canvas2D: React.FC = () => {
     updateStructure,
     rotateStructure,
     activeCableTrayType,
+    deviceCableTrayTypes,
     setActiveCableTrayType,
     addCableTray,
     addCableTrayDrop,
@@ -207,6 +209,7 @@ export const Canvas2D: React.FC = () => {
       updateStructure: s.updateStructure,
       rotateStructure: s.rotateStructure,
       activeCableTrayType: s.activeCableTrayType,
+      deviceCableTrayTypes: s.deviceCableTrayTypes,
       setActiveCableTrayType: s.setActiveCableTrayType,
       addCableTray: s.addCableTray,
       addCableTrayDrop: s.addCableTrayDrop,
@@ -238,6 +241,14 @@ export const Canvas2D: React.FC = () => {
   );
 
   const floor = getActiveFloor(project, activeFloorIndex);
+  const cableTrayPresets = useMemo(
+    () =>
+      getCableTrayCatalog([
+        ...(project.customCableTrayTypes ?? []),
+        ...deviceCableTrayTypes,
+      ]),
+    [project.customCableTrayTypes, deviceCableTrayTypes]
+  );
   const belowFloor =
     showBelowFloorGhost2D && activeFloorIndex > 0
       ? project.floors[activeFloorIndex - 1]
@@ -2000,7 +2011,7 @@ export const Canvas2D: React.FC = () => {
 
         {activeTool === 'cable_tray' && (
           <div className="pointer-events-auto flex flex-wrap items-center gap-1 px-2 py-1 rounded-xl bg-surface-panel/95 backdrop-blur-md border border-emerald-500/45 shadow-md">
-            {CABLE_TRAY_PRESETS.map((preset) => (
+            {cableTrayPresets.map((preset) => (
               <button
                 key={preset.type}
                 type="button"
@@ -2019,6 +2030,7 @@ export const Canvas2D: React.FC = () => {
                 <span className="font-mono opacity-80">{preset.specLabel}</span>
               </button>
             ))}
+            <CableTrayTypeManager />
             {trayPoints.length >= 2 && (
               <button
                 type="button"
@@ -2811,7 +2823,7 @@ export const Canvas2D: React.FC = () => {
 
         {/* Live Cable Tray Polyline Preview */}
         {activeTool === 'cable_tray' && trayPoints.length > 0 && cursorWorld && (() => {
-          const preset = getCableTrayPreset(activeCableTrayType);
+          const preset = getCableTrayPreset(activeCableTrayType, cableTrayPresets);
           const allPts = [...trayPoints, cursorWorld];
           const screenPts = allPts.map(worldToScreen);
           const polyStr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');

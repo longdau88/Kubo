@@ -1,19 +1,12 @@
-import type { CableTrayElement, CableTrayType, Point3D } from '../schema/kuboSchema';
+import type {
+  CableTrayElement,
+  CableTrayType,
+  CableTrayTypeDefinition,
+  Point3D,
+} from '../schema/kuboSchema';
 import { distance2D } from '../geometry/geometryEngine';
 
-export interface CableTrayPreset {
-  type: CableTrayType;
-  name: string;
-  shortName: string;
-  specLabel: string;
-  width: number; // meters
-  height: number; // meters
-  defaultElevation: number; // meters above structural floor
-  defaultColor: string;
-  defaultUnitPrice: number; // VND / m
-  isMesh: boolean;
-  description: string;
-}
+export type CableTrayPreset = CableTrayTypeDefinition;
 
 export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
   {
@@ -83,8 +76,22 @@ export const CABLE_TRAY_PRESETS: CableTrayPreset[] = [
   },
 ];
 
-export function getCableTrayPreset(type: CableTrayType): CableTrayPreset {
-  return CABLE_TRAY_PRESETS.find((p) => p.type === type) ?? CABLE_TRAY_PRESETS[0];
+export function getCableTrayCatalog(customTypes: CableTrayTypeDefinition[] = []): CableTrayPreset[] {
+  const presets = new Map<CableTrayType, CableTrayPreset>(
+    CABLE_TRAY_PRESETS.map((preset) => [preset.type, preset])
+  );
+  for (const preset of customTypes) presets.set(preset.type, preset);
+  return [...presets.values()];
+}
+
+export function getCableTrayPreset(
+  type: CableTrayType,
+  customTypes: CableTrayTypeDefinition[] = []
+): CableTrayPreset {
+  return (
+    getCableTrayCatalog(customTypes).find((preset) => preset.type === type) ??
+    CABLE_TRAY_PRESETS[0]
+  );
 }
 
 type CableTrayPathSource = Pick<CableTrayElement, 'points'> &

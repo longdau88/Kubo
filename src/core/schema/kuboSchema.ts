@@ -267,7 +267,22 @@ export type CableTrayType =
   | 'power_trunk'
   | 'heavy_tray'
   | 'underfloor_duct'
-  | 'ups_branch_duct';
+  | 'ups_branch_duct'
+  | (string & {});
+
+export interface CableTrayTypeDefinition {
+  type: CableTrayType;
+  name: string;
+  shortName: string;
+  specLabel: string;
+  width: number;
+  height: number;
+  defaultElevation: number;
+  defaultColor: string;
+  defaultUnitPrice: number;
+  isMesh: boolean;
+  description: string;
+}
 
 export interface CableTrayDrop {
   id: string;
@@ -287,6 +302,10 @@ export interface CableTrayElement {
   points3D?: Point3D[];
   /** Tray width in meters (e.g. 0.20 for 200x100 ELV mesh, 0.10 for 100x100 power trunking) */
   width: number;
+  /** Display name of custom tray types, snapshotted for BOQ and imports */
+  typeName?: string;
+  /** Mesh construction flag for custom tray types */
+  isMesh?: boolean;
   /** Tray side wall depth in meters (e.g. 0.10 for 100mm height) */
   height: number;
   /** Mounting elevation Z above structural floor slab (m) — e.g. 2.35m overhead, or 0.06m under raised floor */
@@ -577,6 +596,8 @@ export interface KuboProject {
   materials: MaterialItem[];
   /** Custom 3D models imported into this project's library */
   customModels?: CustomModelAsset[];
+  /** Custom cable-tray type definitions for this project */
+  customCableTrayTypes?: CableTrayTypeDefinition[];
   /** Optional compound / campus-scale site masterplan with multi-building drill-down & ELV infrastructure */
   site?: SiteMasterplan;
   /** Optional Electrical Distribution Panel (TĐ.PP), Parallel UPS 1+1, Cable Schedule & Commissioning tracker */
@@ -720,6 +741,7 @@ export function createSampleApartmentProject(): KuboProject {
     createdAt: now,
     updatedAt: now,
     materials: DEFAULT_MATERIALS.map((m) => ({ ...m })),
+    customCableTrayTypes: [],
     floors: [
       {
         id: 'floor-1',
