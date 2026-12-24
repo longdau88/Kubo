@@ -39,9 +39,29 @@ interface AuthStoreState {
   deleteCloudProject: (cloudId: string) => Promise<void>;
 }
 
+const SESSION_HINT_KEY = 'kubo_cloud_has_session';
+
+function setSessionHint(active: boolean): void {
+  try {
+    if (active) localStorage.setItem(SESSION_HINT_KEY, '1');
+    else localStorage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function hasSessionHint(): boolean {
+  try {
+    return localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export const useAuthStore = create<AuthStoreState>((set, get) => {
   setApiUnauthorizedHandler(() => {
     setApiAccessToken(null);
+    setSessionHint(false);
     set({ user: null, accessToken: null, cloudProjects: [], activeCloudBinding: null });
   });
 
@@ -58,11 +78,16 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     clearActiveCloudBinding: () => set({ activeCloudBinding: null }),
 
     hydrateSession: async () => {
+      if (!hasSessionHint()) {
+        set({ hydrated: true });
+        return;
+      }
       const refreshed = await trySilentRefresh();
       if (refreshed) {
         set({ user: refreshed.user, accessToken: refreshed.accessToken, hydrated: true });
         void get().refreshCloudProjects();
       } else {
+        setSessionHint(false);
         set({ hydrated: true });
       }
     },
@@ -71,6 +96,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       const res = await kuboApi.login(email, password);
       if (!res.data) throw new Error('Đăng nhập thất bại.');
       setApiAccessToken(res.data.accessToken);
+      setSessionHint(true);
       set({
         user: res.data.user,
         accessToken: res.data.accessToken,
@@ -84,6 +110,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       const res = await kuboApi.register(email, password, fullName);
       if (!res.data) throw new Error('Đăng ký thất bại.');
       setApiAccessToken(res.data.accessToken);
+      setSessionHint(true);
       set({
         user: res.data.user,
         accessToken: res.data.accessToken,
@@ -100,6 +127,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         // ignore network errors on logout
       }
       setApiAccessToken(null);
+      setSessionHint(false);
       set({
         user: null,
         accessToken: null,

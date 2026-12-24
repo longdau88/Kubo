@@ -520,6 +520,17 @@ const EXCLUDED_GEMINI_MODEL_TOKENS = [
   'learnlm',
   'gemma',
   'live',
+  'argon',
+  'carbon',
+  'neon',
+  'helium',
+  'hydrogen',
+];
+
+const STABLE_GA_PREFERRED_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
 ];
 
 export function rankGeminiVisionModels(modelIds: string[]): string[] {
@@ -548,7 +559,7 @@ export function rankGeminiVisionModels(modelIds: string[]): string[] {
     else if (low.includes('flash-lite')) score += 35;
     else if (low.includes('pro')) score += 20;
     if (!low.includes('preview') && !low.includes('exp') && !/\d{2}-\d{2}/.test(low)) {
-      score += 8;
+      score += 18;
     }
     return score;
   };
@@ -560,8 +571,8 @@ async function discoverGeminiVisionModels(cleanKey: string): Promise<string[]> {
   const fallback = [
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
     'gemini-2.5-pro',
+    'gemini-3-flash-preview',
   ];
   try {
     const res = await fetch(
@@ -584,7 +595,9 @@ async function discoverGeminiVisionModels(cleanKey: string): Promise<string[]> {
       .map((m) => m.name as string);
     const ranked = rankGeminiVisionModels(eligible);
     if (ranked.length > 0) {
-      return ranked.slice(0, 6);
+      // Keep top 3 newest models + ALWAYS include battle-tested GA 2.5 Flash/Pro fallbacks
+      const merged = Array.from(new Set([...ranked.slice(0, 3), ...STABLE_GA_PREFERRED_MODELS]));
+      return merged.slice(0, 6);
     }
   } catch {
     // ignore discovery network hiccup and use fallback list
