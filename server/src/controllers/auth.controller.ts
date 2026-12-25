@@ -11,31 +11,36 @@ export class AuthController {
     private readonly cfg: AppEnv
   ) {}
 
-  private getRefreshCookieBaseOptions() {
+  private getRefreshCookieBaseOptions(req?: Request) {
+    const forwardedProto = req?.headers['x-forwarded-proto'];
+    const isHttps =
+      Boolean(req?.secure) ||
+      (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim() === 'https') ||
+      Boolean(process.env.VERCEL);
     return {
       httpOnly: true,
       sameSite: 'lax' as const,
-      secure: this.cfg.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      secure: isHttps,
       path: '/api/v1/auth',
     };
   }
 
-  private setRefreshCookie(res: Response, refreshToken: string): void {
+  private setRefreshCookie(res: Response, refreshToken: string, req?: Request): void {
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
-      ...this.getRefreshCookieBaseOptions(),
+      ...this.getRefreshCookieBaseOptions(req),
       maxAge: this.cfg.JWT_REFRESH_EXPIRES_DAYS * 24 * 60 * 60 * 1000,
     });
   }
 
-  private clearRefreshCookie(res: Response): void {
-    res.clearCookie(REFRESH_COOKIE_NAME, this.getRefreshCookieBaseOptions());
+  private clearRefreshCookie(res: Response, req?: Request): void {
+    res.clearCookie(REFRESH_COOKIE_NAME, this.getRefreshCookieBaseOptions(req));
   }
 
   login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const { email, password } = req.body;
       const session = await this.authService.login(email, password);
-      this.setRefreshCookie(res, session.refreshToken);
+      this.setRefreshCookie(res, session.refreshToken, req);
       sendSuccess(
         res,
         { user: session.user, accessToken: session.accessToken },
@@ -50,7 +55,7 @@ export class AuthController {
     try {
       const { email, password, fullName } = req.body;
       const session = await this.authService.register({ email, password, fullName });
-      this.setRefreshCookie(res, session.refreshToken);
+      this.setRefreshCookie(res, session.refreshToken, req);
       sendSuccess(
         res,
         { user: session.user, accessToken: session.accessToken },
@@ -63,16 +68,27 @@ export class AuthController {
   };
 
   refresh = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const isSilent = req.headers['x-kubo-silent-refresh'] === '1';
     try {
       const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
       const session = await this.authService.refresh(cookieToken);
-      this.setRefreshCookie(res, session.refreshToken);
+      this.setRefreshCookie(res, session.refreshToken, req);
       sendSuccess(
         res,
-        { user: session.user, accessToken: session.accessToken },
+        { authenticated: true, user: session.user, accessToken: session.accessToken },
         'Làm mới phiên đăng nhập thành công'
       );
     } catch (err) {
+      const status = (err as { statusCode?: number })?.statusCode;
+      if (isSilent && (status === 401 || status === 403)) {
+        this.clearRefreshCookie(res, req);
+        sendSuccess(
+          res,
+          { authenticated: false, user: null, accessToken: null },
+          'Chưa có phiên đăng nhập hiệu lực'
+        );
+        return;
+      }
       next(err);
     }
   };
@@ -81,7 +97,7 @@ export class AuthController {
     try {
       const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
       await this.authService.logout(cookieToken);
-      this.clearRefreshCookie(res);
+      this.clearRefreshCookie(res, req);
       sendSuccess(res, null, 'Đã đăng xuất');
     } catch (err) {
       next(err);
@@ -101,7 +117,7 @@ export class AuthController {
     try {
       const { currentPassword, newPassword } = req.body;
       await this.authService.changePassword(req.authUser!.sub, currentPassword, newPassword);
-      this.clearRefreshCookie(res);
+      this.clearRefreshCookie(res, req);
       sendSuccess(res, null, 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.');
     } catch (err) {
       next(err);

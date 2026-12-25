@@ -81,4 +81,26 @@ describe('Kubo API access-token refresh', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/v1/auth/refresh');
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
+
+  it('handles silent refresh 200 unauthenticated response cleanly without 401 console error', async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL) =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            message: 'Chưa có phiên đăng nhập hiệu lực',
+            data: { authenticated: false, user: null, accessToken: null },
+          }),
+          { status: 200 }
+        )
+    );
+    const onUnauthorized = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    setApiAccessToken(tokenWithExpiry(Math.floor(Date.now() / 1000) - 1));
+    setApiUnauthorizedHandler(onUnauthorized);
+
+    await expect(kuboApi.me()).rejects.toMatchObject({ httpStatus: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+  });
 });

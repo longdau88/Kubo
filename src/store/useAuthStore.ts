@@ -255,6 +255,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
               savePersistedAuthSession(freshUser, latestToken, get().activeCloudBinding);
               set({ user: freshUser, accessToken: latestToken, hydrated: true });
               void get().refreshCloudProjects();
+              void get().refreshOrgSettings();
               return;
             }
           } catch (err) {

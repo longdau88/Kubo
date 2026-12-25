@@ -409,6 +409,9 @@ export async function trySilentRefreshDetailed(): Promise<SilentRefreshResult> {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
+        headers: {
+          'X-Kubo-Silent-Refresh': '1',
+        },
       });
       if (res.status === 401 || res.status === 403) {
         return { status: 'unauthorized' };

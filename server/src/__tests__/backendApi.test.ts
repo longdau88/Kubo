@@ -85,6 +85,14 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
     expect(refreshRes.body.data.accessToken).toBeTruthy();
     adminToken = refreshRes.body.data.accessToken;
 
+    // Silent refresh without cookie returns 200 authenticated:false (zero 401 browser console noise)
+    const silentUnauth = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('X-Kubo-Silent-Refresh', '1');
+    expect(silentUnauth.status).toBe(200);
+    expect(silentUnauth.body.data.authenticated).toBe(false);
+    expect(silentUnauth.body.data.accessToken).toBeNull();
+
     // Create 4 team accounts with distinct project roles later
     for (const u of [
       { email: 'editor@kubo.vn', fullName: 'Kỹ sư Thiết kế', password: 'Password123' },
