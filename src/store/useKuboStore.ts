@@ -956,7 +956,16 @@ interface KuboStoreState {
   saveCurrentProject: (customName?: string) => SavedProjectEntry;
   openSavedProject: (projectId: string) => void;
   deleteSavedProject: (projectId: string) => void;
-  createBlankProject: (meta?: { name?: string; clientName?: string; address?: string; ceilingHeight?: number }) => void;
+  createBlankProject: (meta?: {
+    name?: string;
+    clientName?: string;
+    address?: string;
+    ceilingHeight?: number;
+    initialWidthM?: number;
+    initialDepthM?: number;
+    ceilingType?: CeilingType;
+  }) => void;
+  fitCameraNow: () => void;
 
   addWall: (start: Point2D, end: Point2D, captureSource?: CaptureSource) => WallElement | null;
   addRectangularRoom: (a: Point2D, b: Point2D) => boolean;
@@ -4888,6 +4897,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       triggerToast('Đã xóa ghim khu vực');
     },
 
+    fitCameraNow: () => set((s) => ({ cameraFitNonce: s.cameraFitNonce + 1 })),
+
     createBlankProject: (meta) => {
       resetHistoryCoalesce();
       const blank = createEmptyProject();
@@ -4895,7 +4906,33 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
       if (meta?.clientName !== undefined) blank.clientName = meta.clientName.trim();
       if (meta?.address !== undefined) blank.address = meta.address.trim();
       if (meta?.ceilingHeight && meta.ceilingHeight >= 1.8) {
-        blank.floors[0].defaultCeilingHeight = meta.ceilingHeight;
+        blank.floors[0].defaultCeilingHeight = Math.min(20, meta.ceilingHeight);
+      }
+      if (meta?.ceilingType) {
+        blank.floors[0].ceilingType = meta.ceilingType;
+      }
+      const initW = meta?.initialWidthM;
+      const initD = meta?.initialDepthM;
+      if (initW && initD && initW >= 1 && initD >= 1) {
+        const wM = roundToMm(Math.min(300, initW));
+        const dM = roundToMm(Math.min(300, initD));
+        const hM = blank.floors[0].defaultCeilingHeight;
+        const thickness = wM >= 15 || dM >= 15 ? 0.22 : 0.15;
+        const matId = blank.materials[0]?.id ?? 'mat-paint-white';
+        const hx = roundToMm(wM / 2);
+        const hy = roundToMm(dM / 2);
+        const p1 = { x: -hx, y: -hy };
+        const p2 = { x: hx, y: -hy };
+        const p3 = { x: hx, y: hy };
+        const p4 = { x: -hx, y: hy };
+        const baseId = Date.now();
+        blank.floors[0].walls = [
+          { id: `w-${baseId}-1`, start: p1, end: p2, thickness, height: hM, phase: 'new', materialId: matId, captureSource: 'manual' },
+          { id: `w-${baseId}-2`, start: p2, end: p3, thickness, height: hM, phase: 'new', materialId: matId, captureSource: 'manual' },
+          { id: `w-${baseId}-3`, start: p3, end: p4, thickness, height: hM, phase: 'new', materialId: matId, captureSource: 'manual' },
+          { id: `w-${baseId}-4`, start: p4, end: p1, thickness, height: hM, phase: 'new', materialId: matId, captureSource: 'manual' },
+        ];
+        blank.floors[0].rooms = detectClosedRooms(blank.floors[0].walls, []);
       }
       set({
         project: blank,
@@ -4903,7 +4940,7 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         activeZoneId: null,
         activeFloorIndex: 0,
         phaseFilter: 'all',
-        isDirty: false,
+        isDirty: Boolean(initW && initD),
         lastSavedAt: null,
         past: [],
         future: [],

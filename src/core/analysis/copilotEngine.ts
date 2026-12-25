@@ -245,6 +245,7 @@ export type CopilotAction =
   | { type: 'run_audit' }
   | { type: 'open_engineering'; tab: 'fov' | 'clash' | 'topology' | 'diff' | 'qr' | 'dossier' }
   | { type: 'create_server_room'; widthM: number; depthM: number; rackCount: number; raisedFloorM: number }
+  | { type: 'create_warehouse'; widthM: number; depthM: number; heightM: number; withRoof: boolean }
   | { type: 'auto_route_tray' };
 
 export interface CopilotReply {
@@ -271,10 +272,10 @@ export function processCopilotPrompt(project: KuboProject, prompt: string): Copi
   // 1. Create server room command
   if (/(tạo|dựng|vẽ).*(phòng máy chủ|server room|phòng server|phòng kỹ thuật)/.test(q)) {
     const dimMatch = q.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)/);
-    const widthM = dimMatch ? Math.max(3, Math.min(20, parseFloat(dimMatch[1].replace(',', '.')))) : 6;
-    const depthM = dimMatch ? Math.max(3, Math.min(20, parseFloat(dimMatch[2].replace(',', '.')))) : 4;
+    const widthM = dimMatch ? Math.max(3, Math.min(100, parseFloat(dimMatch[1].replace(',', '.')))) : 6;
+    const depthM = dimMatch ? Math.max(3, Math.min(100, parseFloat(dimMatch[2].replace(',', '.')))) : 4;
     const rackMatch = q.match(/(\d+)\s*(?:tủ\s*)?rack/);
-    const rackCount = rackMatch ? Math.max(1, Math.min(12, parseInt(rackMatch[1], 10))) : 4;
+    const rackCount = rackMatch ? Math.max(1, Math.min(24, parseInt(rackMatch[1], 10))) : 4;
     const rfMatch = q.match(/sàn nâng\s*(\d+(?:[.,]\d+)?)\s*(mm|m)?/);
     let raisedFloorM = 0.3;
     if (rfMatch) {
@@ -294,6 +295,45 @@ export function processCopilotPrompt(project: KuboProject, prompt: string): Copi
         depthM,
         rackCount,
         raisedFloorM,
+      },
+    };
+  }
+
+  // 1b. Create warehouse / large floorplan command (supports up to 300m x 300m!)
+  if (/(tạo|dựng|vẽ).*(nhà kho|kho|xưởng|mặt bằng|phòng)/.test(q)) {
+    const xMatch = q.match(/(\d+(?:[.,]\d+)?)\s*(?:m|mét)?\s*[x×*]\s*(\d+(?:[.,]\d+)?)/);
+    const lenMatch = q.match(/(?:chiều\s*)?dài\s*(\d+(?:[.,]\d+)?)/);
+    const widMatch = q.match(/(?:chiều\s*)?rộng\s*(\d+(?:[.,]\d+)?)/);
+    const hMatch = q.match(/(?:chiều\s*)?cao\s*(\d+(?:[.,]\d+)?)/);
+    const widthM = xMatch
+      ? Math.max(1, Math.min(300, parseFloat(xMatch[1].replace(',', '.'))))
+      : lenMatch
+        ? Math.max(1, Math.min(300, parseFloat(lenMatch[1].replace(',', '.'))))
+        : 50;
+    const depthM = xMatch
+      ? Math.max(1, Math.min(300, parseFloat(xMatch[2].replace(',', '.'))))
+      : widMatch
+        ? Math.max(1, Math.min(300, parseFloat(widMatch[1].replace(',', '.'))))
+        : 30;
+    const isWarehouse = /(kho|xưởng)/.test(q) || widthM >= 15 || depthM >= 15;
+    const heightM = hMatch
+      ? Math.max(2, Math.min(20, parseFloat(hMatch[1].replace(',', '.'))))
+      : isWarehouse
+        ? 6.5
+        : 3.0;
+    return {
+      answer: `Đã hiểu! Tôi sẽ dựng ngay mặt bằng ${isWarehouse ? 'Nhà kho' : 'Phòng'} kích thước ${widthM}m × ${depthM}m (${(widthM * depthM).toLocaleString('vi-VN')} m²), cao ${heightM}m${isWarehouse ? ' kèm mái tôn nhà kho' : ''}.`,
+      highlights: [
+        `Chiều dài × Chiều rộng: ${widthM}m × ${depthM}m`,
+        `Diện tích sàn: ${(widthM * depthM).toLocaleString('vi-VN')} m²`,
+        `Chiều cao tường/trần: ${heightM}m`,
+      ],
+      suggestedAction: {
+        type: 'create_warehouse',
+        widthM,
+        depthM,
+        heightM,
+        withRoof: isWarehouse,
       },
     };
   }

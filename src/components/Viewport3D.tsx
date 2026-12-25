@@ -1469,7 +1469,7 @@ export const Viewport3D: React.FC = () => {
       DEFAULT_CAMERA_FOV,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.1,
-      250
+      800
     );
     camera.position.set(8.2, 11.5, 11.2);
     cameraRef.current = camera;
@@ -1504,7 +1504,7 @@ export const Viewport3D: React.FC = () => {
     controls.screenSpacePanning = false;
     controls.maxPolarAngle = Math.PI * 0.68;
     controls.minDistance = 0.35;
-    controls.maxDistance = 85;
+    controls.maxDistance = 320;
     controls.target.set(0, 1.0, 0);
     controlsRef.current = controls;
 
@@ -1617,8 +1617,8 @@ export const Viewport3D: React.FC = () => {
     dirLight.shadow.mapSize.width = 1024;
     dirLight.shadow.mapSize.height = 1024;
     dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 65;
-    const d = 16;
+    dirLight.shadow.camera.far = 180;
+    const d = 55;
     dirLight.shadow.camera.left = -d;
     dirLight.shadow.camera.right = d;
     dirLight.shadow.camera.top = d;
@@ -1630,14 +1630,14 @@ export const Viewport3D: React.FC = () => {
     fillLight.position.set(-10, 10, -8);
     scene.add(fillLight);
 
-    // Subtle ground grid (tracks active floor elevation)
-    const grid = new THREE.GridHelper(36, 36, 0x3b82f6, 0x334155);
+    // Subtle ground grid (160m x 160m covers large industrial warehouses & campuses cleanly)
+    const grid = new THREE.GridHelper(160, 80, 0x3b82f6, 0x334155);
     grid.position.y = -0.01;
     scene.add(grid);
     gridRef.current = grid;
 
     // Ground plane to catch crisp architectural shadows
-    const groundGeo = new THREE.PlaneGeometry(80, 80);
+    const groundGeo = new THREE.PlaneGeometry(280, 280);
     const groundMat = new THREE.ShadowMaterial({ opacity: 0.22 });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;

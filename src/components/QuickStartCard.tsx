@@ -9,15 +9,15 @@ interface QuickStartCardProps {
 
 export const QuickStartCard: React.FC<QuickStartCardProps> = ({ onDismiss }) => {
   const {
-    setActiveTool,
     setFloorplanImportModalOpen,
+    createBlankProject,
     loadSampleProject,
     loadSampleCompoundProject,
     setCopilotOpen,
   } = useKuboStore(
     useShallow((s) => ({
-      setActiveTool: s.setActiveTool,
       setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
+      createBlankProject: s.createBlankProject,
       loadSampleProject: s.loadSampleProject,
       loadSampleCompoundProject: s.loadSampleCompoundProject,
       setCopilotOpen: s.setCopilotOpen,
@@ -52,7 +52,13 @@ export const QuickStartCard: React.FC<QuickStartCardProps> = ({ onDismiss }) => 
         <button
           type="button"
           onClick={() => {
-            setActiveTool('room');
+            createBlankProject({
+              name: 'Nhà kho 50×30m',
+              ceilingHeight: 6.5,
+              initialWidthM: 50,
+              initialDepthM: 30,
+              ceilingType: 'pitched_metal',
+            });
             onDismiss();
           }}
           className="p-3 rounded-xl border border-surface-border bg-surface-elevated/60 hover:bg-surface-elevated hover:border-brand-500/50 text-left flex items-start gap-2.5 transition-all active:scale-[0.98] cursor-pointer"
@@ -61,8 +67,8 @@ export const QuickStartCard: React.FC<QuickStartCardProps> = ({ onDismiss }) => 
             <Square className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-xs font-semibold text-ink-primary">Vẽ phòng nhanh</div>
-            <div className="text-[11px] text-ink-muted mt-0.5">Kéo tạo 4 tường &amp; dựng 3D tức thì</div>
+            <div className="text-xs font-semibold text-ink-primary">Tạo nhanh Kho 50×30m</div>
+            <div className="text-[11px] text-ink-muted mt-0.5">1.500 m², cao 6.5m kèm mái tôn 3D</div>
           </div>
         </button>
 

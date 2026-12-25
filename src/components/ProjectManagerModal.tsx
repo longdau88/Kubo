@@ -144,6 +144,9 @@ export const ProjectManagerModal: React.FC = () => {
   const [newClient, setNewClient] = useState('');
   const [newAddress, setNewAddress] = useState('');
   const [newCeiling, setNewCeiling] = useState('2.8');
+  const [newWidthM, setNewWidthM] = useState('');
+  const [newDepthM, setNewDepthM] = useState('');
+  const [newWithRoof, setNewWithRoof] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'new' | 'open' | 'cloud'>('open');
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -169,6 +172,9 @@ export const ProjectManagerModal: React.FC = () => {
       setNewClient('');
       setNewAddress('');
       setNewCeiling('2.8');
+      setNewWidthM('');
+      setNewDepthM('');
+      setNewWithRoof(false);
       setActiveTab('new');
     } else if (projectModalMode === 'open') {
       setActiveTab(user ? 'cloud' : 'open');
@@ -204,11 +210,16 @@ export const ProjectManagerModal: React.FC = () => {
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     clearActiveCloudBinding();
+    const w = parseFloat(newWidthM);
+    const d = parseFloat(newDepthM);
     createBlankProject({
       name: newName,
       clientName: newClient || 'Khách hàng mới',
       address: newAddress || 'Chưa cập nhật địa chỉ',
       ceilingHeight: parseFloat(newCeiling) || 2.8,
+      initialWidthM: Number.isFinite(w) && w >= 1 ? w : undefined,
+      initialDepthM: Number.isFinite(d) && d >= 1 ? d : undefined,
+      ceilingType: newWithRoof ? 'pitched_metal' : undefined,
     });
   };
 
@@ -388,16 +399,83 @@ export const ProjectManagerModal: React.FC = () => {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-ink-secondary">Chiều cao trần mặc định (m)</label>
+                  <label className="text-xs font-semibold text-ink-secondary">Chiều cao trần / nhà kho (m)</label>
                   <input
                     type="number"
-                    step="0.05"
+                    step="0.1"
                     min="2.0"
-                    max="6.0"
+                    max="20.0"
                     value={newCeiling}
                     onChange={(e) => setNewCeiling(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-surface-border bg-surface-elevated text-sm font-mono font-semibold text-ink-primary focus:outline-none focus:border-brand-500"
                   />
+                </div>
+              </div>
+
+              {/* Optional Instant Rectangular Room / Warehouse Dimensions */}
+              <div className="p-3.5 rounded-xl border border-surface-border bg-surface-elevated/55 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink-primary">
+                    Tạo sẵn khung Mặt bằng / Nhà kho (Tùy chọn)
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: 'Trống', w: '', d: '', h: '2.8', roof: false },
+                      { label: 'Kho 50×30m', w: '50', d: '30', h: '6.5', roof: true },
+                      { label: 'Kho 30×20m', w: '30', d: '20', h: '6.0', roof: true },
+                      { label: 'Phòng 10×6m', w: '10', d: '6', h: '3.0', roof: false },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setNewWidthM(preset.w);
+                          setNewDepthM(preset.d);
+                          setNewCeiling(preset.h);
+                          setNewWithRoof(preset.roof);
+                        }}
+                        className="h-6 px-2 rounded-md border border-surface-border bg-surface-panel hover:border-brand-500 text-[10.5px] font-semibold text-ink-secondary hover:text-brand-400 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-ink-muted">Chiều dài (m, tối đa 300m)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      max="300"
+                      value={newWidthM}
+                      onChange={(e) => setNewWidthM(e.target.value)}
+                      placeholder="VD: 50"
+                      className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-ink-muted">Chiều rộng (m, tối đa 300m)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      max="300"
+                      value={newDepthM}
+                      onChange={(e) => setNewDepthM(e.target.value)}
+                      placeholder="VD: 30"
+                      className="w-full h-9 px-2.5 rounded-lg border border-surface-border bg-surface-panel font-mono text-xs"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-ink-secondary col-span-2 sm:col-span-1 pt-4 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newWithRoof}
+                      onChange={(e) => setNewWithRoof(e.target.checked)}
+                    />
+                    <span>Mái tôn nhà kho</span>
+                  </label>
                 </div>
               </div>
 

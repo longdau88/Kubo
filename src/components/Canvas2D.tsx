@@ -298,6 +298,9 @@ export const Canvas2D: React.FC = () => {
 
   // Camera state: pan (meters) and scale (pixels per meter)
   const [scale, setScale] = useState(58);
+  const [quickRoomW, setQuickRoomW] = useState('50');
+  const [quickRoomD, setQuickRoomD] = useState('30');
+  const fitCameraNow = useKuboStore((s) => s.fitCameraNow);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
   const [viewSize, setViewSize] = useState({ width: 800, height: 600 });
 
@@ -436,7 +439,7 @@ export const Canvas2D: React.FC = () => {
             }
             const spanX = Math.max(2, maxX - minX + 3.2);
             const spanY = Math.max(2, maxY - minY + 3.2);
-            const nextScale = Math.max(22, Math.min(95, Math.min(width / spanX, height / spanY)));
+            const nextScale = Math.max(3, Math.min(95, Math.min(width / spanX, height / spanY)));
             setScale(nextScale);
             setPan({ x: -(minX + maxX) / 2, y: -(minY + maxY) / 2 });
           }
@@ -454,7 +457,7 @@ export const Canvas2D: React.FC = () => {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      setScale((prev) => Math.max(20, Math.min(180, prev * factor)));
+      setScale((prev) => Math.max(3, Math.min(180, prev * factor)));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -480,7 +483,7 @@ export const Canvas2D: React.FC = () => {
     }
     const spanX = Math.max(2, maxX - minX + 3.2);
     const spanY = Math.max(2, maxY - minY + 3.2);
-    const nextScale = Math.max(22, Math.min(95, Math.min(viewSize.width / spanX, viewSize.height / spanY)));
+    const nextScale = Math.max(3, Math.min(95, Math.min(viewSize.width / spanX, viewSize.height / spanY)));
     setScale(nextScale);
     setPan({ x: -(minX + maxX) / 2, y: -(minY + maxY) / 2 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -578,7 +581,7 @@ export const Canvas2D: React.FC = () => {
     }
     const spanX = Math.max(2, maxX - minX + 2.5);
     const spanY = Math.max(2, maxY - minY + 2.5);
-    const nextScale = Math.max(24, Math.min(110, Math.min(viewSize.width / spanX, viewSize.height / spanY)));
+    const nextScale = Math.max(3, Math.min(110, Math.min(viewSize.width / spanX, viewSize.height / spanY)));
     setScale(nextScale);
     setPan({ x: -(minX + maxX) / 2, y: -(minY + maxY) / 2 });
   };
@@ -971,22 +974,24 @@ export const Canvas2D: React.FC = () => {
     }
   };
 
-  // Compute grid lines visible in viewport
+  // Compute adaptive grid lines visible in viewport (stays crisp & 60 FPS even for 50m–300m warehouses!)
   const gridLines = useMemo(() => {
+    const step = scale < 7 ? 5 : scale < 15 ? 2 : scale < 28 ? 1 : 0.5;
+    const majorEvery = step >= 5 ? 10 : step >= 2 ? 10 : step >= 1 ? 5 : 1;
     const halfW = viewSize.width / 2 / scale;
     const halfH = viewSize.height / 2 / scale;
-    const minX = Math.floor(-pan.x - halfW) - 1;
-    const maxX = Math.ceil(-pan.x + halfW) + 1;
-    const minY = Math.floor(-pan.y - halfH) - 1;
-    const maxY = Math.ceil(-pan.y + halfH) + 1;
+    const minX = Math.floor((-pan.x - halfW) / step) * step - step;
+    const maxX = Math.ceil((-pan.x + halfW) / step) * step + step;
+    const minY = Math.floor((-pan.y - halfH) / step) * step - step;
+    const maxY = Math.ceil((-pan.y + halfH) / step) * step + step;
 
     const verticals: Array<{ x: number; major: boolean }> = [];
-    for (let x = minX; x <= maxX; x += 0.5) {
-      verticals.push({ x, major: Math.abs(x - Math.round(x)) < 0.01 });
+    for (let x = minX; x <= maxX && verticals.length < 260; x = Math.round((x + step) * 100) / 100) {
+      verticals.push({ x, major: Math.abs(x % majorEvery) < 0.01 });
     }
     const horizontals: Array<{ y: number; major: boolean }> = [];
-    for (let y = minY; y <= maxY; y += 0.5) {
-      horizontals.push({ y, major: Math.abs(y - Math.round(y)) < 0.01 });
+    for (let y = minY; y <= maxY && horizontals.length < 260; y = Math.round((y + step) * 100) / 100) {
+      horizontals.push({ y, major: Math.abs(y % majorEvery) < 0.01 });
     }
     return { verticals, horizontals };
   }, [viewSize, scale, pan]);
@@ -1830,6 +1835,62 @@ export const Canvas2D: React.FC = () => {
               </button>
             ))}
           </div>
+        )}
+
+        {/* Inline Exact Dimensions Builder (e.g. 50m x 30m Warehouse) when Room Tool is active */}
+        {activeTool === 'room' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const wM = parseFloat(quickRoomW);
+              const dM = parseFloat(quickRoomD);
+              if (!Number.isFinite(wM) || !Number.isFinite(dM) || wM < 0.5 || dM < 0.5 || wM > 300 || dM > 300) {
+                showToast('Kích thước hợp lệ từ 0.5m đến 300m.');
+                return;
+              }
+              const ok = addRectangularRoom(
+                { x: roundToMm(-wM / 2), y: roundToMm(-dM / 2) },
+                { x: roundToMm(wM / 2), y: roundToMm(dM / 2) }
+              );
+              if (ok) {
+                fitCameraNow();
+                showToast(`Đã tạo mặt bằng ${wM}m × ${dM}m (${(wM * dM).toLocaleString('vi-VN')} m²).`);
+              }
+            }}
+            className="pointer-events-auto flex items-center gap-1.5 bg-surface-panel/95 backdrop-blur-sm border border-brand-500/40 rounded-lg px-2 py-1 shadow-sm"
+          >
+            <span className="text-[10px] font-semibold text-ink-muted whitespace-nowrap">Tạo nhanh:</span>
+            <input
+              type="number"
+              step="0.5"
+              min="0.5"
+              max="300"
+              value={quickRoomW}
+              onChange={(e) => setQuickRoomW(e.target.value)}
+              aria-label="Chiều dài (m)"
+              title="Chiều dài (mét)"
+              className="w-14 h-6 px-1.5 rounded bg-surface-elevated border border-surface-border text-[11px] font-mono text-ink-primary text-right"
+            />
+            <span className="text-[10px] text-ink-muted">×</span>
+            <input
+              type="number"
+              step="0.5"
+              min="0.5"
+              max="300"
+              value={quickRoomD}
+              onChange={(e) => setQuickRoomD(e.target.value)}
+              aria-label="Chiều rộng (m)"
+              title="Chiều rộng (mét)"
+              className="w-14 h-6 px-1.5 rounded bg-surface-elevated border border-surface-border text-[11px] font-mono text-ink-primary text-right"
+            />
+            <span className="text-[10px] text-ink-muted">m</span>
+            <button
+              type="submit"
+              className="h-6 px-2 rounded bg-brand-600 hover:bg-brand-500 text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Tạo khung
+            </button>
+          </form>
         )}
 
         {/* Inline Quick Picker & 1-Click Ceiling Creator */}
@@ -3408,7 +3469,7 @@ export const Canvas2D: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setScale((s) => Math.max(20, s * 0.85))}
+          onClick={() => setScale((s) => Math.max(3, s * 0.8))}
           title="Thu nhỏ"
           className="h-8 w-8 rounded-xl text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated flex items-center justify-center shrink-0 cursor-pointer"
         >

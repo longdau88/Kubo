@@ -38,6 +38,8 @@ export const CopilotDrawer: React.FC = () => {
     addFurniture,
     addCableTray,
     updateCableTray,
+    updateFloorMeta,
+    fitCameraNow,
     showToast,
   } = useKuboStore(
     useShallow((s) => ({
@@ -51,6 +53,8 @@ export const CopilotDrawer: React.FC = () => {
       addFurniture: s.addFurniture,
       addCableTray: s.addCableTray,
       updateCableTray: s.updateCableTray,
+      updateFloorMeta: s.updateFloorMeta,
+      fitCameraNow: s.fitCameraNow,
       showToast: s.showToast,
     }))
   );
@@ -105,8 +109,25 @@ export const CopilotDrawer: React.FC = () => {
           0
         );
       }
+      fitCameraNow();
       showToast(
         `Copilot đã dựng Phòng Máy Chủ ${widthM}×${depthM}m kèm ${rackCount} tủ Rack 42U!`
+      );
+      return;
+    }
+    if (action.type === 'create_warehouse') {
+      const { widthM, depthM, heightM, withRoof } = action;
+      updateFloorMeta(activeFloorIndex, {
+        defaultCeilingHeight: heightM,
+        ceilingType: withRoof ? 'pitched_metal' : 'none',
+      });
+      addRectangularRoom(
+        { x: -widthM / 2, y: -depthM / 2 },
+        { x: widthM / 2, y: depthM / 2 }
+      );
+      fitCameraNow();
+      showToast(
+        `Copilot đã dựng mặt bằng ${widthM}m × ${depthM}m (cao ${heightM}m, ${(widthM * depthM).toLocaleString('vi-VN')} m²)!`
       );
     }
   };
@@ -343,10 +364,10 @@ export const CopilotDrawer: React.FC = () => {
           <div className="space-y-2.5">
             <div className="flex flex-wrap gap-1.5">
               {[
+                'Tạo nhà kho dài 50m rộng 30m cao 6.5m',
                 'Tổng chi phí dự án',
                 'Kiểm tra nghiệm thu',
                 'Tạo phòng máy chủ 6x4m có sàn nâng 300mm và 4 tủ rack',
-                'Thống kê camera và điểm mù',
               ].map((q) => (
                 <button
                   key={q}
