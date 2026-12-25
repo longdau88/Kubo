@@ -7,6 +7,7 @@ import {
   setApiUnauthorizedHandler,
   trySilentRefreshDetailed,
   type CloudProjectSummary,
+  type CloudProjectVisibility,
   type CloudUser,
   type OrgSettingsRecord,
   type ProjectRole,
@@ -75,6 +76,10 @@ interface AuthStoreState {
   refreshCloudProjects: () => Promise<void>;
   openCloudProject: (cloudId: string, options?: { ignoreLocalDraft?: boolean }) => Promise<void>;
   saveCurrentProjectToCloud: (asNew?: boolean) => Promise<ActiveCloudBinding | null>;
+  updateCloudProjectVisibility: (
+    cloudId: string,
+    visibility: CloudProjectVisibility
+  ) => Promise<void>;
   deleteCloudProject: (cloudId: string) => Promise<void>;
 }
 
@@ -561,6 +566,29 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
       kubo.showToast(`Đã lưu dự án mới "${created.name}" lên Cloud (v1)`);
       await get().refreshCloudProjects();
       return binding;
+    },
+
+    updateCloudProjectVisibility: async (cloudId, visibility) => {
+      const res = await kuboApi.updateProjectVisibility(cloudId, visibility);
+      const updated = res.data?.project;
+      set((s) => ({
+        cloudProjects: s.cloudProjects.map((p) =>
+          p.id === cloudId
+            ? {
+                ...p,
+                visibility: updated?.visibility ?? visibility,
+                updatedAt: updated?.updatedAt ?? p.updatedAt,
+              }
+            : p
+        ),
+      }));
+      useKuboStore
+        .getState()
+        .showToast(
+          visibility === 'public_org'
+            ? 'Đã bật chế độ: Mọi người đều có thể xem dự án này'
+            : 'Đã chuyển về chế độ: Riêng tư (chỉ thành viên được phân quyền)'
+        );
     },
 
     deleteCloudProject: async (cloudId) => {

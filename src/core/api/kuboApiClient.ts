@@ -1,6 +1,7 @@
 export type SystemRole = 'super_admin' | 'org_admin' | 'member';
 export type ProjectRole = 'owner' | 'editor' | 'field_inspector' | 'viewer';
 export type CloudProjectStatus = 'draft' | 'survey' | 'design' | 'approved' | 'archived';
+export type CloudProjectVisibility = 'private' | 'public_org';
 
 export interface CloudUser {
   id: string;
@@ -20,6 +21,7 @@ export interface CloudProjectSummary {
   clientName: string;
   address: string;
   status: CloudProjectStatus;
+  visibility?: CloudProjectVisibility;
   version: number;
   myRole: ProjectRole;
   memberCount: number;
@@ -499,6 +501,7 @@ export const kuboApi = {
     clientName: string;
     address: string;
     status?: CloudProjectStatus;
+    visibility?: CloudProjectVisibility;
     payload: Record<string, unknown>;
   }) =>
     rawRequest<{ project: CloudProjectDetail }>('/projects', {
@@ -540,6 +543,12 @@ export const kuboApi = {
 
   deleteProject: (id: string) =>
     rawRequest<null>(`/projects/${id}`, { method: 'DELETE' }),
+
+  updateProjectVisibility: (id: string, visibility: CloudProjectVisibility) =>
+    rawRequest<{ project: CloudProjectSummary }>(`/projects/${id}/visibility`, {
+      method: 'PATCH',
+      body: JSON.stringify({ visibility }),
+    }),
 
   restoreProject: (id: string) =>
     rawRequest<null>(`/projects/${id}/restore`, { method: 'POST' }),

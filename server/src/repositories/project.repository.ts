@@ -3,6 +3,7 @@ import type { DbClient } from '../db/database.js';
 import type { ProjectRole } from '../utils/jwt.js';
 
 export type ProjectStatus = 'draft' | 'survey' | 'design' | 'approved' | 'archived';
+export type ProjectVisibility = 'private' | 'public_org';
 
 export interface ProjectRow {
   id: string;
@@ -13,6 +14,7 @@ export interface ProjectRow {
   client_name: string;
   address: string;
   status: ProjectStatus;
+  visibility?: ProjectVisibility;
   version: number;
   payload: unknown;
   created_at: string;
@@ -91,7 +93,7 @@ export class ProjectRepository {
     if (opts.isOrgAdmin) {
       return this.db.query<ProjectSummaryRow>(
         `SELECT p.id, p.org_id, p.created_by, p.code, p.name, p.client_name, p.address,
-                p.status, p.version, p.created_at, p.updated_at, p.deleted_at,
+                p.status, p.visibility, p.version, p.created_at, p.updated_at, p.deleted_at,
                 pm.role AS member_role,
                 (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count,
                 (SELECT pr.percent FROM project_progress pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS progress_percent
@@ -105,13 +107,13 @@ export class ProjectRepository {
 
     return this.db.query<ProjectSummaryRow>(
       `SELECT p.id, p.org_id, p.created_by, p.code, p.name, p.client_name, p.address,
-              p.status, p.version, p.created_at, p.updated_at, p.deleted_at,
+              p.status, p.visibility, p.version, p.created_at, p.updated_at, p.deleted_at,
               pm.role AS member_role,
               (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) AS member_count,
               (SELECT pr.percent FROM project_progress pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS progress_percent
        FROM projects p
-       INNER JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
-       WHERE p.org_id = $2 AND ${delFilter}
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
+       WHERE p.org_id = $2 AND ${delFilter} AND (pm.user_id IS NOT NULL OR p.visibility = 'public_org')
        ORDER BY p.updated_at DESC`,
       [opts.userId, opts.orgId]
     );
@@ -137,14 +139,16 @@ export class ProjectRepository {
     clientName: string;
     address: string;
     status: ProjectStatus;
+    visibility?: ProjectVisibility;
     payload: Record<string, unknown>;
   }): Promise<ProjectRow & { payloadObj: Record<string, unknown> }> {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const serialized = this.db.dialect === 'postgres' ? JSON.stringify(input.payload) : JSON.stringify(input.payload);
+    const visibility: ProjectVisibility = input.visibility ?? 'private';
     await this.db.execute(
-      `INSERT INTO projects (id, org_id, created_by, code, name, client_name, address, status, version, payload, created_at, updated_at, deleted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, NULL)`,
+      `INSERT INTO projects (id, org_id, created_by, code, name, client_name, address, status, visibility, version, payload, created_at, updated_at, deleted_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $12, NULL)`,
       [
         id,
         input.orgId,
@@ -154,6 +158,7 @@ export class ProjectRepository {
         input.clientName,
         input.address,
         input.status,
+        visibility,
         serialized,
         now,
         now,
@@ -208,6 +213,13 @@ export class ProjectRepository {
       ]
     );
     return this.findById(id);
+  }
+
+  async updateVisibility(id: string, visibility: ProjectVisibility): Promise<void> {
+    await this.db.execute(
+      `UPDATE projects SET visibility = $1, updated_at = $2 WHERE id = $3 AND deleted_at IS NULL`,
+      [visibility, new Date().toISOString(), id]
+    );
   }
 
   async softDelete(id: string): Promise<void> {

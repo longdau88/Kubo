@@ -59,6 +59,23 @@ export class ProjectController {
     }
   };
 
+  updateVisibility = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const project = await this.projectService.updateVisibility(
+        String(req.params.id),
+        req.authUser!,
+        req.body.visibility
+      );
+      const msg =
+        req.body.visibility === 'public_org'
+          ? 'Đã bật chế độ mọi người đều xem được dự án'
+          : 'Đã chuyển về chế độ riêng tư (chỉ thành viên được phân quyền)';
+      sendSuccess(res, { project }, msg);
+    } catch (err) {
+      next(err);
+    }
+  };
+
   delete = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       await this.projectService.deleteProject(String(req.params.id), req.authUser!);

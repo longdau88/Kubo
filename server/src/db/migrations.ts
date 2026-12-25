@@ -3,7 +3,7 @@ import type { AppEnv } from '../config/env.js';
 import type { DbClient } from './database.js';
 import { hashPassword } from '../utils/password.js';
 
-const CURRENT_SCHEMA_REV = '2026_12_25_v3_perf_admin';
+const CURRENT_SCHEMA_REV = '2026_12_25_v4_project_visibility';
 
 export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<void> {
   const jsonType = db.dialect === 'postgres' ? 'JSONB' : 'TEXT';
@@ -82,6 +82,7 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       client_name TEXT NOT NULL DEFAULT '',
       address TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'draft',
+      visibility TEXT NOT NULL DEFAULT 'private',
       version INTEGER NOT NULL DEFAULT 1,
       payload ${jsonType} NOT NULL,
       created_at TEXT NOT NULL,
@@ -222,6 +223,20 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
     await db.execute(ddlStatements.join(';\n') + ';');
   } else {
     await db.execute(ddlStatements.join(';\n') + ';');
+  }
+
+  // Idempotent additive column upgrades for existing databases
+  try {
+    await db.execute(`ALTER TABLE projects ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    await db.execute(
+      `CREATE INDEX IF NOT EXISTS idx_projects_org_visibility ON projects(org_id, deleted_at, visibility)`
+    );
+  } catch {
+    // Index already exists
   }
 
   // Seed default organization and admin account if database is brand new

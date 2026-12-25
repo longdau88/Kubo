@@ -15,6 +15,7 @@ export const createProjectSchema = z.object({
   clientName: z.string().trim().max(200).optional().default(''),
   address: z.string().trim().max(300).optional().default(''),
   status: z.enum(['draft', 'survey', 'design', 'approved', 'archived']).optional().default('draft'),
+  visibility: z.enum(['private', 'public_org']).optional().default('private'),
   payload: kuboProjectPayloadSchema,
 });
 
@@ -44,6 +45,10 @@ export const upsertMemberSchema = z.object({
 
 export const updateMemberRoleSchema = z.object({
   role: z.enum(['owner', 'editor', 'field_inspector', 'viewer']),
+});
+
+export const updateProjectVisibilitySchema = z.object({
+  visibility: z.enum(['private', 'public_org']),
 });
 
 export const createRevisionSchema = z.object({

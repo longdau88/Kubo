@@ -751,4 +751,83 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
       .set('Authorization', `Bearer ${adminToken}`);
     expect(revAll.status).toBe(200);
   });
+
+  it('allows toggling Cloud project visibility between private and public_org (everyone in org can view)', async () => {
+    const ownerJwt = editorToken;
+    const outsiderJwt = outsiderToken;
+
+    // 1. Create project (defaults to 'private')
+    const createRes = await request(app)
+      .post('/api/v1/projects')
+      .set('Authorization', `Bearer ${ownerJwt}`)
+      .send({
+        name: 'Dự án Kho K61 — Kiểm thử công khai',
+        clientName: 'BCHH',
+        payload: SAMPLE_PAYLOAD,
+      });
+    expect(createRes.status).toBe(201);
+    const visProjId = createRes.body.data.project.id as string;
+    expect(createRes.body.data.project.visibility).toBe('private');
+
+    // 2. Outsider cannot see or open it while private
+    const listBefore = await request(app)
+      .get('/api/v1/projects')
+      .set('Authorization', `Bearer ${outsiderJwt}`);
+    expect(listBefore.status).toBe(200);
+    expect(listBefore.body.data.projects.some((p: { id: string }) => p.id === visProjId)).toBe(false);
+
+    const getBefore = await request(app)
+      .get(`/api/v1/projects/${visProjId}`)
+      .set('Authorization', `Bearer ${outsiderJwt}`);
+    expect(getBefore.status).toBe(403);
+
+    // 3. Owner sets visibility -> 'public_org'
+    const makePublic = await request(app)
+      .patch(`/api/v1/projects/${visProjId}/visibility`)
+      .set('Authorization', `Bearer ${ownerJwt}`)
+      .send({ visibility: 'public_org' });
+    expect(makePublic.status).toBe(200);
+    expect(makePublic.body.data.project.visibility).toBe('public_org');
+
+    // 4. Outsider now sees it in Cloud list with myRole='viewer' and can open it, but cannot edit or flip visibility
+    const listAfter = await request(app)
+      .get('/api/v1/projects')
+      .set('Authorization', `Bearer ${outsiderJwt}`);
+    expect(listAfter.status).toBe(200);
+    const pubItem = listAfter.body.data.projects.find((p: { id: string }) => p.id === visProjId);
+    expect(pubItem).toBeDefined();
+    expect(pubItem.visibility).toBe('public_org');
+    expect(pubItem.myRole).toBe('viewer');
+
+    const getAfter = await request(app)
+      .get(`/api/v1/projects/${visProjId}`)
+      .set('Authorization', `Bearer ${outsiderJwt}`);
+    expect(getAfter.status).toBe(200);
+    expect(getAfter.body.data.project.myRole).toBe('viewer');
+
+    const outsiderEdit = await request(app)
+      .put(`/api/v1/projects/${visProjId}`)
+      .set('Authorization', `Bearer ${outsiderJwt}`)
+      .send({ name: 'Hack', payload: SAMPLE_PAYLOAD });
+    expect(outsiderEdit.status).toBe(403);
+
+    const outsiderFlip = await request(app)
+      .patch(`/api/v1/projects/${visProjId}/visibility`)
+      .set('Authorization', `Bearer ${outsiderJwt}`)
+      .send({ visibility: 'private' });
+    expect(outsiderFlip.status).toBe(403);
+
+    // 5. Owner switches back to 'private' -> outsider loses access immediately
+    const makePrivate = await request(app)
+      .patch(`/api/v1/projects/${visProjId}/visibility`)
+      .set('Authorization', `Bearer ${ownerJwt}`)
+      .send({ visibility: 'private' });
+    expect(makePrivate.status).toBe(200);
+    expect(makePrivate.body.data.project.visibility).toBe('private');
+
+    const getPrivateAgain = await request(app)
+      .get(`/api/v1/projects/${visProjId}`)
+      .set('Authorization', `Bearer ${outsiderJwt}`);
+    expect(getPrivateAgain.status).toBe(403);
+  });
 });

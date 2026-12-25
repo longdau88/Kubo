@@ -71,10 +71,13 @@ export class CollaborationController {
       return project;
     }
     const role = await this.projectRepo.getMemberRole(projectId, userId);
-    if (!role) {
-      throw new AppError(403, 'Bạn không có quyền truy cập dự án này.');
+    if (role) {
+      return project;
     }
-    return project;
+    if (project.visibility === 'public_org' && project.org_id === orgId) {
+      return project;
+    }
+    throw new AppError(403, 'Bạn không có quyền truy cập dự án này.');
   }
 
   // --- Org Pricebook (TTL cached for fast reads + Bulk Import support) ---

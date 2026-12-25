@@ -11,6 +11,7 @@ import type {
   ProjectMemberRow,
   ProjectRepository,
   ProjectStatus,
+  ProjectVisibility,
   ShareLinkRow,
 } from '../repositories/project.repository.js';
 import type { UserRepository } from '../repositories/user.repository.js';
@@ -37,6 +38,7 @@ export interface ProjectDTO {
   clientName: string;
   address: string;
   status: ProjectStatus;
+  visibility: ProjectVisibility;
   version: number;
   myRole: ProjectRole;
   memberCount: number;
@@ -88,6 +90,10 @@ export class ProjectService {
       return { project, role: 'owner' };
     }
 
+    if (project.visibility === 'public_org') {
+      return { project, role: 'viewer' };
+    }
+
     throw new ForbiddenError('Bạn chưa được cấp quyền truy cập dự án này.');
   }
 
@@ -115,6 +121,7 @@ export class ProjectService {
       clientName: r.client_name,
       address: r.address,
       status: r.status,
+      visibility: (r.visibility ?? 'private') as ProjectVisibility,
       version: Number(r.version),
       myRole: (r.member_role ?? (this.isAdmin(actor) ? 'owner' : 'viewer')) as ProjectRole,
       memberCount: Number(r.member_count ?? 1),
@@ -139,6 +146,7 @@ export class ProjectService {
       clientName: project.client_name,
       address: project.address,
       status: project.status,
+      visibility: (project.visibility ?? 'private') as ProjectVisibility,
       version: Number(project.version),
       myRole: role,
       memberCount: members.length,
@@ -158,6 +166,7 @@ export class ProjectService {
       clientName: string;
       address: string;
       status: ProjectStatus;
+      visibility?: ProjectVisibility;
       payload: Record<string, unknown>;
     }
   ): Promise<ProjectDetailDTO> {
@@ -169,6 +178,7 @@ export class ProjectService {
       clientName: input.clientName,
       address: input.address,
       status: input.status,
+      visibility: input.visibility ?? 'private',
       payload: input.payload,
     });
 
@@ -176,7 +186,7 @@ export class ProjectService {
       projectId: created.id,
       actorId: actor.sub,
       action: 'project.create',
-      diffMeta: { name: created.name, version: 1 },
+      diffMeta: { name: created.name, version: 1, visibility: created.visibility ?? 'private' },
     });
 
     return {
@@ -187,6 +197,7 @@ export class ProjectService {
       clientName: created.client_name,
       address: created.address,
       status: created.status,
+      visibility: (created.visibility ?? 'private') as ProjectVisibility,
       version: Number(created.version),
       myRole: 'owner',
       memberCount: 1,
@@ -249,6 +260,7 @@ export class ProjectService {
       clientName: updated.client_name,
       address: updated.address,
       status: updated.status,
+      visibility: (updated.visibility ?? 'private') as ProjectVisibility,
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,
@@ -336,6 +348,7 @@ export class ProjectService {
       clientName: updated.client_name,
       address: updated.address,
       status: updated.status,
+      visibility: (updated.visibility ?? 'private') as ProjectVisibility,
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,
@@ -344,6 +357,44 @@ export class ProjectService {
       updatedAt: updated.updated_at,
       deletedAt: updated.deleted_at,
       payload: updated.payloadObj,
+    };
+  }
+
+  async updateVisibility(
+    projectId: string,
+    actor: AccessTokenPayload,
+    visibility: ProjectVisibility
+  ): Promise<ProjectDTO> {
+    const { project, role } = await this.resolveEffectiveRole(projectId, actor);
+    this.assertRole(role, ROLE_CAN_MANAGE_ACCESS, 'thay đổi chế độ xem công khai / riêng tư');
+
+    await this.projectRepo.updateVisibility(project.id, visibility);
+    await this.projectRepo.recordAuditLog({
+      projectId: project.id,
+      actorId: actor.sub,
+      action: 'project.visibility_change',
+      diffMeta: { from: project.visibility ?? 'private', to: visibility },
+    });
+
+    const members = await this.projectRepo.listMembers(project.id);
+    const updated = await this.projectRepo.findById(project.id);
+    const target = updated ?? project;
+    return {
+      id: target.id,
+      createdBy: target.created_by,
+      code: target.code,
+      name: target.name,
+      clientName: target.client_name,
+      address: target.address,
+      status: target.status,
+      visibility,
+      version: Number(target.version),
+      myRole: role,
+      memberCount: members.length,
+      progressPercent: await this.latestPercent(target.id),
+      createdAt: target.created_at,
+      updatedAt: target.updated_at,
+      deletedAt: target.deleted_at,
     };
   }
 
@@ -568,6 +619,7 @@ export class ProjectService {
       clientName: updated.client_name,
       address: updated.address,
       status: updated.status,
+      visibility: (updated.visibility ?? 'private') as ProjectVisibility,
       version: Number(updated.version),
       myRole: role,
       memberCount: members.length,

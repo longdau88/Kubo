@@ -15,6 +15,7 @@ import {
   projectRevisionParamSchema,
   updateMemberRoleSchema,
   updateProjectSchema,
+  updateProjectVisibilitySchema,
   upsertMemberSchema,
 } from '../validators/project.validator.js';
 
@@ -40,6 +41,12 @@ export function createProjectRouter(
     validateParams(projectIdParamSchema),
     validateBody(fieldInspectionPatchSchema),
     controller.patchFieldInspection
+  );
+  router.patch(
+    '/:id/visibility',
+    validateParams(projectIdParamSchema),
+    validateBody(updateProjectVisibilitySchema),
+    controller.updateVisibility
   );
   router.delete('/:id', validateParams(projectIdParamSchema), controller.delete);
   router.post('/:id/restore', validateParams(projectIdParamSchema), controller.restore);

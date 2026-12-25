@@ -9,6 +9,7 @@ import {
   Download,
   FilePlus2,
   FolderOpen,
+  Globe,
   History,
   Home,
   Layers,
@@ -122,6 +123,7 @@ export const ProjectManagerModal: React.FC = () => {
     refreshCloudProjects,
     openCloudProject,
     saveCurrentProjectToCloud,
+    updateCloudProjectVisibility,
     deleteCloudProject,
   } = useAuthStore(
     useShallow((s) => ({
@@ -136,6 +138,7 @@ export const ProjectManagerModal: React.FC = () => {
       refreshCloudProjects: s.refreshCloudProjects,
       openCloudProject: s.openCloudProject,
       saveCurrentProjectToCloud: s.saveCurrentProjectToCloud,
+      updateCloudProjectVisibility: s.updateCloudProjectVisibility,
       deleteCloudProject: s.deleteCloudProject,
     }))
   );
@@ -652,6 +655,61 @@ export const ProjectManagerModal: React.FC = () => {
                                   <span className="px-1.5 py-0.5 rounded bg-surface-panel border border-surface-border font-mono text-[10px] text-ink-muted">
                                     v{cp.version}
                                   </span>
+                                  {cp.myRole === 'owner' ? (
+                                    <button
+                                      type="button"
+                                      disabled={cloudBusy}
+                                      onClick={async () => {
+                                        setCloudError(null);
+                                        setCloudBusy(true);
+                                        try {
+                                          const nextVis =
+                                            cp.visibility === 'public_org' ? 'private' : 'public_org';
+                                          await updateCloudProjectVisibility(cp.id, nextVis);
+                                        } catch (err) {
+                                          setCloudError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Không thể đổi chế độ xem công khai / riêng tư.'
+                                          );
+                                        } finally {
+                                          setCloudBusy(false);
+                                        }
+                                      }}
+                                      title={
+                                        cp.visibility === 'public_org'
+                                          ? 'Mọi người có tài khoản đều xem được — bấm để chuyển về Riêng tư'
+                                          : 'Đang Riêng tư (chỉ thành viên được phân quyền) — bấm để cho mọi người xem'
+                                      }
+                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                        cp.visibility === 'public_org'
+                                          ? 'bg-sky-500/15 text-sky-400 border-sky-500/40 hover:bg-sky-500/25'
+                                          : 'bg-surface-panel text-ink-muted border-surface-border hover:border-sky-500/40 hover:text-ink-primary'
+                                      }`}
+                                    >
+                                      {cp.visibility === 'public_org' ? (
+                                        <>
+                                          <Globe className="w-2.5 h-2.5" />
+                                          <span>Mọi người xem</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Lock className="w-2.5 h-2.5" />
+                                          <span>Riêng tư</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  ) : (
+                                    cp.visibility === 'public_org' && (
+                                      <span
+                                        title="Dự án mở chế độ Mọi người đều xem được"
+                                        className="px-1.5 py-0.5 rounded border bg-sky-500/15 text-sky-400 border-sky-500/40 text-[10px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Globe className="w-2.5 h-2.5" />
+                                        <span>Mọi người xem</span>
+                                      </span>
+                                    )
+                                  )}
                                   {localDraft && (
                                     <span
                                       title={`Đã tự động lưu trên máy lúc ${formatSavedTime(localDraft.savedAt)} — chưa đẩy lên Cloud`}
@@ -796,6 +854,81 @@ export const ProjectManagerModal: React.FC = () => {
                             {/* Inline RBAC Members + Revisions + Share Links Panel */}
                             {isManaging && (
                               <div className="px-3.5 pb-3.5 pt-2.5 border-t border-surface-border/80 space-y-3 bg-surface-panel/60 rounded-b-xl">
+                                {/* 0. Visibility Mode Toggle (Private vs Everyone can view) */}
+                                <div className="p-2.5 rounded-xl border border-surface-border bg-surface-elevated/55 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <div className="space-y-0.5">
+                                    <div className="text-[11px] font-bold text-ink-primary flex items-center gap-1.5">
+                                      {cp.visibility === 'public_org' ? (
+                                        <Globe className="w-3.5 h-3.5 text-sky-400" />
+                                      ) : (
+                                        <Lock className="w-3.5 h-3.5 text-ink-muted" />
+                                      )}
+                                      <span>Chế độ hiển thị dự án trên Cloud</span>
+                                    </div>
+                                    <div className="text-[10.5px] text-ink-muted">
+                                      {cp.visibility === 'public_org'
+                                        ? 'Mọi tài khoản trong hệ thống đều thấy và mở xem được dự án (quyền Chỉ xem).'
+                                        : 'Riêng tư như mặc định — chỉ Chủ dự án và thành viên được phân quyền bên dưới mới thấy.'}
+                                    </div>
+                                  </div>
+                                  {cp.myRole === 'owner' && (
+                                    <div className="inline-flex rounded-lg border border-surface-border bg-surface-panel p-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={cloudBusy}
+                                        onClick={async () => {
+                                          if (cp.visibility !== 'public_org') return;
+                                          setCloudError(null);
+                                          setCloudBusy(true);
+                                          try {
+                                            await updateCloudProjectVisibility(cp.id, 'private');
+                                          } catch (err) {
+                                            setCloudError(
+                                              err instanceof Error ? err.message : 'Lỗi cập nhật chế độ xem.'
+                                            );
+                                          } finally {
+                                            setCloudBusy(false);
+                                          }
+                                        }}
+                                        className={`h-7 px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                          cp.visibility !== 'public_org'
+                                            ? 'bg-surface-elevated text-ink-primary shadow-sm'
+                                            : 'text-ink-muted hover:text-ink-primary'
+                                        }`}
+                                      >
+                                        <Lock className="w-3 h-3" />
+                                        <span>Riêng tư</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={cloudBusy}
+                                        onClick={async () => {
+                                          if (cp.visibility === 'public_org') return;
+                                          setCloudError(null);
+                                          setCloudBusy(true);
+                                          try {
+                                            await updateCloudProjectVisibility(cp.id, 'public_org');
+                                          } catch (err) {
+                                            setCloudError(
+                                              err instanceof Error ? err.message : 'Lỗi cập nhật chế độ xem.'
+                                            );
+                                          } finally {
+                                            setCloudBusy(false);
+                                          }
+                                        }}
+                                        className={`h-7 px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                          cp.visibility === 'public_org'
+                                            ? 'bg-sky-600 text-white shadow-sm'
+                                            : 'text-ink-muted hover:text-ink-primary'
+                                        }`}
+                                      >
+                                        <Globe className="w-3 h-3" />
+                                        <span>Mọi người xem</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+
                                 {/* 1. RBAC Members */}
                                 <div className="space-y-2">
                                   <div className="text-[11px] font-bold text-ink-primary flex items-center gap-1.5">
