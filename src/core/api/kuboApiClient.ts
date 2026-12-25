@@ -117,6 +117,88 @@ export interface AdminStats {
   drawings: number;
   progressUpdates: number;
   activeSessions: number;
+  activeShareLinks?: number;
+  liveOnlineUsers?: number;
+  totalStorageBytes?: number;
+}
+
+export interface AdminShareLinkRow {
+  id: string;
+  projectId: string;
+  projectName: string;
+  token: string;
+  hasPin: boolean;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  openCommentCount: number;
+  latestApprovalStatus: string | null;
+  latestReviewerName: string | null;
+}
+
+export interface AdminLivePresenceRow {
+  projectId: string;
+  projectName: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  scope: string;
+  floorIndex: number;
+  lockedZone: string | null;
+  lastSeenAt: string;
+}
+
+export interface AdminStorageProjectRow {
+  projectId: string;
+  projectName: string;
+  status: string;
+  deletedAt: string | null;
+  payloadBytes: number;
+  revisionCount: number;
+  revisionsBytes: number;
+  drawingsBytes: number;
+  progressBytes: number;
+  totalBytes: number;
+}
+
+export interface OrgSettingsRecord {
+  orgId: string;
+  companyName: string;
+  companySubtitle: string;
+  taxCode: string;
+  address: string;
+  logoUrl: string;
+  representativeName: string;
+  allowSelfRegister: boolean;
+  minPasswordLength: number;
+  broadcastMessage: string;
+  broadcastLevel: 'info' | 'warning' | 'success';
+  broadcastActive: boolean;
+  updatedAt: string;
+}
+
+export interface AdminBootstrapPayload {
+  stats: AdminStats;
+  users: AdminUserRow[];
+  projects: AdminProjectRow[];
+  shareLinks: AdminShareLinkRow[];
+  livePresence: AdminLivePresenceRow[];
+  storage: AdminStorageProjectRow[];
+  auditLogs: OrgAuditLog[];
+  settings: OrgSettingsRecord;
+  pricebook: Array<{
+    id: string;
+    code: string;
+    name: string;
+    targetType: 'material' | 'site_device' | 'site_cable' | 'furniture' | 'cable_tray';
+    targetKey: string;
+    unit: string;
+    unitPrice: number;
+    region: string;
+    note?: string;
+    updatedAt: string;
+  }>;
 }
 
 export interface AdminUserRow {
@@ -149,6 +231,8 @@ export interface AdminProjectRow {
   drawing_count: number;
   progress_count: number;
   progress_percent: number | null;
+  open_comment_count?: number;
+  approval_status?: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -573,7 +657,9 @@ export const kuboApi = {
   deleteProgress: (projectId: string, progressId: string) =>
     rawRequest<null>(`/projects/${projectId}/progress/${progressId}`, { method: 'DELETE' }),
 
-  // Admin Governance Suite
+  // Admin Governance Suite (Single-roundtrip fast Bootstrap + granular endpoints)
+  adminBootstrap: () => rawRequest<AdminBootstrapPayload>('/admin/bootstrap', { method: 'GET' }),
+
   adminStats: () => rawRequest<{ stats: AdminStats }>('/admin/stats', { method: 'GET' }),
 
   adminUsers: () => rawRequest<{ users: AdminUserRow[] }>('/admin/users', { method: 'GET' }),
@@ -584,14 +670,77 @@ export const kuboApi = {
       { method: 'GET' }
     ),
 
-  adminAuditLogs: (limit = 100) =>
-    rawRequest<{ logs: OrgAuditLog[] }>(`/admin/audit-logs?limit=${limit}`, { method: 'GET' }),
+  adminAuditLogs: (
+    opts: number | { limit?: number; action?: string; actorId?: string; from?: string; to?: string } = 120
+  ) => {
+    const q = new URLSearchParams();
+    if (typeof opts === 'number') {
+      q.set('limit', String(opts));
+    } else {
+      if (opts.limit) q.set('limit', String(opts.limit));
+      if (opts.action && opts.action !== 'all') q.set('action', opts.action);
+      if (opts.actorId && opts.actorId !== 'all') q.set('actorId', opts.actorId);
+      if (opts.from) q.set('from', opts.from);
+      if (opts.to) q.set('to', opts.to);
+    }
+    return rawRequest<{ logs: OrgAuditLog[] }>(`/admin/audit-logs?${q.toString()}`, { method: 'GET' });
+  },
+
+  adminTransferProjectOwner: (projectId: string, newOwnerUserId: string) =>
+    rawRequest<null>(`/admin/projects/${projectId}/transfer-owner`, {
+      method: 'POST',
+      body: JSON.stringify({ newOwnerUserId }),
+    }),
+
+  adminUpdateProjectStatus: (projectId: string, status: CloudProjectStatus) =>
+    rawRequest<null>(`/admin/projects/${projectId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  adminRevokeShareLink: (linkId: string) =>
+    rawRequest<null>(`/admin/share-links/${linkId}`, { method: 'DELETE' }),
+
+  adminCleanupStorage: (body: { purgeTrashOlderThanDays?: number; keepRevisionsPerProject?: number }) =>
+    rawRequest<{ purgedProjects: number; trimmedRevisions: number }>('/admin/storage/cleanup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  adminUpdateSettings: (body: Partial<Omit<OrgSettingsRecord, 'orgId' | 'updatedAt'>>) =>
+    rawRequest<{ settings: OrgSettingsRecord }>('/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   adminRevokeUserSessions: (userId: string) =>
     rawRequest<null>(`/admin/users/${userId}/revoke-sessions`, { method: 'POST' }),
 
+  adminRevokeAllOrgSessions: () =>
+    rawRequest<{ revokedCount: number }>('/admin/users/revoke-all-sessions', { method: 'POST' }),
+
   adminPurgeProject: (projectId: string) =>
     rawRequest<null>(`/admin/projects/${projectId}/permanent`, { method: 'DELETE' }),
+
+  // Org Context (available to all authenticated org members: Branding + Broadcast Banner)
+  getOrgContext: () => rawRequest<{ settings: OrgSettingsRecord }>('/org/context', { method: 'GET' }),
+
+  bulkImportPricebook: (
+    items: Array<{
+      code: string;
+      name: string;
+      targetType: 'material' | 'site_device' | 'site_cable' | 'furniture' | 'cable_tray';
+      targetKey: string;
+      unit: string;
+      unitPrice: number;
+      region: string;
+      note?: string;
+    }>
+  ) =>
+    rawRequest<{ importedCount: number }>('/pricebook/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
 
   // Org Pricebook
   listPricebook: () =>

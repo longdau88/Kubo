@@ -13,6 +13,7 @@ export function createOrgPricebookRouter(
   router.get('/', controller.listPricebook);
   // Only org_admin / super_admin can mutate org pricebook
   router.post('/', requireSystemRole(['super_admin', 'org_admin']), controller.upsertPricebookItem);
+  router.post('/bulk', requireSystemRole(['super_admin', 'org_admin']), controller.bulkImportPricebook);
   router.delete(
     '/:itemId',
     requireSystemRole(['super_admin', 'org_admin']),

@@ -12,6 +12,7 @@ import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { KuboErrorBoundary } from './components/KuboErrorBoundary';
 import { QuickCommandHub } from './components/QuickCommandHub';
 import { QuickStartCard } from './components/QuickStartCard';
+import { SystemBroadcastBanner } from './components/SystemBroadcastBanner';
 import { lazyWithChunkRecovery } from './core/runtime/chunkRecovery';
 import { flushWorkspaceSessionNow, getActiveFloor, useKuboStore } from './store/useKuboStore';
 import { useAuthStore } from './store/useAuthStore';
@@ -444,6 +445,7 @@ export const App: React.FC = () => {
         }`}
       >
         <TopBar />
+        <SystemBroadcastBanner />
         <DesignBar />
 
         <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">

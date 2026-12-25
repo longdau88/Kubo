@@ -76,7 +76,9 @@ class SqliteDbClient implements DbClient {
           DatabaseSync: new (filePath: string) => MinimalSqliteDb;
         };
         const instance = new sqliteMod.DatabaseSync(this.filePath);
-        instance.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
+        instance.exec(
+          'PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;'
+        );
         this.dbInstance = instance;
         return instance;
       })();
@@ -143,9 +145,11 @@ class PostgresDbClient implements DbClient {
     const useSsl = shouldUsePostgresSsl(connectionString);
     this.pool = new Pool({
       connectionString,
-      max: isServerless ? 5 : 15,
+      max: isServerless ? 6 : 16,
       idleTimeoutMillis: isServerless ? 10_000 : 30_000,
       connectionTimeoutMillis: 10_000,
+      keepAlive: true,
+      allowExitOnIdle: isServerless,
       ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     });
   }

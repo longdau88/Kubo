@@ -629,4 +629,126 @@ describe('Kubo Backend API — Auth, RBAC, Projects, Revisions & Share Links', (
       .set('Authorization', `Bearer ${editorToken}`);
     expect(leave.status).toBe(200);
   });
+
+  it('supports high-speed Admin Bootstrap, Transfer Owner, Share Revoke, Storage Cleanup, Org Settings/Broadcast, Bulk Pricebook, and Performance Headers', async () => {
+    // 1. Single-roundtrip Admin Bootstrap with Server-Timing & X-Response-Time headers
+    const bootRes = await request(app)
+      .get('/api/v1/admin/bootstrap')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Accept-Encoding', 'gzip');
+    expect(bootRes.status).toBe(200);
+    expect(bootRes.headers['x-response-time']).toBeTruthy();
+    expect(bootRes.headers['server-timing']).toContain('api;dur=');
+    expect(bootRes.body.data.stats).toBeDefined();
+    expect(Array.isArray(bootRes.body.data.users)).toBe(true);
+    expect(Array.isArray(bootRes.body.data.projects)).toBe(true);
+    expect(Array.isArray(bootRes.body.data.shareLinks)).toBe(true);
+    expect(Array.isArray(bootRes.body.data.storage)).toBe(true);
+    expect(bootRes.body.data.settings).toBeDefined();
+
+    // 2. Quick project status update + Transfer Ownership
+    const statusRes = await request(app)
+      .patch(`/api/v1/admin/projects/${projectId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'approved' });
+    expect(statusRes.status).toBe(200);
+
+    const editorUser = bootRes.body.data.users.find(
+      (u: { email: string }) => u.email === 'editor@kubo.vn'
+    );
+    expect(editorUser).toBeDefined();
+    const transferRes = await request(app)
+      .post(`/api/v1/admin/projects/${projectId}/transfer-owner`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ newOwnerUserId: editorUser.id });
+    expect(transferRes.status).toBe(200);
+
+    // 3. Bulk Pricebook import
+    const bulkPb = await request(app)
+      .post('/api/v1/pricebook/bulk')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        items: [
+          {
+            code: 'DG-BULK-1',
+            name: 'Cáp quang 12FO',
+            targetType: 'site_cable',
+            targetKey: 'fiber_optic',
+            unit: 'm',
+            unitPrice: 42000,
+            region: 'Miền Nam',
+          },
+          {
+            code: 'DG-BULK-2',
+            name: 'Tủ Rack 42U',
+            targetType: 'furniture',
+            targetKey: 'server_rack_42u',
+            unit: 'tủ',
+            unitPrice: 18500000,
+            region: 'Miền Bắc',
+          },
+        ],
+      });
+    expect(bulkPb.status).toBe(200);
+    expect(bulkPb.body.data.importedCount).toBe(2);
+
+    // 4. Org Branding, Broadcast Banner & Self-Register Security Policy enforcement
+    const saveSettings = await request(app)
+      .put('/api/v1/admin/settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        companyName: 'KUBO ENTERPRISE JSC',
+        taxCode: '0109999888',
+        allowSelfRegister: false,
+        minPasswordLength: 10,
+        broadcastMessage: 'Đã cập nhật đơn giá Q1/2026!',
+        broadcastLevel: 'success',
+        broadcastActive: true,
+      });
+    expect(saveSettings.status).toBe(200);
+
+    // Member reads org context (Branding + Broadcast)
+    const orgCtx = await request(app)
+      .get('/api/v1/org/context')
+      .set('Authorization', `Bearer ${editorToken}`);
+    expect(orgCtx.status).toBe(200);
+    expect(orgCtx.body.data.settings.companyName).toBe('KUBO ENTERPRISE JSC');
+    expect(orgCtx.body.data.settings.broadcastActive).toBe(true);
+
+    // Self-registration is now blocked by policy!
+    const blockedReg = await request(app).post('/api/v1/auth/register').send({
+      email: 'blocked@kubo.vn',
+      password: 'LongPassword123',
+      fullName: 'Blocked User',
+    });
+    expect(blockedReg.status).toBe(403);
+
+    // Re-enable self-register cleanly
+    await request(app)
+      .put('/api/v1/admin/settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ allowSelfRegister: true, minPasswordLength: 8 });
+
+    // 5. Storage cleanup & Revoke Share Link + Emergency Revoke All Sessions
+    const cleanupRes = await request(app)
+      .post('/api/v1/admin/storage/cleanup')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ purgeTrashOlderThanDays: 30, keepRevisionsPerProject: 5 });
+    expect(cleanupRes.status).toBe(200);
+
+    const activeShare = bootRes.body.data.shareLinks.find(
+      (l: { revokedAt: string | null }) => !l.revokedAt
+    );
+    if (activeShare) {
+      const revLink = await request(app)
+        .delete(`/api/v1/admin/share-links/${activeShare.id}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(revLink.status).toBe(200);
+    }
+
+    const revAll = await request(app)
+      .post('/api/v1/admin/users/revoke-all-sessions')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(revAll.status).toBe(200);
+  });
 });

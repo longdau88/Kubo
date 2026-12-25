@@ -8,6 +8,7 @@ import {
   trySilentRefreshDetailed,
   type CloudProjectSummary,
   type CloudUser,
+  type OrgSettingsRecord,
   type ProjectRole,
 } from '../core/api/kuboApiClient';
 import { hydrateProjectForExport } from '../core/export/projectExporter';
@@ -57,9 +58,11 @@ interface AuthStoreState {
   cloudDrafts: Record<string, LocalCloudDraft>;
   cloudLoading: boolean;
   activeCloudBinding: ActiveCloudBinding | null;
+  orgSettings: OrgSettingsRecord | null;
 
   setAuthModalOpen: (open: boolean) => void;
   setAdminModalOpen: (open: boolean) => void;
+  refreshOrgSettings: () => Promise<void>;
   openTrackingModal: (target: TrackingModalTarget) => void;
   closeTrackingModal: () => void;
   clearActiveCloudBinding: () => void;
@@ -179,9 +182,21 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     cloudDrafts: loadAllCloudDrafts(),
     cloudLoading: false,
     activeCloudBinding: initialPersistedSession?.activeCloudBinding ?? null,
+    orgSettings: null,
 
     setAuthModalOpen: (open) => set({ authModalOpen: open }),
     setAdminModalOpen: (open) => set({ adminModalOpen: open }),
+    refreshOrgSettings: async () => {
+      if (!get().user) return;
+      try {
+        const res = await kuboApi.getOrgContext();
+        if (res.data?.settings) {
+          set({ orgSettings: res.data.settings });
+        }
+      } catch {
+        // silent offline fallback
+      }
+    },
     openTrackingModal: (target) => set({ trackingTarget: target }),
     closeTrackingModal: () => set({ trackingTarget: null }),
     clearActiveCloudBinding: () => {
@@ -277,6 +292,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
             hydrated: true,
           });
           void get().refreshCloudProjects();
+          void get().refreshOrgSettings();
         } else if (refreshed.status === 'unauthorized') {
           setSessionHint(false);
           savePersistedAuthSession(null, null, null);
@@ -310,7 +326,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         authModalOpen: false,
       });
       useKuboStore.getState().showToast(`Xin chào ${res.data.user.fullName}`);
-      await get().refreshCloudProjects();
+      await Promise.all([get().refreshCloudProjects(), get().refreshOrgSettings()]);
     },
 
     register: async (email, password, fullName) => {
@@ -326,7 +342,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
         authModalOpen: false,
       });
       useKuboStore.getState().showToast(`Đã tạo tài khoản ${res.data.user.fullName}`);
-      await get().refreshCloudProjects();
+      await Promise.all([get().refreshCloudProjects(), get().refreshOrgSettings()]);
     },
 
     logout: async () => {

@@ -16,6 +16,7 @@ import {
 } from '../utils/jwt.js';
 import { hashPassword, sha256Hex, verifyPassword } from '../utils/password.js';
 import { toPublicUser, type PublicUser, type UserRepository } from '../repositories/user.repository.js';
+import type { AdminRepository } from '../repositories/admin.repository.js';
 
 export interface AuthSessionResult {
   user: PublicUser;
@@ -26,7 +27,8 @@ export interface AuthSessionResult {
 export class AuthService {
   constructor(
     private readonly userRepo: UserRepository,
-    private readonly cfg: AppEnv
+    private readonly cfg: AppEnv,
+    private readonly adminRepo?: AdminRepository
   ) {}
 
   private async issueSession(userRow: {
@@ -90,6 +92,19 @@ export class AuthService {
     const orgId = await this.userRepo.getDefaultOrganizationId();
     if (!orgId) {
       throw new BadRequestError('Chưa khởi tạo tổ chức mặc định.');
+    }
+    if (this.adminRepo) {
+      const settings = await this.adminRepo.getOrgSettings(orgId);
+      if (!settings.allowSelfRegister) {
+        throw new ForbiddenError(
+          'Tổ chức hiện đang tắt chức năng tự đăng ký. Vui lòng liên hệ Quản trị viên để cấp tài khoản.'
+        );
+      }
+      if (input.password.length < settings.minPasswordLength) {
+        throw new BadRequestError(
+          `Mật khẩu phải có tối thiểu ${settings.minPasswordLength} ký tự theo chính sách tổ chức.`
+        );
+      }
     }
     const created = await this.userRepo.create({
       orgId,

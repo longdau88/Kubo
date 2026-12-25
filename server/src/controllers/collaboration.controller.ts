@@ -4,6 +4,8 @@ import type { CollaborationRepository } from '../repositories/collaboration.repo
 import type { ProjectRepository } from '../repositories/project.repository.js';
 import { AppError, sendSuccess } from '../utils/apiResponse.js';
 
+import { serverCache } from '../utils/ttlCache.js';
+
 const pricebookUpsertSchema = z.object({
   id: z.string().optional(),
   code: z.string().min(1).max(60),
@@ -75,28 +77,47 @@ export class CollaborationController {
     return project;
   }
 
-  // --- Org Pricebook ---
+  // --- Org Pricebook (TTL cached for fast reads + Bulk Import support) ---
   listPricebook = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const items = await this.collabRepo.listOrgPricebook(req.authUser!.orgId);
-      sendSuccess(
-        res,
-        {
-          items: items.map((r) => ({
-            id: r.id,
-            code: r.code,
-            name: r.name,
-            targetType: r.target_type,
-            targetKey: r.target_key,
-            unit: r.unit,
-            unitPrice: Number(r.unit_price),
-            region: r.region,
-            note: r.note,
-            updatedAt: r.updated_at,
-          })),
-        },
-        'Bảng đơn giá chuẩn tổ chức'
-      );
+      const orgId = req.authUser!.orgId;
+      const items = await serverCache.getOrLoad(`org:${orgId}:pricebook`, 20_000, async () => {
+        const rows = await this.collabRepo.listOrgPricebook(orgId);
+        return rows.map((r) => ({
+          id: r.id,
+          code: r.code,
+          name: r.name,
+          targetType: r.target_type,
+          targetKey: r.target_key,
+          unit: r.unit,
+          unitPrice: Number(r.unit_price),
+          region: r.region,
+          note: r.note,
+          updatedAt: r.updated_at,
+        }));
+      });
+      sendSuccess(res, { items }, 'Bảng đơn giá chuẩn tổ chức');
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  bulkImportPricebook = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const list = z.array(pricebookUpsertSchema).min(1).max(500).parse(req.body?.items ?? []);
+      const orgId = req.authUser!.orgId;
+      const updatedBy = req.authUser!.sub;
+      let count = 0;
+      for (const item of list) {
+        await this.collabRepo.upsertOrgPricebookItem({
+          ...item,
+          orgId,
+          updatedBy,
+        });
+        count += 1;
+      }
+      serverCache.invalidatePrefix(`org:${orgId}:`);
+      sendSuccess(res, { importedCount: count }, `Đã nhập hàng loạt ${count} mục đơn giá`);
     } catch (err) {
       next(err);
     }
@@ -110,6 +131,7 @@ export class CollaborationController {
         orgId: req.authUser!.orgId,
         updatedBy: req.authUser!.sub,
       });
+      serverCache.invalidatePrefix(`org:${req.authUser!.orgId}:`);
       sendSuccess(
         res,
         {
@@ -140,6 +162,7 @@ export class CollaborationController {
         String(req.params.itemId)
       );
       if (!ok) throw new AppError(404, 'Không tìm thấy mục đơn giá.');
+      serverCache.invalidatePrefix(`org:${req.authUser!.orgId}:`);
       sendSuccess(res, null, 'Đã xóa mục đơn giá');
     } catch (err) {
       next(err);

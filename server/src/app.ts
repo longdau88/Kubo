@@ -18,9 +18,10 @@ import { AdminController } from './controllers/admin.controller.js';
 import { CollaborationController } from './controllers/collaboration.controller.js';
 import { createRequireAuth } from './middlewares/auth.middleware.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
+import { performanceMiddleware } from './middlewares/performance.middleware.js';
 import { createAuthRouter, createUsersRouter } from './routers/auth.router.js';
 import { createProjectRouter, createPublicShareRouter } from './routers/project.router.js';
-import { createAdminRouter } from './routers/admin.router.js';
+import { createAdminRouter, createOrgContextRouter } from './routers/admin.router.js';
 import {
   createOrgPricebookRouter,
   createProjectCollaborationRouter,
@@ -60,6 +61,7 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
     })
   );
   app.use(cookieParser());
+  app.use(performanceMiddleware);
   const jsonParser = express.json({ limit: '15mb' });
   app.use((req, res, next) => {
     // If Vercel's runtime already parsed req.body into a plain object, don't re-read the drained stream
@@ -89,9 +91,9 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
   const trackingRepo = new TrackingRepository(db);
   const adminRepo = new AdminRepository(db);
   const collabRepo = new CollaborationRepository(db);
-  const authService = new AuthService(userRepo, cfg);
+  const authService = new AuthService(userRepo, cfg, adminRepo);
   const projectService = new ProjectService(projectRepo, userRepo, trackingRepo);
-  const adminService = new AdminService(adminRepo, userRepo);
+  const adminService = new AdminService(adminRepo, userRepo, collabRepo);
   const authController = new AuthController(authService, cfg);
   const projectController = new ProjectController(projectService);
   const adminController = new AdminController(adminService);
@@ -103,6 +105,7 @@ export function createApp(db: DbClient, cfg: AppEnv): Express {
   app.use('/api/v1/projects', createProjectRouter(projectController, requireAuth));
   app.use('/api/v1/projects', createProjectCollaborationRouter(collabController, requireAuth));
   app.use('/api/v1/pricebook', createOrgPricebookRouter(collabController, requireAuth));
+  app.use('/api/v1/org', createOrgContextRouter(adminController, requireAuth));
   app.use('/api/v1/admin', createAdminRouter(adminController, requireAuth));
   app.use('/api/v1/share', createPublicShareRouter(projectController));
   app.use('/api/v1/share', createPublicPortalRouter(collabController));

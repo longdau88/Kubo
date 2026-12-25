@@ -3,17 +3,53 @@ import type { AppEnv } from '../config/env.js';
 import type { DbClient } from './database.js';
 import { hashPassword } from '../utils/password.js';
 
+const CURRENT_SCHEMA_REV = '2026_12_25_v3_perf_admin';
+
 export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<void> {
   const jsonType = db.dialect === 'postgres' ? 'JSONB' : 'TEXT';
   const boolTrue = db.dialect === 'postgres' ? 'TRUE' : '1';
+  const boolFalse = db.dialect === 'postgres' ? 'FALSE' : '0';
   const boolType = db.dialect === 'postgres' ? 'BOOLEAN' : 'INTEGER';
 
+  // Fast-path check for warm/remote DBs: skip 30+ DDL round-trips when schema is already up to date!
+  try {
+    const meta = await db.queryOne<{ value: string }>(
+      `SELECT value FROM schema_meta WHERE key = $1`,
+      ['schema_rev']
+    );
+    if (meta?.value === CURRENT_SCHEMA_REV) {
+      return;
+    }
+  } catch {
+    // Table does not exist yet on fresh DB -> proceed with full DDL
+  }
+
   const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS organizations (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       code TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS org_settings (
+      org_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      company_name TEXT NOT NULL DEFAULT '',
+      company_subtitle TEXT NOT NULL DEFAULT '',
+      tax_code TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      logo_url TEXT NOT NULL DEFAULT '',
+      representative_name TEXT NOT NULL DEFAULT '',
+      allow_self_register ${boolType} NOT NULL DEFAULT ${boolTrue},
+      min_password_length INTEGER NOT NULL DEFAULT 8,
+      broadcast_message TEXT NOT NULL DEFAULT '',
+      broadcast_level TEXT NOT NULL DEFAULT 'info',
+      broadcast_active ${boolType} NOT NULL DEFAULT ${boolFalse},
+      updated_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -26,6 +62,7 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_users_org ON users(org_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_org_active ON users(org_id, is_active)`,
     `CREATE TABLE IF NOT EXISTS refresh_tokens (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -35,6 +72,7 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_refresh_user_active ON refresh_tokens(user_id, revoked_at, expires_at)`,
     `CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       org_id TEXT NOT NULL REFERENCES organizations(id),
@@ -51,6 +89,8 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       deleted_at TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_projects_org_del ON projects(org_id, deleted_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_projects_org_updated ON projects(org_id, deleted_at, updated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_projects_created_by ON projects(created_by, deleted_at)`,
     `CREATE TABLE IF NOT EXISTS project_members (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -61,6 +101,7 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       UNIQUE(project_id, user_id)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_pm_user ON project_members(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_pm_project ON project_members(project_id)`,
     `CREATE TABLE IF NOT EXISTS project_revisions (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -82,6 +123,7 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       revoked_at TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_share_proj ON share_links(project_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_share_revoked ON share_links(revoked_at, created_at)`,
     `CREATE TABLE IF NOT EXISTS audit_logs (
       id TEXT PRIMARY KEY,
       project_id TEXT,
@@ -91,6 +133,8 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_audit_proj ON audit_logs(project_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_audit_actor_created ON audit_logs(actor_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_audit_action_created ON audit_logs(action, created_at)`,
     `CREATE TABLE IF NOT EXISTS project_drawings (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -173,8 +217,11 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
     `CREATE INDEX IF NOT EXISTS idx_presence_proj ON project_presence(project_id, last_seen_at)`,
   ];
 
-  for (const stmt of ddlStatements) {
-    await db.execute(stmt);
+  // Execute DDL in a single round-trip batch!
+  if (db.dialect === 'postgres') {
+    await db.execute(ddlStatements.join(';\n') + ';');
+  } else {
+    await db.execute(ddlStatements.join(';\n') + ';');
   }
 
   // Seed default organization and admin account if database is brand new
@@ -193,25 +240,72 @@ export async function runMigrationsAndSeed(db: DbClient, cfg: AppEnv): Promise<v
     );
   }
 
-  const existingAdmin = await db.queryOne<{ id: string }>(
-    `SELECT id FROM users WHERE LOWER(email) = LOWER($1)`,
-    [cfg.ADMIN_EMAIL]
-  );
+  const [existingAdmin, existingSettings] = await Promise.all([
+    db.queryOne<{ id: string }>(
+      `SELECT id FROM users WHERE LOWER(email) = LOWER($1)`,
+      [cfg.ADMIN_EMAIL]
+    ),
+    db.queryOne<{ org_id: string }>(`SELECT org_id FROM org_settings WHERE org_id = $1`, [orgId]),
+  ]);
 
+  const seedTasks: Promise<unknown>[] = [];
   if (!existingAdmin) {
+    seedTasks.push(
+      db.execute(
+        `INSERT INTO users (id, org_id, email, password_hash, full_name, system_role, is_active, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          crypto.randomUUID(),
+          orgId,
+          cfg.ADMIN_EMAIL.toLowerCase(),
+          hashPassword(cfg.ADMIN_PASSWORD),
+          cfg.ADMIN_NAME,
+          'org_admin',
+          true,
+          now,
+        ]
+      )
+    );
+  }
+
+  if (!existingSettings) {
+    seedTasks.push(
+      db.execute(
+        `INSERT INTO org_settings
+         (org_id, company_name, company_subtitle, tax_code, address, logo_url, representative_name,
+          allow_self_register, min_password_length, broadcast_message, broadcast_level, broadcast_active, updated_at)
+         VALUES ($1, $2, $3, '', '', '', $4, $5, 8, '', 'info', $6, $7)`,
+        [
+          orgId,
+          cfg.DEFAULT_ORG_NAME,
+          'Khảo sát 3D BIM-lite · Thiết kế ELV/MEP · Bóc tách Dự toán',
+          cfg.ADMIN_NAME,
+          true,
+          false,
+          now,
+        ]
+      )
+    );
+  }
+
+  if (seedTasks.length > 0) {
+    await Promise.all(seedTasks);
+  }
+
+  // Record schema_rev so subsequent serverless cold starts skip DDL in ~15ms
+  const existingMeta = await db.queryOne<{ key: string }>(
+    `SELECT key FROM schema_meta WHERE key = $1`,
+    ['schema_rev']
+  );
+  if (existingMeta) {
     await db.execute(
-      `INSERT INTO users (id, org_id, email, password_hash, full_name, system_role, is_active, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        crypto.randomUUID(),
-        orgId,
-        cfg.ADMIN_EMAIL.toLowerCase(),
-        hashPassword(cfg.ADMIN_PASSWORD),
-        cfg.ADMIN_NAME,
-        'org_admin',
-        true,
-        now,
-      ]
+      `UPDATE schema_meta SET value = $1, updated_at = $2 WHERE key = $3`,
+      [CURRENT_SCHEMA_REV, now, 'schema_rev']
+    );
+  } else {
+    await db.execute(
+      `INSERT INTO schema_meta (key, value, updated_at) VALUES ($1, $2, $3)`,
+      ['schema_rev', CURRENT_SCHEMA_REV, now]
     );
   }
 }

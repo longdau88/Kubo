@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { getActiveFloor, useKuboStore, type EngineeringTab } from '../store/useKuboStore';
+import { useAuthStore } from '../store/useAuthStore';
 import { analyzeSiteCctvCoverage } from '../core/analysis/cctvFovEngine';
 import { detectProjectClashes } from '../core/analysis/clashDetectionEngine';
 import {
@@ -133,17 +134,24 @@ export const EngineeringSuiteModal: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Branded PDF Dossier states
+  const orgSettings = useAuthStore((s) => s.orgSettings);
+
+  // Branded PDF Dossier states (auto-hydrated from Org Branding settings when available!)
   const [companyName, setCompanyName] = useState(
-    project.enterprise?.contractorName || 'CÔNG TY GIẢI PHÁP KỸ THUẬT KUBO'
+    orgSettings?.companyName ||
+      project.enterprise?.contractorName ||
+      'CÔNG TY GIẢI PHÁP KỸ THUẬT KUBO'
   );
   const [companySubtitle, setCompanySubtitle] = useState(
-    'Khảo sát 3D BIM-lite · Thiết kế ELV/MEP · Bóc tách Dự toán'
+    orgSettings?.companySubtitle ||
+      'Khảo sát 3D BIM-lite · Thiết kế ELV/MEP · Bóc tách Dự toán'
   );
   const [docCode, setDocCode] = useState(
     project.enterprise?.contractCode || `HS-${new Date().getFullYear()}-01`
   );
-  const [preparedBy, setPreparedBy] = useState('Kỹ sư Khảo sát & Thiết kế');
+  const [preparedBy, setPreparedBy] = useState(
+    orgSettings?.representativeName || 'Kỹ sư Khảo sát & Thiết kế'
+  );
   const [approvedBy, setApprovedBy] = useState(project.clientName || 'Đại diện Chủ đầu tư');
   const [inc2D, setInc2D] = useState(true);
   const [incElev, setIncElev] = useState(true);
