@@ -1067,6 +1067,7 @@ interface KuboStoreState {
 
   // Site Masterplan (Tổng mặt bằng khu vực ↔ Chi tiết từng Nhà kho/Hạng mục)
   enterSiteMasterplan: () => void;
+  exitSiteMasterplan: () => void;
   openZoneBuildingDetail: (zoneId: string) => void;
   loadSampleCompoundProject: () => void;
   updateSiteMeta: (patch: Partial<Pick<SiteMasterplan, 'title' | 'scaleLabel'>>) => void;
@@ -3813,6 +3814,15 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
         cameraFitNonce: get().cameraFitNonce + 1,
       });
       triggerToast('Đã mở dự án mẫu Tổng mặt bằng Phân khu Kho Thông minh');
+    },
+
+    exitSiteMasterplan: () => {
+      set({
+        workspaceScope: 'building',
+        selection: null,
+        activeTool: 'select',
+        cameraFitNonce: get().cameraFitNonce + 1,
+      });
     },
 
     enterSiteMasterplan: () => {

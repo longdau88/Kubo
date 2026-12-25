@@ -1,12 +1,13 @@
 @import "tailwindcss";
 
 @theme inline {
-  /* Kubo Design System — Unified Architectural Palette */
+  /* Kubo Design System — Calm, Refined Architectural Palette */
   --color-brand-50: #eff6ff;
   --color-brand-100: #dbeafe;
-  --color-brand-500: #2563eb;
-  --color-brand-600: #1d4ed8;
-  --color-brand-700: #1e40af;
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
 
   --color-amber-500: #f59e0b;
   --color-amber-600: #d97706;
@@ -26,36 +27,38 @@
   --color-ink-secondary: var(--kubo-ink-secondary);
   --color-ink-muted: var(--kubo-ink-muted);
 
-  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
-  /* Standard Studio Theme (Architectural Deep Cool Slate) */
-  --kubo-canvas: #0b1120;
-  --kubo-panel: #111827;
-  --kubo-elevated: #1c2536;
-  --kubo-border: #2a374c;
-  --kubo-ink-primary: #f8fafc;
+  /* Calm Architectural Dark Studio (Linear / Figma-inspired soft slate, easy on the eyes) */
+  --kubo-canvas: #0c1220;
+  --kubo-panel: #11192a;
+  --kubo-elevated: #1a2438;
+  --kubo-border: rgba(148, 163, 184, 0.16);
+  --kubo-ink-primary: #f1f5f9;
   --kubo-ink-secondary: #cbd5e1;
-  --kubo-ink-muted: #94a3b8;
-  --kubo-grid-minor: rgba(148, 163, 184, 0.11);
-  --kubo-grid-major: rgba(148, 163, 184, 0.26);
-  --kubo-shadow-float: 0 10px 30px -8px rgba(2, 6, 23, 0.55), 0 4px 10px -4px rgba(2, 6, 23, 0.35);
+  --kubo-ink-muted: #8b9bb4;
+  --kubo-grid-minor: rgba(148, 163, 184, 0.09);
+  --kubo-grid-major: rgba(148, 163, 184, 0.22);
+  --kubo-shadow-float: 0 18px 42px -12px rgba(2, 6, 23, 0.6), 0 6px 16px -4px rgba(2, 6, 23, 0.35), 0 0 0 1px rgba(148, 163, 184, 0.12);
+  --kubo-shadow-card: 0 4px 14px -4px rgba(2, 6, 23, 0.32);
 }
 
 .sunlight-mode {
-  /* High-Contrast Outdoor Field Survey Mode */
-  --kubo-canvas: #f8fafc;
+  /* Friendly Crisp Daylight / Outdoor Mode (clean warm paper white + soft slate accents) */
+  --kubo-canvas: #f3f6fb;
   --kubo-panel: #ffffff;
   --kubo-elevated: #f1f5f9;
-  --kubo-border: #cbd5e1;
+  --kubo-border: rgba(15, 23, 42, 0.11);
   --kubo-ink-primary: #0f172a;
   --kubo-ink-secondary: #334155;
   --kubo-ink-muted: #64748b;
-  --kubo-grid-minor: rgba(15, 23, 42, 0.07);
-  --kubo-grid-major: rgba(15, 23, 42, 0.2);
-  --kubo-shadow-float: 0 12px 28px -8px rgba(15, 23, 42, 0.16), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
+  --kubo-grid-minor: rgba(15, 23, 42, 0.055);
+  --kubo-grid-major: rgba(15, 23, 42, 0.16);
+  --kubo-shadow-float: 0 18px 40px -12px rgba(15, 23, 42, 0.14), 0 4px 12px -4px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --kubo-shadow-card: 0 2px 10px -2px rgba(15, 23, 42, 0.07);
 }
 
 html,
@@ -70,6 +73,8 @@ body,
   background-color: var(--kubo-canvas);
   color: var(--kubo-ink-primary);
   font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
@@ -83,9 +88,20 @@ body,
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-/* Layered elevation utility */
+/* Layered elevation utilities */
 .shadow-kubo-float {
   box-shadow: var(--kubo-shadow-float);
+}
+
+.shadow-kubo-card {
+  box-shadow: var(--kubo-shadow-card);
+}
+
+/* Frosted glass surface helper */
+.kubo-glass {
+  background-color: color-mix(in srgb, var(--kubo-panel) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 /* Hide scrollbars cleanly on touch strips & pill rails */
@@ -104,7 +120,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--color-brand-500);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 /* Micro-interaction entrance animations */
@@ -120,7 +136,7 @@ textarea:focus-visible {
 @keyframes kubo-pop-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translateY(6px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -131,7 +147,7 @@ textarea:focus-visible {
 @keyframes kubo-slide-up {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(18px);
   }
   to {
     opacity: 1;
@@ -140,18 +156,18 @@ textarea:focus-visible {
 }
 
 .kubo-fade-in {
-  animation: kubo-fade-in 150ms ease-out both;
+  animation: kubo-fade-in 160ms ease-out both;
 }
 
 .kubo-pop-in {
-  animation: kubo-pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: kubo-pop-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .kubo-slide-up {
   animation: kubo-slide-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Custom subtle scrollbars for Inspector & BOQ panels */
+/* Subtle refined scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -162,10 +178,10 @@ textarea:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--kubo-border);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--kubo-ink-muted);
+  background: rgba(148, 163, 184, 0.5);
 }

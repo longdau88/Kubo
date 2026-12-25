@@ -10,8 +10,10 @@ import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { InspectorBOQPanel } from './components/InspectorBOQPanel';
 import { KuboErrorBoundary } from './components/KuboErrorBoundary';
+import { QuickCommandHub } from './components/QuickCommandHub';
+import { QuickStartCard } from './components/QuickStartCard';
 import { lazyWithChunkRecovery } from './core/runtime/chunkRecovery';
-import { flushWorkspaceSessionNow, useKuboStore } from './store/useKuboStore';
+import { flushWorkspaceSessionNow, getActiveFloor, useKuboStore } from './store/useKuboStore';
 import { useAuthStore } from './store/useAuthStore';
 
 const flushBeforeChunkReload = () => {
@@ -105,6 +107,8 @@ const ClientPortalOverlay = lazyWithChunkRecovery(
 export const App: React.FC = () => {
   const {
     workspaceScope,
+    project,
+    activeFloorIndex,
     viewMode,
     sunlightMode,
     toastMessage,
@@ -129,6 +133,8 @@ export const App: React.FC = () => {
   } = useKuboStore(
     useShallow((s) => ({
       workspaceScope: s.workspaceScope,
+      project: s.project,
+      activeFloorIndex: s.activeFloorIndex,
       viewMode: s.viewMode,
       sunlightMode: s.sunlightMode,
       toastMessage: s.toastMessage,
@@ -154,12 +160,27 @@ export const App: React.FC = () => {
   );
 
   const [portalOpen, setPortalOpen] = useState(false);
+  const [commandHubOpen, setCommandHubOpen] = useState(false);
+  const [quickStartDismissed, setQuickStartDismissed] = useState(false);
   const [shareToken, setShareToken] = useState<string | null>(null);
+
+  const activeFloor = getActiveFloor(project, activeFloorIndex);
+  const showQuickStart =
+    !quickStartDismissed &&
+    workspaceScope === 'building' &&
+    activeFloor.walls.length === 0 &&
+    (activeFloor.furniture?.length ?? 0) === 0 &&
+    !activeFloor.underlay;
 
   useEffect(() => {
     const onOpenPortal = () => setPortalOpen((prev) => !prev);
+    const onOpenCommandHub = () => setCommandHubOpen(true);
     window.addEventListener('kubo:open-client-portal', onOpenPortal);
-    return () => window.removeEventListener('kubo:open-client-portal', onOpenPortal);
+    window.addEventListener('kubo:open-command-hub', onOpenCommandHub);
+    return () => {
+      window.removeEventListener('kubo:open-client-portal', onOpenPortal);
+      window.removeEventListener('kubo:open-command-hub', onOpenCommandHub);
+    };
   }, []);
 
   // Auto-open Public Share Link (?share=<token>) into Client Portal Presentation Mode
@@ -210,6 +231,12 @@ export const App: React.FC = () => {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandHubOpen((v) => !v);
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -430,7 +457,12 @@ export const App: React.FC = () => {
           )}
 
           {/* Central Adaptive Workspace (keep 2D & 3D mounted across view switches to preserve camera & WebGL context) */}
-          <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+          <main className="relative flex-1 flex min-w-0 min-h-0 overflow-hidden">
+            {showQuickStart && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4">
+                <QuickStartCard onDismiss={() => setQuickStartDismissed(true)} />
+              </div>
+            )}
             <div
               className={`w-full h-full grid ${
                 viewMode === 'split'
@@ -496,6 +528,12 @@ export const App: React.FC = () => {
           {underlayPanelOpen && <BlueprintUnderlayPanel />}
           {siteUnderlayModalOpen && <SiteUnderlayModal />}
         </Suspense>
+
+        <QuickCommandHub
+          open={commandHubOpen}
+          onClose={() => setCommandHubOpen(false)}
+          onOpenPortal={() => setPortalOpen(true)}
+        />
 
         {/* Toast Feedback (top-center below TopBar so it never overlaps 2D/3D bottom HUDs) */}
         {toastMessage && (

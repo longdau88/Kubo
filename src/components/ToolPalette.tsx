@@ -20,6 +20,7 @@ import {
   Layers,
   LayoutGrid,
   MapPin,
+  Mic,
   MousePointer2,
   PenTool,
   Route,
@@ -115,6 +116,7 @@ export const ToolPalette: React.FC = () => {
     laserPanelOpen,
     setLaserPanelOpen,
     setScanModalOpen,
+    setVoiceModalOpen,
     addWallByLaser,
     displayUnit,
     showToast,
@@ -131,6 +133,7 @@ export const ToolPalette: React.FC = () => {
       laserPanelOpen: s.laserPanelOpen,
       setLaserPanelOpen: s.setLaserPanelOpen,
       setScanModalOpen: s.setScanModalOpen,
+      setVoiceModalOpen: s.setVoiceModalOpen,
       addWallByLaser: s.addWallByLaser,
       displayUnit: s.project.displayUnit,
       showToast: s.showToast,
@@ -200,12 +203,12 @@ export const ToolPalette: React.FC = () => {
 
   return (
     <>
-      {/* Desktop & Tablet Left Vertical CAD Tool Rail (compact height fits 768p laptops cleanly; bottom field tools always pinned) */}
-      <aside className="hidden md:flex flex-col border-r border-surface-border bg-surface-panel z-20 select-none w-[70px] shrink-0 overflow-hidden">
-        <div className="flex-1 min-h-0 overflow-y-auto py-1.5 px-1.5 flex flex-col items-center gap-0.5">
+      {/* Desktop & Tablet Left Vertical Studio Tool Rail */}
+      <aside className="hidden md:flex flex-col border-r border-surface-border bg-surface-panel/95 z-20 select-none w-[74px] shrink-0 overflow-hidden">
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-2 px-1.5 flex flex-col items-center gap-1">
           {activeToolGroups.map((group, gIdx) => (
             <React.Fragment key={group.name}>
-              {gIdx > 0 && <div className="w-8 h-px bg-surface-border my-1 shrink-0" />}
+              {gIdx > 0 && <div className="w-7 h-px bg-surface-border my-1.5 shrink-0" />}
               <div className="flex flex-col items-center gap-0.5 w-full">
                 {group.items.map((tool) => {
                   const active = activeTool === tool.id;
@@ -220,11 +223,9 @@ export const ToolPalette: React.FC = () => {
                       type="button"
                       onClick={() => handleSelectTool(tool.id)}
                       title={`${tool.label} (${tool.shortcut})`}
-                      className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
+                      className={`w-14 h-11 rounded-xl flex flex-col items-center justify-center gap-1 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
                         active || isLibOpen
-                          ? tool.id === 'furniture' || tool.id === 'site_device'
-                            ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-500/35'
-                            : 'bg-brand-600 text-white shadow-sm ring-2 ring-brand-500/35'
+                          ? 'bg-brand-600 text-white shadow-sm'
                           : 'text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary'
                       }`}
                     >
@@ -238,42 +239,63 @@ export const ToolPalette: React.FC = () => {
           ))}
         </div>
 
-        {/* Pinned Bottom Group: Field Capture Devices or Site Underlay/DXF Trigger */}
-        <div className="shrink-0 flex flex-col items-center gap-1 w-full py-1.5 px-1.5 border-t border-surface-border bg-surface-panel">
+        {/* Pinned Bottom Dock: Calm Quick Field Capture */}
+        <div className="shrink-0 flex flex-col items-center gap-1 w-full py-2 px-1.5 border-t border-surface-border bg-surface-panel">
           {isSiteMode ? (
-            <button
-              type="button"
-              onClick={() => setSiteUnderlayModalOpen(true)}
-              title="Nạp nền Tổng mặt bằng khu vực (.PNG / .JPG / AutoCAD .DWG / .DXF)"
-              className="w-14 h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-400 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/30"
-            >
-              <ImagePlus className="w-4 h-4" />
-              <span className="text-[9.5px] font-semibold leading-none">Nền Khu</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setSiteUnderlayModalOpen(true)}
+                title="Nạp nền Tổng mặt bằng khu vực (.PNG / .JPG / AutoCAD .DWG / .DXF)"
+                className="w-14 h-11 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated"
+              >
+                <ImagePlus className="w-4 h-4 text-emerald-400" />
+                <span className="text-[10px] font-medium leading-none">Nền Khu</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setVoiceModalOpen(true)}
+                title="Ghi chú Giọng nói AI Hiện trường (Voice-to-Pin)"
+                className="w-14 h-11 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated"
+              >
+                <Mic className="w-4 h-4 text-rose-400" />
+                <span className="text-[10px] font-medium leading-none">Giọng nói</span>
+              </button>
+            </>
           ) : (
             <>
               <button
                 type="button"
                 onClick={() => setScanModalOpen(true)}
                 title="Quét Camera 3D / Nhập file LiDAR RoomPlan (.json)"
-                className="w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer text-emerald-500 bg-emerald-500/12 hover:bg-emerald-600 hover:text-white border border-emerald-500/25"
+                className="w-14 h-10 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated"
               >
-                <ScanLine className="w-4 h-4" />
-                <span className="text-[10px] font-semibold leading-none">Quét 3D</span>
+                <ScanLine className="w-4 h-4 text-emerald-400" />
+                <span className="text-[10px] font-medium leading-none">Quét 3D</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setLaserPanelOpen(!laserPanelOpen)}
-                title="Nhập kích thước từng cạnh tường (Hỗ trợ số đo từ thước Laser)"
-                className={`w-14 h-10 xl:h-11 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 cursor-pointer border ${
+                title="Nhập kích thước từng cạnh tường (Hỗ trợ thước Laser)"
+                className={`w-14 h-10 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                   laserPanelOpen
-                    ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
-                    : 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25'
+                    ? 'bg-brand-600 text-white shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated'
                 }`}
               >
-                <Bluetooth className="w-4 h-4" />
-                <span className="text-[10px] font-semibold leading-none">Nhập số</span>
+                <Bluetooth className={`w-4 h-4 ${laserPanelOpen ? 'text-white' : 'text-amber-400'}`} />
+                <span className="text-[10px] font-medium leading-none">Nhập số</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVoiceModalOpen(true)}
+                title="Ghi chú Giọng nói AI Hiện trường (Voice-to-Pin)"
+                className="w-14 h-10 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer text-ink-secondary hover:text-ink-primary hover:bg-surface-elevated"
+              >
+                <Mic className="w-4 h-4 text-rose-400" />
+                <span className="text-[10px] font-medium leading-none">Giọng nói</span>
               </button>
             </>
           )}
