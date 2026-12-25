@@ -807,6 +807,13 @@ interface KuboStoreState {
     | 'tools'
     | 'handover'
     | 'multisite';
+  companyOpsModalOpen: boolean;
+  companyOpsActiveTab:
+    | 'dossiers'
+    | 'anat_bid'
+    | 'camera_lan'
+    | 'fiber_trench'
+    | 'field_reports';
   engineeringModalOpen: boolean;
   engineeringActiveTab: EngineeringTab;
   copilotOpen: boolean;
@@ -869,6 +876,15 @@ interface KuboStoreState {
       | 'tools'
       | 'handover'
       | 'multisite'
+  ) => void;
+  setCompanyOpsModalOpen: (
+    open: boolean,
+    tab?:
+      | 'dossiers'
+      | 'anat_bid'
+      | 'camera_lan'
+      | 'fiber_trench'
+      | 'field_reports'
   ) => void;
   setEngineeringModalOpen: (open: boolean, tab?: EngineeringTab) => void;
   setCopilotOpen: (open: boolean) => void;
@@ -1272,6 +1288,8 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
     materialTakeoffModalOpen: false,
     enterpriseModalOpen: false,
     enterpriseActiveTab: 'assets',
+    companyOpsModalOpen: false,
+    companyOpsActiveTab: 'dossiers',
     engineeringModalOpen: false,
     engineeringActiveTab: 'fov',
     copilotOpen: false,
@@ -1437,6 +1455,18 @@ export const useKuboStore = create<KuboStoreState>((set, get) => {
           project: s.project.enterprise
             ? { ...s.project, enterprise: synced }
             : { ...s.project, enterprise: synced },
+        };
+      }),
+
+    setCompanyOpsModalOpen: (open, tab) =>
+      set((s) => {
+        if (!open) return { companyOpsModalOpen: false };
+        const ensured = s.project.enterprise ?? createDefaultEnterpriseData(s.project);
+        const synced = syncEnterpriseFromProject(s.project, ensured);
+        return {
+          companyOpsModalOpen: true,
+          companyOpsActiveTab: tab ?? s.companyOpsActiveTab,
+          project: { ...s.project, enterprise: synced },
         };
       }),
 

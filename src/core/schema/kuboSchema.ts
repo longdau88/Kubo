@@ -770,6 +770,12 @@ export interface SitePersonnelRecord {
   passExpiryDate?: string;
   safetyTrained: boolean;
   status: 'active' | 'pending' | 'expired';
+  /** Optional extended identity fields for Giấy giới thiệu / Bản cam kết / Xác nhận nhân thân */
+  birthDate?: string;
+  hometown?: string;
+  idIssueDate?: string;
+  idIssuePlace?: string;
+  commitmentSigned?: boolean;
 }
 
 export interface FieldPhotoLogRecord {
@@ -847,6 +853,138 @@ export interface VehiclePassRecord {
   vehicleType: 'Ô tô' | 'Xe máy' | 'Xe chuyên dụng';
   cardCode: string;
   status: 'active' | 'revoked';
+  /** Optional monthly pass metadata matching DanhSachVeThang / SPM */
+  passType?: 'Vé tháng' | 'Nội bộ đơn vị' | 'Xe nhà thầu' | 'Khách';
+  expiryDate?: string;
+  note?: string;
+}
+
+export type AcceptanceDocPhase =
+  | 'khoi_cong'
+  | 'vat_lieu'
+  | 'nghiem_thu_cv'
+  | 'chay_thu_ban_giao'
+  | 'nhat_ky_hoan_cong'
+  | 'dao_tao_hdvh'
+  | 'nhan_su_an_ninh';
+
+export interface AcceptanceDocumentRecord {
+  id: string;
+  code: string; // e.g. '01', '02', ..., '42', 'NS-01'
+  phase: AcceptanceDocPhase;
+  title: string;
+  docNumber: string;
+  signDate: string; // YYYY-MM-DD or dd/MM/yyyy
+  signTime?: string; // e.g. 8h00-10h00
+  copiesCount: number;
+  investorSigner: string;
+  designSigner: string;
+  supervisorSigner: string;
+  contractorSigner: string;
+  status: 'pending' | 'drafted' | 'signed' | 'handed_over';
+  templateKey: string;
+  note?: string;
+}
+
+export interface FiberSpliceRecord {
+  id: string;
+  rootOdf: string; // e.g. PHÒNG SERVER ODF 96-1
+  rootCoreIndex: number; // 1..96
+  branchOdf: string; // e.g. ODF 24-1 C04
+  branchCoreIndex: number;
+  poleCode: string; // e.g. C01
+  cameraCode: string; // e.g. VT01-C01
+  fiberCount: number; // e.g. 1 or 2 cores spliced
+  tubeColorIndex: number; // 1..12 TIA-598
+  coreColorIndex: number; // 1..12 TIA-598
+  spliceLossDb?: number;
+  status: 'planned' | 'spliced' | 'tested_otdr';
+  note?: string;
+}
+
+export interface CableTrenchRecord {
+  id: string;
+  siteLabel: string;
+  routeSegment: string; // e.g. C01 -> C02 -> Hố ga H1
+  conduitType: 'Ống HDPE D40/30' | 'Ống HDPE D50/40' | 'Ống HDPE D65/50' | 'Ống thép IMC' | 'Đi nổi cột/tường';
+  trenchType: 'Đào đất rãnh cáp' | 'Cắt bê tông' | 'Khoan qua đường' | 'Đi trên máng/cột';
+  designMeters: number;
+  actualMeters: number;
+  manholeCount: number;
+  poleCount: number;
+  status: 'planned' | 'excavated' | 'conduit_laid' | 'restored';
+  note?: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  dateIso: string; // YYYY-MM-DD
+  personnelName: string;
+  crewLocation: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  workUnits: number; // 1.0, 0.5, 1.5
+  overtimeHours: number;
+  confirmedBy?: string;
+  note?: string;
+}
+
+export interface WeeklyReportRecord {
+  id: string;
+  reportType: 'daily' | 'weekly';
+  title: string;
+  periodLabel: string; // e.g. Tuần 18 (03/10 - 09/10/2026)
+  dateIso: string;
+  crewLocation: string;
+  authorName: string;
+  completedWork: string;
+  issuesAndProposals: string;
+  nextPlan: string;
+  workerCount: number;
+  progressPercent: number;
+}
+
+export interface CameraProvisioningRecord {
+  id: string;
+  index: number;
+  deviceType: string;
+  brand: string;
+  currentIp: string;
+  newIp?: string;
+  subnetMask: string;
+  gateway: string;
+  httpPort: number;
+  sdkPort: number;
+  macAddress: string;
+  serialNumber: string;
+  firmwareVersion?: string;
+  poleCode?: string;
+  osdName: string;
+  newOsdName?: string;
+  rtspMain?: string;
+  rtspSub?: string;
+  relativeX?: number; // Map_Localticon JSON coordinate
+  relativeY?: number; // Map_Localticon JSON coordinate
+  trackingEnabled?: boolean;
+  motionEnabled?: boolean;
+  onvifEnabled?: boolean;
+  status: 'discovered' | 'planned' | 'applied' | 'verified';
+  linkedSiteDeviceId?: string;
+  note?: string;
+}
+
+export interface TechnicalSpecComplianceRecord {
+  id: string;
+  itemCode: string; // e.g. 1.1, 1.6, 3.2
+  equipmentName: string;
+  requiredSpec: string;
+  offeredModel: string;
+  offeredSpec: string;
+  manufacturerOrigin: string;
+  catalogRef: string;
+  warrantyMonths: number;
+  compliance: 'pass' | 'equivalent' | 'pending' | 'deviation';
+  note?: string;
 }
 
 export interface EnterpriseOperationsData {
@@ -871,6 +1009,18 @@ export interface EnterpriseOperationsData {
   keyHandovers: KeyHandoverRecord[];
   systemCredentials: SystemCredentialRecord[];
   vehiclePasses: VehiclePassRecord[];
+  /** Extended full-company operational datasets */
+  investorName?: string;
+  packageName?: string;
+  supervisorOrgName?: string;
+  designOrgName?: string;
+  acceptanceDocs?: AcceptanceDocumentRecord[];
+  fiberSplices?: FiberSpliceRecord[];
+  cableTrenches?: CableTrenchRecord[];
+  attendanceLogs?: AttendanceRecord[];
+  weeklyReports?: WeeklyReportRecord[];
+  cameraProvisioning?: CameraProvisioningRecord[];
+  technicalSpecs?: TechnicalSpecComplianceRecord[];
 }
 
 export interface CameraBookmark {

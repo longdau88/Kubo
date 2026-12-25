@@ -10,6 +10,7 @@ import {
   Columns2,
   Download,
   FileCode2,
+  FileCheck2,
   FilePlus2,
   FileSpreadsheet,
   FolderOpen,
@@ -81,6 +82,7 @@ export const TopBar: React.FC = () => {
     enterSiteMasterplan,
     setMaterialTakeoffModalOpen,
     setEnterpriseModalOpen,
+    setCompanyOpsModalOpen,
     setEngineeringModalOpen,
     rightPanelOpen,
     toggleRightPanel,
@@ -115,6 +117,7 @@ export const TopBar: React.FC = () => {
       enterSiteMasterplan: s.enterSiteMasterplan,
       setMaterialTakeoffModalOpen: s.setMaterialTakeoffModalOpen,
       setEnterpriseModalOpen: s.setEnterpriseModalOpen,
+      setCompanyOpsModalOpen: s.setCompanyOpsModalOpen,
       setEngineeringModalOpen: s.setEngineeringModalOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleRightPanel: s.toggleRightPanel,
@@ -391,6 +394,20 @@ export const TopBar: React.FC = () => {
                 >
                   <Briefcase className="w-4 h-4 text-brand-400 shrink-0" />
                   <span>Quản trị Triển khai (Rack, IP, ODF, Gantt)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setCompanyOpsModalOpen(true, 'dossiers');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-ink-primary hover:bg-surface-elevated cursor-pointer text-left transition-colors"
+                >
+                  <FileCheck2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div>
+                    <div>Hồ sơ 40+ mẫu, ANAT, Camera LAN &amp; Báo cáo</div>
+                    <div className="text-[10px] text-ink-muted">Biên bản Word, TC_13, MyToolCamera, Hàn quang</div>
+                  </div>
                 </button>
 
                 <div className="grid grid-cols-2 gap-1.5 pt-1.5 px-1">

@@ -88,6 +88,10 @@ const EnterpriseSuiteModal = lazyWithChunkRecovery(
   () => import('./components/EnterpriseSuiteModal').then((m) => ({ default: m.EnterpriseSuiteModal })),
   flushBeforeChunkReload
 );
+const CompanyOperationsModal = lazyWithChunkRecovery(
+  () => import('./components/CompanyOperationsModal').then((m) => ({ default: m.CompanyOperationsModal })),
+  flushBeforeChunkReload
+);
 const EngineeringSuiteModal = lazyWithChunkRecovery(
   () => import('./components/EngineeringSuiteModal').then((m) => ({ default: m.EngineeringSuiteModal })),
   flushBeforeChunkReload
@@ -120,6 +124,7 @@ export const App: React.FC = () => {
     electricalModalOpen,
     materialTakeoffModalOpen,
     enterpriseModalOpen,
+    companyOpsModalOpen,
     engineeringModalOpen,
     copilotOpen,
     voiceModalOpen,
@@ -146,6 +151,7 @@ export const App: React.FC = () => {
       electricalModalOpen: s.electricalModalOpen,
       materialTakeoffModalOpen: s.materialTakeoffModalOpen,
       enterpriseModalOpen: s.enterpriseModalOpen,
+      companyOpsModalOpen: s.companyOpsModalOpen,
       engineeringModalOpen: s.engineeringModalOpen,
       copilotOpen: s.copilotOpen,
       voiceModalOpen: s.voiceModalOpen,
@@ -260,6 +266,7 @@ export const App: React.FC = () => {
         modalState.electricalModalOpen ||
         modalState.materialTakeoffModalOpen ||
         modalState.enterpriseModalOpen ||
+        modalState.companyOpsModalOpen ||
         modalState.engineeringModalOpen ||
         modalState.voiceModalOpen ||
         useAuthStore.getState().authModalOpen ||
@@ -514,6 +521,7 @@ export const App: React.FC = () => {
           {electricalModalOpen && <ElectricalPanelModal />}
           {materialTakeoffModalOpen && <MaterialTakeoffModal />}
           {enterpriseModalOpen && <EnterpriseSuiteModal />}
+          {companyOpsModalOpen && <CompanyOperationsModal />}
           {engineeringModalOpen && <EngineeringSuiteModal />}
           {copilotOpen && <CopilotDrawer />}
           {voiceModalOpen && <VoiceNoteModal />}

@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Cpu,
   FileCheck2,
+  FolderKanban,
   Layers,
   RefreshCw,
   Server,
@@ -31,6 +32,7 @@ export const EnterpriseSuiteModal: React.FC = () => {
     enterpriseModalOpen,
     enterpriseActiveTab,
     setEnterpriseModalOpen,
+    setCompanyOpsModalOpen,
     updateEnterpriseData,
     syncEnterpriseFromCanvas,
     applyImportedAssets,
@@ -45,6 +47,7 @@ export const EnterpriseSuiteModal: React.FC = () => {
       enterpriseModalOpen: s.enterpriseModalOpen,
       enterpriseActiveTab: s.enterpriseActiveTab,
       setEnterpriseModalOpen: s.setEnterpriseModalOpen,
+      setCompanyOpsModalOpen: s.setCompanyOpsModalOpen,
       updateEnterpriseData: s.updateEnterpriseData,
       syncEnterpriseFromCanvas: s.syncEnterpriseFromCanvas,
       applyImportedAssets: s.applyImportedAssets,
@@ -140,6 +143,17 @@ export const EnterpriseSuiteModal: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEnterpriseModalOpen(false);
+                setCompanyOpsModalOpen(true, 'dossiers');
+              }}
+              className="h-8 px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-600 text-emerald-400 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <FolderKanban className="w-3.5 h-3.5" />
+              <span>Hồ sơ 40+ mẫu & Camera LAN</span>
+            </button>
             <button
               type="button"
               onClick={syncEnterpriseFromCanvas}
