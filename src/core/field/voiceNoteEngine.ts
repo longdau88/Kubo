@@ -61,8 +61,8 @@ export function parseVietnameseFieldVoiceNote(transcript: string): ParsedVoiceFi
     detectedZoneOrPole = poleMatch[0].trim();
   }
 
-  // 5. Concise title (first clause up to 64 chars)
-  const firstClause = clean.split(/[,.;\n]/)[0]?.trim() || 'Ghi chú hiện trường';
+  // 5. Concise title (first clause up to 64 chars — preserve decimal dots like 4.5m!)
+  const firstClause = clean.split(/[,;\n]|\.(?:\s|$)/)[0]?.trim() || 'Ghi chú hiện trường';
   const title =
     firstClause.length > 64 ? `${firstClause.slice(0, 61).trim()}...` : firstClause;
 

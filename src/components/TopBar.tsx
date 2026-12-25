@@ -236,7 +236,13 @@ export const TopBar: React.FC = () => {
 
           {fileMenuOpen && (
             <>
-              <div className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent" onClick={() => setFileMenuOpen(false)} />
+              <div
+                className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setFileMenuOpen(false);
+                }}
+              />
               <div className="absolute left-0 mt-2 w-[min(308px,calc(100vw-24px))] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-2 z-50 space-y-1 kubo-pop-in">
                 {/* Mobile quick project title */}
                 <div className="md:hidden px-2 pt-1 pb-2 border-b border-surface-border space-y-1.5">
@@ -624,7 +630,13 @@ export const TopBar: React.FC = () => {
 
           {settingsMenuOpen && (
             <>
-              <div className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent" onClick={() => setSettingsMenuOpen(false)} />
+              <div
+                className="fixed inset-0 z-40 bg-black/25 sm:bg-transparent"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setSettingsMenuOpen(false);
+                }}
+              />
               <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-surface-border bg-surface-panel shadow-kubo-float p-3 z-50 space-y-3 kubo-pop-in">
                 {/* Account Card */}
                 <button
@@ -751,10 +763,10 @@ export const TopBar: React.FC = () => {
                   </div>
                 )}
 
-                <div className="pt-2 border-t border-surface-border flex items-center justify-between text-[11px] text-ink-muted px-1">
-                  <span className="flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    {saveStatusTooltip.slice(0, 28)}
+                <div className="pt-2 border-t border-surface-border flex items-center justify-between gap-2 text-[11px] text-ink-muted px-1">
+                  <span className="flex items-center gap-1 min-w-0 truncate" title={saveStatusTooltip}>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{saveStatusTooltip}</span>
                   </span>
                   <button
                     type="button"

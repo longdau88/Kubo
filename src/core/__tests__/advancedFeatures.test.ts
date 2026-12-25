@@ -267,5 +267,6 @@ describe('Kubo Advanced Engineering & Operations Suite', () => {
     expect(voice.severity).toBe('warning');
     expect(voice.detectedHeightMeters).toBe(4.5);
     expect(voice.detectedZoneOrPole).toBe('Cột C5');
+    expect(voice.title).toContain('4.5');
   });
 });

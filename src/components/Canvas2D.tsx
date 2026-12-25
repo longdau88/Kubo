@@ -1,17 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  Bluetooth,
   Compass,
-  Crosshair,
-  FolderOpen,
   Magnet,
-  Map as MapIcon,
   Maximize2,
   RotateCw,
-  ScanLine,
   ShieldCheck,
-  Square,
   ZoomIn,
   ZoomOut,
   Check,
@@ -83,7 +77,6 @@ export const Canvas2D: React.FC = () => {
     showBelowFloorGhost2D,
     phaseFilter,
     activeTool,
-    setActiveTool,
     activeFurniturePresetId,
     activeCustomModelId,
     furniturePlaceRotation,
@@ -152,10 +145,6 @@ export const Canvas2D: React.FC = () => {
     showToast,
     cameraFitNonce,
     setMobileSheetOpen,
-    setScanModalOpen,
-    setFloorplanImportModalOpen,
-    setProjectModalMode,
-    setLaserPanelOpen,
     showTcvn9250Overlay,
     toggleTcvn9250Overlay,
   } = useKuboStore(
@@ -165,7 +154,6 @@ export const Canvas2D: React.FC = () => {
       showBelowFloorGhost2D: s.showBelowFloorGhost2D,
       phaseFilter: s.phaseFilter,
       activeTool: s.activeTool,
-      setActiveTool: s.setActiveTool,
       activeFurniturePresetId: s.activeFurniturePresetId,
       activeCustomModelId: s.activeCustomModelId,
       furniturePlaceRotation: s.furniturePlaceRotation,
@@ -234,10 +222,6 @@ export const Canvas2D: React.FC = () => {
       showToast: s.showToast,
       cameraFitNonce: s.cameraFitNonce,
       setMobileSheetOpen: s.setMobileSheetOpen,
-      setScanModalOpen: s.setScanModalOpen,
-      setFloorplanImportModalOpen: s.setFloorplanImportModalOpen,
-      setProjectModalMode: s.setProjectModalMode,
-      setLaserPanelOpen: s.setLaserPanelOpen,
       showTcvn9250Overlay: s.showTcvn9250Overlay,
       toggleTcvn9250Overlay: s.toggleTcvn9250Overlay,
     }))
@@ -400,12 +384,6 @@ export const Canvas2D: React.FC = () => {
   // HTML5 drag-and-drop state from Furniture Library (built-in preset or project custom 3D model)
   const [dragOverFurniturePreset, setDragOverFurniturePreset] = useState<FurniturePresetId | null>(null);
   const [dragOverCustomModelId, setDragOverCustomModelId] = useState<string | null>(null);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
-
-  // Reset onboarding dismissal only when switching to a brand-new blank project
-  useEffect(() => {
-    setOnboardingDismissed(false);
-  }, [project.id]);
 
   // Hover preview for Door/Window placement
   const [openingPreview, setOpeningPreview] = useState<OpeningSnapPreview | null>(null);
@@ -3512,110 +3490,6 @@ export const Canvas2D: React.FC = () => {
           </button>
         )}
       </div>
-
-      {/* Empty State Onboarding Guide with Quick Actions (auto-hides on any placed item, drawing, or tool action) */}
-      {!onboardingDismissed &&
-        floor.walls.length === 0 &&
-        (floor.furniture?.length ?? 0) === 0 &&
-        (floor.structures?.length ?? 0) === 0 &&
-        !floor.underlay &&
-        floor.pins.length === 0 &&
-        floor.rooms.length === 0 &&
-        (floor.raisedFloors?.length ?? 0) === 0 &&
-        !drawStart &&
-        !roomStart &&
-        !rfRectStart &&
-        rfPolyPoints.length === 0 &&
-        !measurePts &&
-        !dragOverFurniturePreset &&
-        !dragOverCustomModelId &&
-        activeTool !== 'room' &&
-        activeTool !== 'raised_floor' &&
-        activeTool !== 'structure' &&
-        activeTool !== 'furniture' &&
-        activeTool !== 'pin' &&
-        activeTool !== 'measure' && (
-        <div className="absolute inset-x-0 top-12 bottom-16 flex items-center justify-center pointer-events-none p-4">
-          <div className="relative pointer-events-auto max-w-sm w-full rounded-2xl border border-surface-border bg-surface-panel/95 backdrop-blur-md p-5 text-center shadow-kubo-float space-y-4 kubo-pop-in">
-            <button
-              type="button"
-              onClick={() => setOnboardingDismissed(true)}
-              title="Đóng hướng dẫn để bắt đầu vẽ ngay"
-              className="absolute top-3 right-3 p-1 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-surface-elevated cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <div>
-              <Crosshair className="w-8 h-8 text-brand-500 mx-auto mb-2" />
-              <h3 className="text-sm font-bold text-ink-primary mb-1">Dự án mới sẵn sàng khảo sát</h3>
-              <p className="text-xs text-ink-muted leading-relaxed">
-                Chạm trực tiếp vào lưới xung quanh để vẽ tường 2D, hoặc chọn nhanh một thao tác khởi tạo bên dưới:
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardingDismissed(true);
-                  setActiveTool('room');
-                }}
-                className="h-9 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-              >
-                <Square className="w-4 h-4" />
-                Vẽ phòng chữ nhật
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardingDismissed(true);
-                  setFloorplanImportModalOpen(true);
-                }}
-                className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-              >
-                <MapIcon className="w-4 h-4" />
-                Import Ảnh / CAD
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardingDismissed(true);
-                  setScanModalOpen(true);
-                }}
-                className="h-8 px-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                Quét 3D
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardingDismissed(true);
-                  setProjectModalMode('open');
-                }}
-                className="h-8 px-2 rounded-lg border border-surface-border bg-surface-elevated hover:border-brand-500 text-ink-primary text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
-                Mở dự án
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOnboardingDismissed(true);
-                  setLaserPanelOpen(true);
-                }}
-                className="h-8 px-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-              >
-                <Bluetooth className="w-3.5 h-3.5" />
-                Nhập số
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

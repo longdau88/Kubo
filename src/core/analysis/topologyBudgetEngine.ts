@@ -256,8 +256,8 @@ export function generateElectricalSldSvg(
   const mainsCircuits = electrical.circuits.filter((c) => c.busGroup === 'mains');
   const upsCircuits = electrical.circuits.filter((c) => c.busGroup === 'ups_load');
   const maxCols = Math.max(4, mainsCircuits.length, upsCircuits.length);
-  const width = Math.max(920, maxCols * 140 + 120);
-  const height = 640;
+  const width = Math.max(960, maxCols * 156 + 140);
+  const height = 650;
 
   const lines: string[] = [];
   lines.push(
@@ -291,16 +291,17 @@ export function generateElectricalSldSvg(
   const mSpacing = (mainsRight - mainsLeft) / Math.max(1, mainsCircuits.length);
   mainsCircuits.forEach((c, idx) => {
     const x = Math.round(mainsLeft + mSpacing * (idx + 0.5));
+    const shortBreaker = c.breakerSpec.length > 17 ? `${c.breakerSpec.slice(0, 16)}…` : c.breakerSpec;
     lines.push(`<line x1="${x}" y1="162" x2="${x}" y2="210" stroke="#94A3B8" stroke-width="2"/>`);
-    lines.push(`<rect x="${x - 58}" y="210" width="116" height="74" rx="6" fill="#17233B" stroke="#475569"/>`);
+    lines.push(`<rect x="${x - 62}" y="210" width="124" height="74" rx="6" fill="#17233B" stroke="#475569"/>`);
     lines.push(`<text x="${x}" y="228" text-anchor="middle" fill="#F8FAFC" font-size="11" font-weight="700">${escXml(c.breakerCode)} (${c.phase})</text>`);
-    lines.push(`<text x="${x}" y="244" text-anchor="middle" fill="#FBBF24" font-size="10">${escXml(c.breakerSpec)}</text>`);
+    lines.push(`<text x="${x}" y="244" text-anchor="middle" fill="#FBBF24" font-size="9.5">${escXml(shortBreaker)}</text>`);
     lines.push(`<text x="${x}" y="259" text-anchor="middle" fill="#94A3B8" font-size="9.5">${escXml(c.toLabel.slice(0, 18))}</text>`);
     lines.push(`<text x="${x}" y="274" text-anchor="middle" fill="#38BDF8" font-size="9.5">${c.powerKw.toFixed(2)}kW · ${c.lengthMeters}m</text>`);
   });
 
-  // Parallel UPS 1+1 Block
-  lines.push(`<line x1="${centerX}" y1="162" x2="${centerX}" y2="316" stroke="#A855F7" stroke-width="3" stroke-dasharray="6,3"/>`);
+  // Parallel UPS 1+1 Block (routed cleanly around the left edge of Mains circuits so no line crosses a breaker box!)
+  lines.push(`<path d="M ${mainsLeft} 162 L 30 162 L 30 300 L ${centerX} 300 L ${centerX} 316" fill="none" stroke="#A855F7" stroke-width="2.5" stroke-dasharray="6,3"/>`);
   lines.push(`<rect x="${centerX - 180}" y="316" width="160" height="48" rx="8" fill="#2E1065" stroke="#A855F7" stroke-width="2"/>`);
   lines.push(`<text x="${centerX - 100}" y="337" text-anchor="middle" fill="#E9D5FF" font-size="11" font-weight="700">UPS #1 (${electrical.upsUnitKva} kVA)</text>`);
   lines.push(`<text x="${centerX - 100}" y="354" text-anchor="middle" fill="#C084FC" font-size="9.5">Online Double Conversion</text>`);
@@ -320,10 +321,11 @@ export function generateElectricalSldSvg(
   upsCircuits.forEach((c, idx) => {
     const x = Math.round(mainsLeft + uSpacing * (idx + 0.5));
     const strokeColor = c.fireResistant ? '#EF4444' : '#10B981';
+    const shortBreaker = c.breakerSpec.length > 17 ? `${c.breakerSpec.slice(0, 16)}…` : c.breakerSpec;
     lines.push(`<line x1="${x}" y1="394" x2="${x}" y2="444" stroke="${strokeColor}" stroke-width="2"/>`);
-    lines.push(`<rect x="${x - 58}" y="444" width="116" height="82" rx="6" fill="#0F2922" stroke="${strokeColor}"/>`);
+    lines.push(`<rect x="${x - 62}" y="444" width="124" height="82" rx="6" fill="#0F2922" stroke="${strokeColor}"/>`);
     lines.push(`<text x="${x}" y="462" text-anchor="middle" fill="#F8FAFC" font-size="11" font-weight="700">${escXml(c.breakerCode)} (${c.phase})</text>`);
-    lines.push(`<text x="${x}" y="478" text-anchor="middle" fill="#6EE7B7" font-size="10">${escXml(c.breakerSpec)}</text>`);
+    lines.push(`<text x="${x}" y="478" text-anchor="middle" fill="#6EE7B7" font-size="9.5">${escXml(shortBreaker)}</text>`);
     lines.push(`<text x="${x}" y="493" text-anchor="middle" fill="#CBD5E1" font-size="9.5">${escXml(c.toLabel.slice(0, 18))}</text>`);
     lines.push(`<text x="${x}" y="508" text-anchor="middle" fill="#38BDF8" font-size="9.5">${c.powerKw.toFixed(2)}kW · ${escXml(c.cableSpec.slice(0, 14))}</text>`);
     lines.push(`<text x="${x}" y="520" text-anchor="middle" fill="#94A3B8" font-size="9">${c.lengthMeters}m</text>`);

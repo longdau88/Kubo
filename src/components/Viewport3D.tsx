@@ -4581,35 +4581,38 @@ export const Viewport3D: React.FC = () => {
             <span className="@min-[480px]:hidden">Đứng</span>
             <span className="hidden @min-[480px]:inline">Mặt đứng</span>
           </button>
-          <div className="w-px h-5 bg-surface-border mx-0.5 shrink-0" />
-          <ViewportTourBar
-            scope="building"
-            getCameraState={() => {
-              const cam = cameraRef.current;
-              const ctrl = controlsRef.current;
-              if (!cam || !ctrl) return null;
-              return {
-                position: { x: cam.position.x, y: cam.position.z, z: cam.position.y },
-                target: { x: ctrl.target.x, y: ctrl.target.z, z: ctrl.target.y },
-                fov: cam.fov,
-              };
-            }}
-            getCanvasElement={() => rendererRef.current?.domElement ?? null}
-            getExportRoot={() => modelGroupRef.current}
-            onFlyTo={(pos, target, fov) => {
-              const cam = cameraRef.current;
-              const ctrl = controlsRef.current;
-              if (!cam || !ctrl) return;
-              cam.position.set(pos.x, pos.z, pos.y);
-              ctrl.target.set(target.x, target.z, target.y);
-              if (fov) {
-                cam.fov = fov;
-                cam.updateProjectionMatrix();
-              }
-              ctrl.update();
-            }}
-          />
         </div>
+      </div>
+
+      {/* Floating Top-Right 3D Tour, Bookmarks & .GLB/.USDZ Export Pill (never clips bottom controls!) */}
+      <div className="pointer-events-auto absolute top-2.5 right-2.5 z-20">
+        <ViewportTourBar
+          scope="building"
+          getCameraState={() => {
+            const cam = cameraRef.current;
+            const ctrl = controlsRef.current;
+            if (!cam || !ctrl) return null;
+            return {
+              position: { x: cam.position.x, y: cam.position.z, z: cam.position.y },
+              target: { x: ctrl.target.x, y: ctrl.target.z, z: ctrl.target.y },
+              fov: cam.fov,
+            };
+          }}
+          getCanvasElement={() => rendererRef.current?.domElement ?? null}
+          getExportRoot={() => modelGroupRef.current}
+          onFlyTo={(pos, target, fov) => {
+            const cam = cameraRef.current;
+            const ctrl = controlsRef.current;
+            if (!cam || !ctrl) return;
+            cam.position.set(pos.x, pos.z, pos.y);
+            ctrl.target.set(target.x, target.z, target.y);
+            if (fov) {
+              cam.fov = fov;
+              cam.updateProjectionMatrix();
+            }
+            ctrl.update();
+          }}
+        />
       </div>
 
       {/* Three.js Canvas Mount */}

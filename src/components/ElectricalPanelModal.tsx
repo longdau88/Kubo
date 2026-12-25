@@ -98,6 +98,15 @@ export const ElectricalPanelModal: React.FC = () => {
     }
   }, [electricalModalOpen, electrical, ensureElectricalSystem]);
 
+  useEffect(() => {
+    if (!electricalModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setElectricalModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [electricalModalOpen, setElectricalModalOpen]);
+
   const report = useMemo(() => {
     if (!electrical) return null;
     return analyzeElectricalSystem(electrical);
